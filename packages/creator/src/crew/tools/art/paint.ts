@@ -437,12 +437,6 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				: undefined
 			const assembledRefs: ArtPaintReference[] = []
 			const limit = (await ctx.imageEngine.getReferenceLimit?.()) ?? Infinity
-			const styleLimit = Math.min(
-				ctx.maxStyleReferences ?? 3,
-				3,
-				Math.max(0, limit - (resolvedBaseAssetId ? 1 : 0)),
-			)
-
 			// 换装也要冻结实际送绘的身份参考，不能等候选返回后再读取当前版本。
 			let baseImage: ArtPaintReference | undefined
 
@@ -491,6 +485,39 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					bytes: baseBytes,
 				}
 			}
+			// 基准图和用户选中的原候选缺一不可，画风及其他辅助参考只用剩余名额。
+			const required: ArtPaintReference[] = baseImage ? [baseImage] : []
+			if (frozen?.sourceCandidateId) {
+				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
+				if (
+					!c ||
+					c.workId !== ctx.workId ||
+					c.assetId !== params.assetId ||
+					c.state !== 'pending'
+				)
+					throw new Error('候选来源已变更。')
+				required.push({
+					role: 'identity',
+					path: c.filePath,
+					label: '选中的原候选',
+					bytes: await ctx.project.readFile(c.filePath),
+				})
+			}
+			if (required.length > limit) {
+				const message =
+					'当前模型的参考图上限不足，无法同时保留绘制所需的图片，请更换模型。'
+				return artError<ArtPaintDetails>(message, {
+					assetId: params.assetId,
+					checkPassed: false,
+					referenceCount: 0,
+					issue: message,
+				})
+			}
+			const styleLimit = Math.min(
+				ctx.maxStyleReferences ?? 3,
+				3,
+				limit - required.length,
+			)
 			if (!derived) {
 				if (snapshot) {
 					const sources = selectStyleRefsForKind(
@@ -532,6 +559,9 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						}
 					}
 				}
+			}
+			assembledRefs.push(...required)
+			if (!derived) {
 				if (character?.references?.[0]) {
 					const idRef = character.references[0]
 					const bytes = await readOptionalProjectBytes(ctx.project, idRef.path)
@@ -570,35 +600,6 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				}
 			}
 
-			// 保留画风图的相对顺序，并在模型上限内为实际基准图预留一个位置。
-			if (baseImage) {
-				if (limit < 1)
-					throw new DomainProjectError(
-						'invalid_document',
-						'当前模型不支持所需的基准图。',
-					)
-				assembledRefs.splice(
-					Math.min(assembledRefs.length, limit - 1),
-					0,
-					baseImage,
-				)
-			}
-			if (frozen?.sourceCandidateId) {
-				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
-				if (
-					!c ||
-					c.workId !== ctx.workId ||
-					c.assetId !== params.assetId ||
-					c.state !== 'pending'
-				)
-					throw new Error('候选来源已变更。')
-				assembledRefs.push({
-					role: 'identity',
-					path: c.filePath,
-					label: '选中的原候选',
-					bytes: await ctx.project.readFile(c.filePath),
-				})
-			}
 			for (const ref of listAssetReferences(
 				ctx.project,
 				ctx.workId,

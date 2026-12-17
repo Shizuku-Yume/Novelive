@@ -14,6 +14,8 @@ import {
 } from '@novelive/format/model'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createCrewToolContextFactory } from '../../../packages/creator/src/app/host/crew-bridge'
+import { createConfigStore } from '../../../packages/creator/src/config'
 import {
 	type ArtImageEngine,
 	checkStepExecutor,
@@ -41,9 +43,15 @@ import {
 	resolveInheritedAssetRegistry,
 	saveSceneScript,
 } from '../../../packages/creator/src/domain'
+import {
+	createAttempt,
+	duringAttempt,
+	getAttempt,
+} from '../../../packages/creator/src/domain/assets/attempts'
 import { listItems } from '../../../packages/creator/src/domain/items'
 import { resolveImageCapabilities } from '../../../packages/creator/src/models/image/size'
 import { noChapterModel, replayScenario } from '../../fixtures/crew-decisions'
+import { createTestCipher } from '../../fixtures/test-cipher'
 import {
 	artTransport,
 	chapterId,
@@ -1601,9 +1609,17 @@ describe('71 首章主要角色造型', () => {
 	})
 })
 
-it.each([false, true])(
-	'跨造型基准图按绘制前的内容校验，绘制时换图=%s',
-	async (changed) => {
+const outfitScenarios = [
+	'采用',
+	'绘制时换图',
+	'基于选中候选重画',
+	'上限不足',
+	'发送前上限下降',
+]
+it.each(outfitScenarios)(
+	'跨造型基准图按绘制前的内容校验：%s',
+	async (scenario) => {
+		const changed = scenario === '绘制时换图'
 		const project = await createFixtureProject('outfit-reference')
 		const session = project.store.createSession({
 			workId: WORK_ID,
@@ -1626,7 +1642,7 @@ it.each([false, true])(
 				metadata: { characterId: 'jiang_xiaoman', outfitId: 'default' },
 				imageData: await makeTransparentSpritePng(width),
 			})
-		const base = await replace(256)
+		const base = await replace(252)
 		const bytes = await project.readFile(base.currentContent.path)
 		const { referenceLimit } = resolveImageCapabilities(
 			undefined,
@@ -1651,19 +1667,17 @@ it.each([false, true])(
 				},
 			],
 		})
-		let received = false
-		let roles: string[] = []
+		let limit = referenceLimit
+		const calls: Parameters<ArtImageEngine['renderImage']>[0]['references'][] =
+			[]
 		let compiled = ''
 		const painter = makeTools(project, 'painter', session.sessionId, {
 			async getReferenceLimit() {
-				return referenceLimit
+				return limit
 			},
 			async renderImage({ references, prompt }) {
-				roles = references.map((r) => r.role)
+				calls.push(references)
 				compiled = prompt
-				received = references
-					.slice(0, referenceLimit)
-					.some((r) => r.role === 'identity' && bytes.equals(r.bytes))
 				if (changed) await replace(260)
 				return {
 					bytes: await makeTransparentSpritePng(),
@@ -1671,20 +1685,65 @@ it.each([false, true])(
 				}
 			},
 		})
-		const result = await painter.exec('art_paint', {
-			assetId,
-			baseAssetId,
-			kind: 'character',
-			subject: '江小满穿冬衣',
-			pose: '正面站立',
-			mood: '平静',
-		})
+		const draw = (tools = painter) =>
+			tools.exec('art_paint', {
+				assetId,
+				baseAssetId,
+				kind: 'character',
+				subject: '江小满穿冬衣',
+				pose: '正面站立',
+				mood: '平静',
+			})
+		if (scenario === '发送前上限下降') {
+			const config = createConfigStore(
+				join(project.root, 'config'),
+				createTestCipher(),
+				true,
+			)
+			await config.update({
+				models: {
+					image: {
+						baseUrl: 'http://127.0.0.1:1/v1',
+						apiKey: 'offline',
+						model: 'gemini-2.5-flash-image',
+					},
+				},
+			})
+			const factory = createCrewToolContextFactory({
+				config,
+				strictReplayOptions: () => undefined,
+			})
+			const { imageEngine } = await factory({
+				project,
+				...scope,
+				sessionId: session.sessionId,
+				role: 'painter',
+			})
+			if (!imageEngine) throw Error('缺少绘图引擎')
+			const result = await draw(
+				makeTools(project, 'painter', session.sessionId, {
+					...imageEngine,
+					async getReferenceLimit() {
+						return 4
+					},
+				}),
+			)
+			expect(result.isError).toBe(true)
+			expect(readFirstText(result)).toContain('模型参考图上限已变化')
+			expect(
+				project.database
+					.prepare('SELECT state FROM model_request WHERE target_id=?')
+					.all(assetId),
+			).toEqual([{ state: 'rejected' }])
+			return
+		}
+		const result = await draw()
 		expect(result.isError, readFirstText(result)).toBeFalsy()
 		const [candidate] = listAssetCandidates(project, WORK_ID, assetId)
 		expect(candidate.baseAssetId).toBe(baseAssetId)
 		expect(candidate.baseRef?.contentId).toBe(base.currentContent.contentId)
-		expect(received).toBe(true)
-		expect(roles).toEqual(['style', 'style', 'identity'])
+		expect(calls[0][2].bytes.equals(bytes)).toBe(true)
+		expect(calls[0].map((r) => r.role)).toEqual(['style', 'style', 'identity'])
 		expect(compiled).toContain(
 			`Image 3 is the ${baseAssetId} identity reference`,
 		)
@@ -1701,6 +1760,57 @@ it.each([false, true])(
 		expect((await project.readFile(candidate.baseRef.path)).equals(bytes)).toBe(
 			true,
 		)
+		if (scenario === '基于选中候选重画' || scenario === '上限不足') {
+			if (scenario === '上限不足') limit = 1
+			const attempt = createAttempt(project, {
+				workId: WORK_ID,
+				sessionId: session.sessionId,
+				assetId,
+				input: {
+					assetId,
+					baseAssetId,
+					sourceCandidateId: readVersionId(result),
+					description: '江小满穿冬衣',
+					usage: 'character',
+					planRevision: 'test',
+					upstreamResultRefs: [],
+				},
+			})
+			const redraw = await duringAttempt(
+				project,
+				attempt,
+				new AbortController(),
+				draw,
+			)
+			const saved = getAttempt(project, WORK_ID, attempt.attemptId)
+			if (limit === 1) {
+				expect(redraw.isError).toBe(true)
+				expect(readFirstText(redraw)).toContain('参考图上限')
+				expect(calls).toHaveLength(1)
+				expect(saved.requestKey).toBeNull()
+				return
+			}
+			expect(redraw.isError, readFirstText(redraw)).toBeFalsy()
+			expect(calls).toHaveLength(2)
+			expect(calls[1].map((r) => r.path)).toEqual([
+				styles[0].path,
+				base.currentContent.path,
+				candidate.filePath,
+			])
+			expect(calls[1][1].bytes.equals(bytes)).toBe(true)
+			expect(calls[1][2].bytes.equals(bytes)).toBe(false)
+			expect(
+				calls[1][2].bytes.equals(await project.readFile(candidate.filePath)),
+			).toBe(true)
+			expect(compiled).toContain('Image 3 is the 选中的原候选')
+			const style = saved.input.styleSnapshotRef
+			if (!style) throw Error('缺少重画快照')
+			expect(
+				JSON.parse((await project.readFile(style.path)).toString('utf8'))
+					.references,
+			).toEqual([snapshot.references[0]])
+			return
+		}
 		const adopt = adoptFormalAssetCandidate(project, {
 			...scope,
 			assetId,

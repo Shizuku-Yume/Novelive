@@ -302,7 +302,15 @@ export function createCrewToolContextFactory(deps: {
 				)
 				// 配置在准备和发送之间变化时，不能静默截去提示词和快照中已有的图片。
 				if (req.references.length > caps.referenceLimit)
-					throw new Error('模型参考图上限已变化，请重新绘制。')
+					throw new AgentRuntimeError({
+						code: 'invalid_state',
+						title: '模型参考图上限已变化',
+						message:
+							'模型参考图上限已变化，本次请求未发送。请检查模型配置后重新绘制。',
+						suggestion: '请检查图片模型的参考图上限。',
+						actions: ['open_settings'],
+						retryable: false,
+					})
 				const refPngs = await Promise.all(
 					req.references.map(async (ref) => {
 						req.signal?.throwIfAborted()

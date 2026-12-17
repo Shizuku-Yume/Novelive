@@ -62,6 +62,7 @@ test('F20 · 从制作台请制片删除三项，不并章、不串到续卷', a
 				await expect(panel.getByTestId('timeline')).toContainText(
 					'请核对变更。',
 				)
+				await panel.getByRole('button', { name: /查阅 1.*写入 1/ }).click()
 				await panel.getByRole('button', { name: '排除章节' }).click()
 				await expect(panel.getByTestId('timeline')).toContainText(
 					'目录由 10 章变为 7 章',

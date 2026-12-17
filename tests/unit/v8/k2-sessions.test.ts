@@ -1066,15 +1066,38 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 			expect(requests).toHaveLength(2)
 			const uuid = cited.entry.entryId
 			expect(
-				scanDtoForLeaks({ lastEntryId: uuid, taskId: uuid, executionId: uuid }),
+				scanDtoForLeaks({
+					lastEntryId: uuid,
+					taskId: uuid,
+					executionId: uuid,
+					anchors: [
+						{
+							sourceWorkId: uuid,
+							importId: uuid,
+							originalChapterId: 'ch0001',
+							originalParagraphId: 'p0001',
+						},
+					],
+				}),
 			).toEqual([])
 			expect(
 				scanDtoForLeaks({
 					text: `来源 ${uuid}`,
 					lastResult: 'chapterId',
 					executionId: `多余文字 ${uuid}`,
+					label: '原文 ch0001 p0001',
+					importId: `来自 ${uuid}`,
+					originalParagraphId: '读取 p0001',
 				}),
-			).toHaveLength(3)
+			).toEqual([
+				expect.stringContaining('UUID @text'),
+				expect.stringContaining('内部字段名 @lastResult'),
+				expect.stringContaining('UUID @executionId'),
+				expect.stringContaining('章节编号 @label'),
+				expect.stringContaining('段落编号 @label'),
+				expect.stringContaining('UUID @importId'),
+				expect.stringContaining('段落编号 @originalParagraphId'),
+			])
 		})
 	})
 

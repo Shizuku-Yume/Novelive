@@ -142,6 +142,7 @@ type DemandRow = {
 	kind: ProductionDemand['kind']
 	targetId: string | null
 	status: string
+	interruptReason: string | null
 	inputRef: string
 	dependencies: string
 	retry: number
@@ -165,7 +166,7 @@ export function assessTasks(
 		itemId: String(i.item_id),
 	}))
 	const rows = db
-		.prepare(`SELECT execution_id AS executionId,task_id AS taskId,task_kind AS kind,target_id AS targetId,status,input_ref AS inputRef,dependency_ids AS dependencies,
+		.prepare(`SELECT execution_id AS executionId,task_id AS taskId,task_kind AS kind,target_id AS targetId,status,interrupt_reason AS interruptReason,input_ref AS inputRef,dependency_ids AS dependencies,
  EXISTS (SELECT 1 FROM crew_item i JOIN model_request r ON r.request_key=i.source_id
  WHERE i.work_id=e.work_id AND i.source_kind='request' AND i.status='resolved'
  AND r.retry_approved_at IS NOT NULL AND json_extract(i.result_route,'$.resultRef.id')=e.execution_id) retry
@@ -176,6 +177,7 @@ export function assessTasks(
 	const unverified = unverifiedImageRequests(project, workId)
 	const runnable: ProductionDemand[] = []
 	let resumable = false
+	let preempted = false
 	const activeTaskIds: string[] = []
 	const blockingItemIds = new Set<string>()
 	let reason = state.reason
@@ -200,6 +202,15 @@ export function assessTasks(
 			row.kind === 'asset' && row.targetId
 				? unverified.get(row.targetId)
 				: undefined
+		// 抢占看制作执行，不看核对入口：在途文本中止时，子请求会遮住外层恢复点。
+		if (
+			row.interruptReason === 'preempted' &&
+			!image &&
+			unknown.every(
+				({ row: r }) => r.targetId === r.sessionId && r.reason === 'aborted',
+			)
+		)
+			preempted = true
 		if (unknown.length || image) {
 			if (image) blockingItemIds.add(image)
 			for (const r of unknown) blockingItemIds.add(r.row.requestKey)
@@ -273,6 +284,7 @@ export function assessTasks(
 		state,
 		runnable,
 		resumable,
+		preempted,
 		blockingItemIds: [...blockingItemIds],
 		activeTaskIds,
 		reason,
@@ -354,6 +366,7 @@ export function queueEntry(
 		state: s,
 		runnable,
 		resumable,
+		preempted,
 		activeTaskIds,
 		blockingItemIds,
 		reason,
@@ -369,9 +382,7 @@ export function queueEntry(
 		? 'paused'
 		: active
 			? 'running'
-			: eligible ||
-					(resumeRefs.some((r) => r.reason === 'preempted') &&
-						!s.resumeRequired)
+			: eligible || (preempted && !s.resumeRequired)
 				? 'queued'
 				: s.resumeRequired || unknown || s.status === 'needs_attention'
 					? 'needs_attention'

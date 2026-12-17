@@ -8,6 +8,7 @@ import {
 	illustrationSources,
 	latestGates,
 } from '../../domain/gates'
+import { openItems } from '../../domain/items'
 import {
 	adaptationChapters,
 	outlineRevision,
@@ -134,17 +135,16 @@ export const outlineHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 			registry.register('workflow.outline.propose', async ({ workId }) =>
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(workId)
-					const proposalId = project.store.runInTransaction(() => {
-						const current = project.database
-							.prepare(
-								"SELECT proposal_id FROM proposal WHERE work_id=? AND decision_kind='outline' AND status='pending'",
-							)
-							.get(workId)
-						if (current) return String(current.proposal_id)
+					return project.store.runInTransaction(() => {
+						const current = openItems(project, workId).find(
+							(item) => item.decisionRef?.decisionKind === 'outline',
+						)?.decisionRef
+						if (current)
+							return { proposalId: current.proposalId, itemId: current.itemId }
 						if (currentGate(project, workId, 'outline')?.status !== 'completed')
 							throw new DomainProjectError('conflict', '请先完成目录阶段。')
 						const session = findOrCreateProducerSession(project, workId)
-						return project.store.createProposal({
+						const { proposalId } = project.store.createProposal({
 							workId,
 							proposalId: randomUUID(),
 							sessionId: session.sessionId,
@@ -154,9 +154,9 @@ export const outlineHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 							targetRevision: outlineRevision(project, workId),
 							status: 'pending',
 							summary: { title: '修订目录', summary: '只调整所选章节和分卷。' },
-						}).proposalId
+						})
+						return { proposalId, itemId: proposalId }
 					})
-					return { proposalId, itemId: proposalId }
 				}),
 			)
 			registry.register('workflow.outline.get', async (input) =>

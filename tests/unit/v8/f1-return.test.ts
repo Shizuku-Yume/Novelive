@@ -1,6 +1,7 @@
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { expect, it } from 'vitest'
 import type { DecisionRef } from '../../../packages/creator/src/contract'
+import { expireStalePendingProposals } from '../../../packages/creator/src/domain/items'
 import {
 	bindDecision,
 	type Harness,
@@ -41,6 +42,21 @@ async function sendBack(h: Harness, ref: DecisionRef, reason: string) {
 		reason,
 	})
 }
+
+it('F1：同一 gate 的其它待确认仍保留，已失效的事项不会留下假的待确认', async () => {
+	await replayScenario(async (h, p) => {
+		const ref = await start(h)
+		await h.call('crew.overview', { workId })
+		expect(p.store.getProposal(ref.proposalId)?.status).toBe('pending')
+		expect(expireStalePendingProposals(p, workId)).toEqual([])
+
+		p.database
+			.prepare("UPDATE crew_item SET status='superseded' WHERE item_id=?")
+			.run(ref.itemId)
+		expect(expireStalePendingProposals(p, workId)).toEqual([ref.proposalId])
+		expect(p.store.getProposal(ref.proposalId)?.status).toBe('expired')
+	})
+})
 
 it('F1：两次退回都按各自意见改目录，重开后重读新目录，只有本轮有权确认', async () => {
 	await replayScenario(

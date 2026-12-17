@@ -352,6 +352,86 @@ export function listItems(
 		seq: itemSequence(project, workId),
 	}
 }
+/**
+ * 目标版本已过期、已经不可能再被展示或执行的 pending 提案不能一直占着
+ * pendingConfirmCount。读制作台概览前按「当前是否还有可操作事项」清理：
+ * 它们被其它步骤推过后只能像孤儿一样留在数据库，还会让发起会话永远停在
+ * waiting_confirm。
+ */
+export function expireStalePendingProposals(
+	project: DomainProject,
+	workId: string,
+): string[] {
+	const actionable = new Set(
+		openItems(project, workId).flatMap((item) =>
+			item.proposalId ? [item.proposalId] : [],
+		),
+	)
+	const pending = project.database
+		.prepare(
+			"SELECT proposal_id, session_id, item_id FROM proposal WHERE work_id=? AND status='pending'",
+		)
+		.all(workId) as Array<{
+		proposal_id: string
+		session_id: string
+		item_id: string | null
+	}>
+	const stale: typeof pending = []
+	for (const row of pending) {
+		// 同一 gate 的多个 part 各有一个提案，但 currentProposal 对一个
+		// crew_item 只展示一条。用 owner_route.proposalId 逐条询问同一个
+		// 判活查询：若该提案本身仍有效，它会被优先选中；若返回的仍是同组
+		// 另一条，才说明它确实已经失去可操作入口。
+		const item = row.item_id
+			? (project.database
+					.prepare('SELECT * FROM crew_item WHERE work_id=? AND item_id=?')
+					.get(workId, row.item_id) as unknown as Row | undefined)
+			: undefined
+		const route = item
+			? (JSON.parse(item.owner_route) as Record<string, unknown>)
+			: undefined
+		if (!item || item.status !== 'open' || item.superseded_by) {
+			stale.push(row)
+			continue
+		}
+		if (actionable.has(row.proposal_id)) continue
+		const chosen =
+			item && route
+				? currentProposal(project, {
+						...item,
+						owner_route: JSON.stringify({
+							...route,
+							proposalId: row.proposal_id,
+						}),
+					})
+				: undefined
+		if (chosen?.proposal_id === row.proposal_id) continue
+		stale.push(row)
+	}
+	if (stale.length === 0) return []
+	const now = Date.now()
+	project.store.runInTransaction(() => {
+		for (const row of stale) {
+			project.database
+				.prepare(
+					"UPDATE proposal SET status='expired', resolved_at=? WHERE proposal_id=? AND status='pending'",
+				)
+				.run(now, row.proposal_id)
+		}
+		for (const sessionId of new Set(stale.map((row) => row.session_id))) {
+			if (
+				project.store.getSession(sessionId)?.status === 'waiting_confirm' &&
+				!project.store.listProposals(workId, {
+					sessionId,
+					status: 'pending',
+				}).length
+			)
+				project.store.updateSessionStatus(sessionId, 'idle')
+		}
+	})
+	return stale.map((row) => row.proposal_id)
+}
+
 export function openItemIds(project: DomainProject, workId: string) {
 	return openItems(project, workId).map((i) => i.itemId)
 }

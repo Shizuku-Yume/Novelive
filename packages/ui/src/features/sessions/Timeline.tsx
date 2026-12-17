@@ -667,7 +667,9 @@ export function Timeline({
 				receipt={receipts.get(id)}
 				busy={busy}
 				batchId={
-					(target.proposalId === id && target.batchId) || batches.get(id)
+					(target.proposalId === id && target.batchId) ||
+					proposal.batchId ||
+					batches.get(id)
 				}
 				run={run}
 			/>

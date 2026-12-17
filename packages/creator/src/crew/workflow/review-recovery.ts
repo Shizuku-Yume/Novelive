@@ -213,6 +213,9 @@ export async function resumeAppliedReview(
 					reviewAcceptedScriptHash: script,
 				},
 			})
+			// 本轮只改了舞台指令时，review 的文本输入指纹不变，审校会话的
+			// input_hash 仍会命中旧结论的复用；清零后才会真正重新审校。
+			project.store.setSessionInputHash(reviewer.sessionId, null)
 			finishItem(
 				project,
 				workId,

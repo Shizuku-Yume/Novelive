@@ -255,7 +255,8 @@ test('R:623 · 损坏包修复重试、取消不留安装条目', async () => {
 		await writeFile(file, await readFile(valid))
 		await page.getByText('重试', { exact: true }).click()
 		await expect(page.getByText('新作品', { exact: true })).toHaveCount(2)
-		await page.evaluate(() => {
+		const cancelled = page.evaluate(() => {
+			const { promise, resolve } = Promise.withResolvers<void>()
 			const observer = new MutationObserver(() => {
 				const cancel = [...document.querySelectorAll('button')].find(
 					(el) => el.textContent === '取消',
@@ -263,14 +264,22 @@ test('R:623 · 损坏包修复重试、取消不留安装条目', async () => {
 				if (cancel) {
 					observer.disconnect()
 					cancel.click()
+					resolve()
 				}
 			})
 			observer.observe(document.body, { childList: true, subtree: true })
+			return promise
 		})
 		await page.getByText('安装作品包', { exact: true }).click()
-		await expect(page.getByRole('alert')).toContainText('已取消')
+		await cancelled
+		const install = page.getByRole('button', {
+			name: '安装作品包',
+			exact: true,
+		})
+		await expect(install).toBeEnabled()
+		await expect(page.getByRole('alert')).toHaveCount(0)
 		expect(await installed(page)).toEqual([])
-		await page.getByText('重试', { exact: true }).click()
+		await install.click()
 		await expect(page.getByTestId('library-page')).toBeVisible()
 		expect(await installed(page)).toHaveLength(2)
 	})

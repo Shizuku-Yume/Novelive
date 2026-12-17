@@ -447,7 +447,7 @@ it('K4：删句后冻结的剧本只含保留句；在途下游未完成不能�
 			await prepareEdit(h, 2, remove('aaaa')),
 		)
 		expect(next.writes[0].revision).toBe(3)
-		expect(next.publicationId).toBe(first.publicationId)
+		expect(next.publicationId).toBeNull()
 		expect(snapshot(p.database, workId, chapterId)).toEqual(kept)
 		expect(chapterUpdates(h).map((e) => e.publicationId)).toEqual([
 			first.publicationId,
@@ -659,7 +659,7 @@ it('K4：只换中间一句的继承表情，下一句复原；在途的共用�
 			await prepareEdit(h, 2, swap(face, id)),
 		)
 		expect(pending.writes[0].revision).toBe(3)
-		expect(pending.publicationId).toBe(first.publicationId)
+		expect(pending.publicationId).toBeNull()
 		expect(snapshot(p.database, workId, chapterId)).toEqual(frozen)
 		expect(chapterUpdates(h).map((e) => e.publicationId)).toEqual([
 			first.publicationId,
@@ -731,7 +731,7 @@ it('演出动作、独立表情与台词按原段逐行提交', () =>
 		})
 		const held = await h.call('editor.applyDraft', missing)
 		expect(held.writes[0].revision).toBe(4)
-		expect(held.publicationId).toBe(applied.publicationId)
+		expect(held.publicationId).toBeNull()
 		expect(
 			(await h.call('workflow.publication', { workId, chapterId })).missingRefs,
 		).toEqual([id])
@@ -821,7 +821,11 @@ it('K4 只采用勾选的场次改写，动作、独白、别名与标记保留�
 			...key,
 			impactRef: preview.impactRef,
 		})
-		expect(done.publicationId).toBe(pub)
+		expect(done.publicationId).toBeNull()
+		expect(
+			snapshot(p.database, workId, chapterId)?.publication.publicationId,
+		).toBe(pub)
+		expect(currentPublicationId(p, workId, chapterId)).toBeUndefined()
 		expect(chapterUpdates(h)).toEqual([])
 		expect(
 			(await p.readFile(projectFiles.scene(ref, sceneId))).toString(),

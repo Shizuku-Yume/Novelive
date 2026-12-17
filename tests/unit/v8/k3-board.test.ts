@@ -150,6 +150,8 @@ it('C08 / R:608：500 章按卷、状态与名称走不同游标；队列、展�
 				})
 			).priorityOrder,
 		).toBeNull()
+		const beforeRetry = p.store.getChapter(workId, chapterId)
+		assert(beforeRetry)
 		const retry = await h.call('workflow.chapter.retry', {
 			...target,
 			startProduction: false,
@@ -157,7 +159,7 @@ it('C08 / R:608：500 章按卷、状态与名称走不同游标；队列、展�
 		expect(retry.queued).toBe(false)
 		expect(
 			(await h.call('crew.chapters', { workId, limit: 1 })).rows[0].revision,
-		).toBe(2)
+		).toBe(beforeRetry.revision)
 		expect((await h.call('workflow.chapter.chain', target)).scenes).toEqual([
 			{ sceneId, assetIds: [] },
 		])

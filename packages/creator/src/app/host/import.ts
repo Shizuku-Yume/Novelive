@@ -110,6 +110,12 @@ export const importHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 						[error, ...rollbackErrors],
 						'Import rollback failed',
 					)
+				if (
+					signal.aborted &&
+					(error === signal.reason ||
+						(error instanceof Error && error.name === 'AbortError'))
+				)
+					throw { code: 'cancelled', message: '已取消' }
 				throw error
 			}
 		}

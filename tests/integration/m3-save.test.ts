@@ -11,9 +11,10 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
 import { FileProgressStore } from '../../apps/desktop/src/save-data'
-import type {
-	SentenceRef,
-	StageSnapshot,
+import {
+	corruptProgressMarker,
+	type SentenceRef,
+	type StageSnapshot,
 } from '../../packages/player/src/contract'
 import {
 	captureSnapshot,
@@ -376,5 +377,8 @@ test('failed image saves preserve existing data, malformed data propagates, and 
 	)
 	expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(progress.data)
 	await writeFile(path, '{broken')
-	await expect(saves.load('../../outside')).rejects.toThrow(SyntaxError)
+	await expect(saves.load('../../outside')).rejects.toThrow(
+		corruptProgressMarker,
+	)
+	expect(await readFile(path, 'utf8')).toBe('{broken')
 })

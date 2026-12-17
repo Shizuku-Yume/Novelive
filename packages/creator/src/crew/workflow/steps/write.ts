@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { ChapterRef } from '@novelive/format/model'
 import {
+	loadSessionMessages,
+	looksLikeScriptText,
+} from '../../../agent-runtime'
+import {
 	type WriterComparison,
 	type WriterPreset,
 	writerPreparationTools,
@@ -10,7 +14,11 @@ import {
 	anchorDisplayLabel,
 	resolveInheritedAssetRegistry,
 } from '../../../domain/assets'
-import type { ChapterRecord, SessionRecord } from '../../../domain/project'
+import type {
+	ChapterRecord,
+	DomainProject,
+	SessionRecord,
+} from '../../../domain/project'
 import {
 	readChapterScripts,
 	withChapterWriteLock,
@@ -73,6 +81,53 @@ function anchorReviewDraft(reviewDraft: string) {
 			? messages
 			: [...messages.slice(0, index), base, ...messages.slice(index)]
 	}
+}
+
+// 备料和各次落笔共用任务，但只有第一次执行能交付笔记。
+async function writerInput(
+	project: DomainProject,
+	sessionId: string,
+	taskId: string,
+	ref?: string,
+) {
+	const entries = project.store.sessions.listTaskMessages(sessionId, taskId)
+	const prep = entries[0]?.executionId
+	const replies = entries.filter(
+		(e) => e.executionId === prep && e.actor === 'assistant',
+	)
+	const end =
+		ref === undefined
+			? replies.length - 1
+			: replies.findIndex((e) => e.entryId === ref)
+	// 旧版可能把插话后额外输出的剧本当作笔记。只在同次备料里往前找。
+	for (let i = end; i >= 0; i--) {
+		const entry = replies[i]
+		const [message] = await loadSessionMessages(project, [entry])
+		if (message?.role !== 'assistant') break
+		if (message.stopReason === 'toolUse') continue
+		if (message.stopReason !== 'stop') break
+		const notes = extractTextFromAssistantMessage(message)
+		if (!notes) break
+		if (looksLikeScriptText(notes)) continue
+		// 每次执行的首条用户消息是派发正文；后续才是创作者的插话。
+		const dispatched = new Set<string>()
+		const steers = entries.filter((e) => {
+			if (e.actor !== 'user' || !e.executionId) return false
+			if (dispatched.has(e.executionId)) return true
+			dispatched.add(e.executionId)
+			return false
+		})
+		return {
+			notes,
+			notesRef: entry.entryId,
+			steers: await loadSessionMessages(project, steers),
+		}
+	}
+	throw new Error(
+		ref === undefined
+			? '编剧未交付备料笔记。'
+			: '备料笔记已失效，请核对章节会话。',
+	)
 }
 
 export async function prepareWriterExecution(
@@ -216,17 +271,8 @@ export async function prepareWriterExecution(
 		signal,
 	}
 	const progress = { taskId, inputKey: key }
-	let notesRef = resume ? String(point.notesRef) : undefined
-	let notes = ''
-	if (notesRef) {
-		const entry = project.store
-			.listSessionEntries(sessionId)
-			.find((e) => e.entryId === notesRef)
-		notes = extractTextFromAssistantMessage(
-			entry?.content.message as AgentMessage | undefined,
-		)
-		if (!notes) throw new Error('备料笔记已失效，请核对章节会话。')
-	} else {
+	let prior = resume ? String(point.notesRef) : undefined
+	if (!resume) {
 		signal?.throwIfAborted()
 		project.store.runInTransaction(() => {
 			project.store.setSessionInputHash(sessionId, null)
@@ -237,6 +283,7 @@ export async function prepareWriterExecution(
 		const prep = await ctx.runRoleTurn({
 			...common,
 			preparation: true,
+			initialMessages: [],
 			writing: revise
 				? {
 						prefix: '',
@@ -256,45 +303,58 @@ export async function prepareWriterExecution(
 					.join('\n\n'),
 				displaySummary: `为第 ${chapter.seq} 章「${chapter.title}」备料`,
 			},
-			checkpoint: (session, message) => {
-				notes = extractTextFromAssistantMessage(message)
-				notesRef = session.lastEntryId
-				if (!notesRef || !notes) throw new Error('编剧未交付备料笔记。')
+			checkpoint: (_, message) => {
+				const text = extractTextFromAssistantMessage(message)
+				if (message?.stopReason !== 'stop' || !text)
+					throw new Error('编剧未交付完整备料笔记。')
+				const last = project.store.sessions.getEntry(sessionId)
+				if (
+					last?.actor === 'assistant' &&
+					last.taskId === taskId &&
+					!looksLikeScriptText(text)
+				)
+					prior = last.entryId
 				return {
 					status: 'idle',
 					inputHash: null,
-					progress: { ...progress, phase: 'writing', notesRef },
+					progress: prior
+						? { ...progress, phase: 'writing', notesRef: prior }
+						: { ...progress, phase: 'preparing' },
 				}
 			},
 		})
 		request.onUsage?.(1, prep.usage.input, prep.usage.output)
 	}
+	const { notes, notesRef, steers } = await writerInput(
+		project,
+		sessionId,
+		taskId,
+		prior,
+	)
+	if (notesRef !== prior)
+		project.store.updateSessionStatus(sessionId, 'idle', {
+			progress: { ...progress, phase: 'writing', notesRef },
+		})
 	signal?.throwIfAborted()
 	const writing = composeWriting(preset, draft, notes)
 	const injectReviewDraft = revise ? anchorReviewDraft(reviewDraft) : undefined
-	// 备料的提问和工具结果已用来生成笔记，不再作为第二份原文/设定传给落笔。
-	// 首次定位本轮区间，之后的校正消息、返修现稿和更早会话保持原位。
-	const explicitNotes = preset.blocks.some((b) => b.source === 'notes')
-	let preparation: Set<AgentMessage> | undefined
+	// 旧预设默认带一次笔记；显式来源（含关闭）完全交给预设编排。
+	const initialMessages = steers
+	if (!preset.blocks.some((b) => b.source === 'notes'))
+		initialMessages.unshift({
+			role: 'user',
+			content: `### 本轮备料笔记\n${notes}`,
+			timestamp: Date.now(),
+		})
 	const result = await ctx.runRoleTurn({
 		...common,
+		initialMessages,
 		allowedTools: [],
 		writing: {
 			...writing,
 			inject(messages) {
-				if (!preparation) {
-					const task = messages.findLastIndex((m) => m.role === 'user')
-					const start = messages
-						.slice(0, task)
-						.findLastIndex((m) => m.role === 'user')
-					preparation = new Set(
-						messages.slice(start, explicitNotes ? task : task - 1),
-					)
-				}
-				const omit = preparation
-				const base = messages.filter((m) => !omit.has(m))
 				return writing.inject(
-					injectReviewDraft ? injectReviewDraft(base) : base,
+					injectReviewDraft ? injectReviewDraft(messages) : messages,
 				)
 			},
 		},
@@ -402,6 +462,35 @@ export async function previewWriting(
 	return result.comparison
 }
 
+// 步骤版本是审校循环的起点。以同一制作任务最后实际审过的稿件为准，
+// 即使返修备料已覆盖编剧检查点，也不能把现稿当作未写的初稿。
+function hasInterruptedReview(
+	ctx: StepExecutionContext,
+	chapter: ChapterRecord,
+	planRevision: string,
+) {
+	if (!ctx.reuseReviewedWrite || !ctx.productionTaskId) return false
+	return ctx.project.database
+		.prepare(`SELECT 1 FROM workflow_step_state w JOIN work USING(work_id)
+			JOIN task_execution p ON p.execution_id=w.execution_id
+			JOIN task_execution e ON e.session_id=w.session_id
+			AND json_extract(e.input_ref,'$.productionExecutionId')=p.execution_id
+			WHERE w.work_id=? AND w.scope_id=? AND w.step_id='chapter_review'
+			AND w.status IN ('failed','interrupted','running')
+			AND w.plan_revision=? AND w.settings_revision=work.revision
+			AND p.task_kind='production' AND p.task_id=? AND p.status='resumed'
+			AND e.work_id=w.work_id AND e.status IN ('delivered','interrupted')
+			AND json_extract(e.input_ref,'$.chapterId')=w.scope_id
+			AND json_extract(e.input_ref,'$.inputChapterRevision')=?`)
+		.get(
+			chapter.workId,
+			chapter.chapterId,
+			planRevision,
+			ctx.productionTaskId,
+			chapter.revision,
+		)
+}
+
 export const writeStepExecutor: StepExecutor = {
 	id: 'chapter_write',
 
@@ -453,10 +542,22 @@ export const writeStepExecutor: StepExecutor = {
 			return { haltOutcome, ran, session: writerSession }
 		}
 
-		if (input.appliedReview) {
+		const hasScript = async () => {
+			const { scenes } = await readChapterScripts(ctx.project, chapter)
+			return (
+				scenes.length > 0 && scenes.every((scene) => scene.parsed.length > 0)
+			)
+		}
+		if (
+			input.appliedReview ||
+			(isStepEnabled(chapterPlan, 'chapter_review') &&
+				hasInterruptedReview(ctx, chapter, chapterPlan.planRevision) &&
+				(await hasScript()))
+		) {
+			signal?.throwIfAborted()
 			requireReviewVersion(
 				ctx.project.store.getChapter(workId, chapter.chapterId),
-				input.appliedReview.inputRevision,
+				input.appliedReview?.inputRevision ?? chapter.revision,
 			)
 			emitStepResult(
 				ctx,
@@ -534,10 +635,7 @@ export const writeStepExecutor: StepExecutor = {
 				})
 		signal?.throwIfAborted()
 
-		const { scenes } = await readChapterScripts(ctx.project, chapter)
-		const hasValidScript =
-			scenes.length > 0 && scenes.every((scene) => scene.parsed.length > 0)
-		if (!hasValidScript || (!willReuse && !writeResult?.delivered)) {
+		if (!(await hasScript()) || (!willReuse && !writeResult?.delivered)) {
 			const detail = '编剧未交付有效的本章剧本，请检查编剧输出后重试。'
 			ctx.project.store.updateChapterStatus(
 				workId,

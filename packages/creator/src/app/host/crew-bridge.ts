@@ -253,6 +253,11 @@ export function createCrewToolContextFactory(deps: {
 			? new SourceIndex(ctx.project.database)
 			: undefined
 		const imageEngine: ArtImageEngine = {
+			async getReferenceLimit() {
+				const { family, model, resolution } = await config.resolveImageModel()
+				return resolveImageCapabilities(family, model, resolution)
+					.referenceLimit
+			},
 			postprocessEnabled: false,
 			async renderImage(req): Promise<ArtImageRenderResult> {
 				req.signal?.throwIfAborted()
@@ -295,8 +300,19 @@ export function createCrewToolContextFactory(deps: {
 					effectiveImageConfig.nativeMaxEdge,
 					portrait,
 				)
+				// 配置在准备和发送之间变化时，不能静默截去提示词和快照中已有的图片；
+				// 这是准备后失败的已知原因，不算请求结果未知。
+				if (req.references.length > caps.referenceLimit)
+					throw new AgentRuntimeError({
+						code: 'invalid_state',
+						title: '图片模型配置已变化',
+						message: '模型参考图上限已变化，请重新绘制。',
+						suggestion: '请重新发起绘制，将按当前模型上限重新组装参考图。',
+						actions: ['retry'],
+						retryable: true,
+					})
 				const refPngs = await Promise.all(
-					req.references.slice(0, caps.referenceLimit).map(async (ref) => {
+					req.references.map(async (ref) => {
 						req.signal?.throwIfAborted()
 						const meta = await sharp(ref.bytes).metadata()
 						if (meta.format === 'png') {

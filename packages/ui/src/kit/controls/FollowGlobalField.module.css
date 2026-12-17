@@ -2,6 +2,7 @@
    三列固定栅格（标签 / 固定宽分段开关 / 跟随态全局值），所有行垂直对齐；
    自定态在下方展开本作控件，保留底边距与相邻行清晰分隔。 */
 .field {
+	container-type: inline-size;
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
@@ -35,4 +36,25 @@
 .custom {
 	min-width: 0;
 	padding-bottom: var(--space-1);
+}
+
+@container (min-width: 480px) {
+	.custom {
+		padding-inline-start: calc(var(--kv-label-w-wide) + var(--space-3));
+	}
+}
+
+@container (width < 480px) {
+	.head {
+		grid-template-columns: minmax(0, 1fr) auto;
+		row-gap: var(--space-1);
+	}
+
+	.value {
+		grid-column: 1 / -1;
+	}
+
+	.value:empty {
+		display: none;
+	}
 }

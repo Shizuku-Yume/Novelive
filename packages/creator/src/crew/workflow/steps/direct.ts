@@ -1,5 +1,6 @@
 import { anchorDisplayLabel } from '../../../domain/assets'
 import { defaultSessionTitle } from '../../../domain/session-title'
+import { ROLE_TOOL_NAMES } from '../../roles'
 import { evaluateChapterPlan, isStepEnabled } from '../plan'
 import { canReusePipelineStep } from '../recovery'
 import {
@@ -14,6 +15,10 @@ import type {
 	StepExecutionResult,
 	StepExecutor,
 } from './types'
+
+const directionTools = ROLE_TOOL_NAMES.director.filter(
+	(name) => name !== 'crew_propose_downstream',
+)
 
 export const directStepExecutor: StepExecutor = {
 	id: 'chapter_direct',
@@ -91,8 +96,9 @@ export const directStepExecutor: StepExecutor = {
 			workId,
 			volumeId: chapter.volumeId,
 			session: directorSession,
+			allowedTools: directionTools,
 			prompt: {
-				text: `请完成章节「${chapter.title}」（${chapter.chapterId}）的舞台分镜调度：先调用 script_read_chapter 与 assets_read 了解现有剧本与美术资源，再调用 art_direct 为各场景编排背景、立绘站位、表情切换与 CG 指令并登记待绘制的新资产。`,
+				text: `请完成章节「${chapter.title}」（${chapter.chapterId}）的舞台分镜调度：先调用 script_read_chapter 与 assets_read 了解现有剧本与美术资源，再调用 art_direct 为各场景编排背景、立绘站位、表情切换与 CG 指令并登记待绘制的新资产。重排已有场景时用 replaceScene: true 一次提交完整指令，不要重复追加。`,
 				displaySummary: `编排第 ${chapter.seq} 章「${chapter.title}」舞台分镜与图清单`,
 			},
 			chapterId: chapter.chapterId,

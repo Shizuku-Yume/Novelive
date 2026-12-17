@@ -10,7 +10,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 	test.setTimeout(210000)
 	await onStudio(
 		test.info(),
-		async (page, { workId, secondWorkId }, shot) => {
+		async (page, { workId, secondWorkId }, shot, resize) => {
 			page.setDefaultTimeout(12000)
 			const settings = page.getByTestId('settings')
 			const form = page.getByTestId('settings-content')
@@ -138,6 +138,20 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			expect((await work()).settings.requirements).toBe(global)
 
 			await full()
+			const language = form.getByTestId('work-language')
+			await language.getByRole('tab', { name: '本作自定' }).click()
+			const japanese = language.getByRole('tab', { name: '日本語' })
+			await resize(900, 800)
+			await expect(japanese).toBeInViewport({ ratio: 1 })
+			if (process.env.NL_SHOTS_DIR)
+				await page.screenshot({
+					path: `${process.env.NL_SHOTS_DIR}/work-language-custom-900.png`,
+					animations: 'disabled',
+				})
+			await japanese.click()
+			await expect(japanese).toHaveAttribute('aria-selected', 'true')
+			await resize(1280, 800)
+			await action('还原')
 			const original = await work()
 			await field('作品名称').fill('未提交的卷名')
 			await form

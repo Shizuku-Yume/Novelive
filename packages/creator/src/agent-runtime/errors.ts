@@ -1,4 +1,4 @@
-import { getOverflowPatterns } from '@earendil-works/pi-ai'
+import { getOverflowPatterns, type Usage } from '@earendil-works/pi-ai'
 import type { StructuredRuntimeErrorDto } from '../contract/refs'
 
 export type RuntimeErrorCode = StructuredRuntimeErrorDto['code']
@@ -256,7 +256,36 @@ export function isContentPolicyMessage(text: string): boolean {
 	return CONTENT_POLICY_PATTERNS.some((pattern) => pattern.test(text))
 }
 
-export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
+export function classifyLengthLimit(
+	usage: Usage,
+	contextWindow: number,
+): StructuredRuntimeError {
+	// 推理已计入输出；命中缓存的输入同样占用上下文。
+	const tokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output
+	if (tokens >= contextWindow) {
+		return {
+			code: 'context_overflow',
+			title: '模型上下文已用尽',
+			message: '输入和回复已占满模型的上下文，回复未完成。',
+			suggestion: '请缩短输入，或换用上下文更大的模型后重试。',
+			actions: ['switch_model', 'retry'],
+			retryable: false,
+		}
+	}
+	return {
+		code: 'invalid_output',
+		title: '模型输出被截断',
+		message: '回复达到模型的输出上限，内容不完整。',
+		suggestion: '请在模型设置中提高输出上限，或缩短单次生成的内容。',
+		actions: ['open_settings', 'retry'],
+		retryable: false,
+	}
+}
+
+export function classifyRuntimeError(
+	error: unknown,
+	receivedText = false,
+): StructuredRuntimeError {
 	if (error instanceof AgentRuntimeError) {
 		return error.structured
 	}
@@ -457,6 +486,17 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			actions: ['retry'],
 			retryable: true,
 			...status,
+		}
+	}
+
+	if (receivedText) {
+		return {
+			code: 'invalid_output',
+			title: '模型回复中途停止',
+			message: '只收到部分正文，未作为完整结果保存。',
+			suggestion: '请先核对服务商记录和用量，再决定是否重新生成。',
+			actions: ['retry'],
+			retryable: true,
 		}
 	}
 

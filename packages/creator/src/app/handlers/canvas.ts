@@ -10,7 +10,7 @@ import { getAssetCandidate } from '../../domain/assets'
 import {
 	currentGate,
 	gateParts,
-	illustrationSources,
+	illustrationFiles,
 	readGate,
 } from '../../domain/gates'
 import { readItem } from '../../domain/items'
@@ -53,7 +53,16 @@ async function buildCanvasSnapshot(
 		const assets = project.store.listAssets(workId, {
 			kind: 'illustration',
 		})
-		const illustrations = illustrationSources(project, workId)
+		const illustrations = await Promise.all(
+			Array.from(
+				illustrationFiles(project, workId).values(),
+				async ({ source, chapterTitle, cachePath }) => ({
+					...source,
+					chapterTitle,
+					cachePath: await ctx.copyProjectImageToCache(project, cachePath),
+				}),
+			),
+		)
 		const selected = new Map(
 			illustrations.map((row) => [row.illustrationId, row.keep]),
 		)
@@ -94,8 +103,8 @@ async function buildCanvasSnapshot(
 			title: '原作插图筛选',
 			illustrations,
 			summary:
-				items.length > 0
-					? `共发现 ${items.length} 张原作插图。`
+				illustrations.length > 0
+					? `共发现 ${illustrations.length} 张原作插图。`
 					: '当前工程无待筛选的原作插图。',
 			items,
 		}

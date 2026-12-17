@@ -753,6 +753,18 @@ it('审校要求返修时使用同一编剧会话和无工具落笔，按新剧�
 			)
 			expect(pens).toHaveLength(2)
 			expect(JSON.stringify(pens[1].body.messages)).toContain('请补石桥')
+			const revisions = requests.filter((r) =>
+				JSON.stringify(r.body.messages).includes('本轮返修的完整现稿'),
+			)
+			expect(revisions).toHaveLength(2)
+			for (const { body } of revisions) {
+				const text = JSON.stringify(body.messages)
+				expect(text.split('灯下，雨声渐远。')).toHaveLength(2)
+				expect(text.split('请补石桥')).toHaveLength(2)
+				expect(text.split('本轮返修的完整现稿')).toHaveLength(2)
+				expect(text).not.toContain('编写完整 .nvs 剧本初稿')
+				expect(text).not.toContain('雨中，雨声。')
+			}
 			expect(
 				pens.every(
 					(r) => !('tools' in r.body) && r.body.temperature === undefined,
@@ -908,3 +920,46 @@ it('69 · 正式落笔卡死后只改全局要求，接续须换键、重新备�
 		},
 		(r, n) => (n === 3 || n === 4 ? textSse('同一不合格剧本') : writerReply(r)),
 	))
+
+it('备料长笔记断点按原引用恢复一次，校正保留本轮候选而重试不带旧稿', async () => {
+	const longNotes = `${notes}${'清晨。'.repeat(3000)}庭院笔记末尾`
+	const invalid = '本轮未交付的候选'
+	await recorded(
+		async ({ call, configure, start, project, requests }) => {
+			await configure()
+			expect(await start()).toMatchObject({ state: 'needs_attention' })
+			const writer = project.store.findSessionByAnchor(
+				workId,
+				'writer',
+				'chapter',
+				chapterId,
+			)
+			assert(writer)
+			const notesRef = writer.progress?.notesRef
+			expect(
+				project.store
+					.listSessionEntries(writer.sessionId)
+					.find((e) => e.entryId === notesRef)?.content.message,
+			).toMatchObject({ content: [{ type: 'text_ref' }] })
+			await call('crew.resume', { workId })
+			await expect
+				.poll(async () => (await call('crew.queue', {})).activeWorkId)
+				.toBeNull()
+			expect(
+				project.store.getSession(writer.sessionId)?.progress,
+			).toMatchObject({ phase: 'validated', notesRef })
+			expect(requests).toHaveLength(5)
+			expect(JSON.stringify(requests[3].body.messages)).toContain(invalid)
+			const resumed = JSON.stringify(requests[4].body.messages)
+			expect(resumed.split(longNotes)).toHaveLength(2)
+			expect(resumed.split('灯下，雨声渐远。')).toHaveLength(2)
+			expect(resumed).not.toContain(invalid)
+		},
+		(r, n) =>
+			n === 2
+				? textSse(longNotes)
+				: n === 3 || n === 4
+					? textSse(invalid)
+					: writerReply(r),
+	)
+})

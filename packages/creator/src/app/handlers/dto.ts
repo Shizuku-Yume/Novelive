@@ -464,6 +464,15 @@ export function toProposalDto(
 				)
 				.map((f) => ({ ...f, value: resolveDisplay(f.value) }))
 		: undefined
+	const payload = isPlainRecord(proposal.summary.payload)
+		? proposal.summary.payload
+		: undefined
+	const batchId =
+		payload && typeof payload.batchId === 'string' && payload.batchId
+			? payload.batchId
+			: proposal.actionKind === 'downstream_chapter_rework'
+				? proposal.proposalId
+				: undefined
 	return {
 		proposalId: proposal.proposalId,
 		workId: proposal.workId,
@@ -474,6 +483,7 @@ export function toProposalDto(
 		targetKind: proposal.targetKind,
 		targetId: proposal.targetId,
 		targetRevision: proposal.targetRevision,
+		...(batchId ? { batchId } : {}),
 		title,
 		summary,
 		...(fields && fields.length > 0 ? { fields } : {}),

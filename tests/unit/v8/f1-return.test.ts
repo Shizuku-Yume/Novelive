@@ -1,6 +1,7 @@
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { expect, it } from 'vitest'
 import type { DecisionRef } from '../../../packages/creator/src/contract'
+import { expireStalePendingProposals } from '../../../packages/creator/src/domain/items'
 import {
 	bindDecision,
 	type Harness,
@@ -41,6 +42,21 @@ async function sendBack(h: Harness, ref: DecisionRef, reason: string) {
 		reason,
 	})
 }
+
+it('F1：同一 gate 的其它待确认仍保留，已失效的事项不会留下假的待确认', async () => {
+	await replayScenario(async (h, p) => {
+		const ref = await start(h)
+		await h.call('crew.overview', { workId })
+		expect(p.store.getProposal(ref.proposalId)?.status).toBe('pending')
+		expect(expireStalePendingProposals(p, workId)).toEqual([])
+
+		p.database
+			.prepare("UPDATE crew_item SET status='superseded' WHERE item_id=?")
+			.run(ref.itemId)
+		expect(expireStalePendingProposals(p, workId)).toEqual([ref.proposalId])
+		expect(p.store.getProposal(ref.proposalId)?.status).toBe('expired')
+	})
+})
 
 it('F1：两次退回都按各自意见改目录，重开后重读新目录，只有本轮有权确认', async () => {
 	await replayScenario(
@@ -405,8 +421,9 @@ it('F1：重绘造型只把意见派到被退回的造型，画风不受影响',
 
 it('F26：直聊制片删章、资料员同轮筛两图只替换各自待审卡，原样重存不重发', async () => {
 	const ids = ['bridge', 'garden']
+	let midEditExpiry: string[] | undefined
 	await replayScenario(
-		async (h, p) => {
+		async (h, p, _, mode) => {
 			for (const assetId of ids) {
 				const filePath = `source/imports/illustrations/${assetId}.png`
 				await p.writeFile(filePath, await picture('#654321'))
@@ -426,6 +443,9 @@ it('F26：直聊制片删章、资料员同轮筛两图只替换各自待审卡�
 			}
 			const original = await start(h)
 			await chat((await h.item()).sessionId, '从目录排除第一章')
+			// 目录已落盘、回合尚未收尾时读到概览清理：提案仍由门禁 part
+			// 持有，按这一刻的临时版本判死会让换卡回调无事可做。
+			if (mode === 'record') expect(midEditExpiry).toEqual([])
 			const outline = (await h.item()).decisionRef
 			const { chapters, baseRevisions } = await h.call('workflow.outline.get', {
 				workId,
@@ -484,6 +504,7 @@ it('F26：直聊制片删章、资料员同轮筛两图只替换各自待审卡�
 						action: 'exclude_chapters',
 						chapters: [{ volumeId, chapterId: 'ch-1', title: '雨中庭院 1' }],
 					})
+				if (n === 3) midEditExpiry = expireStalePendingProposals(p, workId)
 				const name = 'source_screen_illustrations'
 				if (n === 4) return kernelSse(name, { action: 'list' })
 				if (n === 7)

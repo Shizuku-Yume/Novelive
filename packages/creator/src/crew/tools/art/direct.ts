@@ -1,5 +1,6 @@
 import {
 	arr,
+	bool,
 	map,
 	obj,
 	oneOf,
@@ -7,7 +8,7 @@ import {
 	type Static,
 	str,
 } from '@earendil-works/pi-schema'
-import { formatScript } from '@novelive/format/script'
+import { formatScript, prepareStageEdit } from '@novelive/format/script'
 import {
 	defineCrewTool,
 	sanitizeCardText,
@@ -22,7 +23,7 @@ import {
 import { resolveInheritedBible } from '../../../domain/bible'
 import {
 	DomainScriptError,
-	readSceneScript,
+	readChapterScripts,
 	saveSceneScript,
 } from '../../../domain/script'
 import { roleDisplayName } from '../crew-sync'
@@ -71,11 +72,23 @@ const artDirectSchema = obj({
 	chapterId: str({ minLength: 1 }),
 	sceneId: str({ minLength: 1 }),
 	directives: arr(directiveItemSchema),
+	replaceScene: opt(bool()),
 	newAssets: opt(arr(plannedAssetItemSchema)),
 	merges: opt(map(str({ minLength: 1 }))),
 })
 
 type ArtDirectArgs = Static<typeof artDirectSchema>
+
+// art_direct 只能写回这六种舞台指令；replaceScene 时不能把 @move、镜头、
+// 粒子等既有演出一并删掉——那些动作及其锚点必须原样保留。
+const REPLACEABLE_ACTION_NAMES = new Set([
+	'bg',
+	'show',
+	'hide',
+	'face',
+	'costume',
+	'cg',
+])
 
 interface ArtDirectDetails {
 	chapterId: string
@@ -92,7 +105,7 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 		name: 'art_direct',
 		label: '舞台调度与资产规划',
 		description:
-			'仅限分镜导演调用：校验并写入场景舞台调度指令，自动合并同义表情并登记待绘制的美术资产清单。',
+			'仅限分镜导演调用：校验并写入场景舞台调度指令，自动合并同义表情并登记待绘制的美术资产清单。默认在原有指令后追加；整场重排或返工时必须传 replaceScene: true 整体替换该场旧指令（此时 directives 为空可清空本场调度），不要在已有指令上重复追加。',
 		parameters: artDirectSchema,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -240,28 +253,76 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 			}
 
 			let sceneUpdated = false
-			if (merged.directives.length > 0) {
+			let clearedDirectives = 0
+			if (merged.directives.length > 0 || params.replaceScene === true) {
 				const ref = {
 					volumeId: ctx.volumeId,
 					workId: ctx.workId,
 					chapterId: params.chapterId,
 				}
 				try {
-					const sceneScript = await readSceneScript(
-						ctx.project,
-						ref,
-						params.sceneId,
+					const chapter = await readChapterScripts(ctx.project, ref)
+					const index = chapter.scenes.findIndex(
+						(s) => s.sceneId === params.sceneId,
 					)
-					const baseScene = sceneScript.scenes[0]
+					const baseScene = chapter.scenes[index]?.parsed[0]
 					if (baseScene) {
+						const sourceScene =
+							params.replaceScene === true
+								? {
+										...baseScene,
+										lines: baseScene.lines.filter(
+											(line) =>
+												line.type !== 'action' ||
+												!REPLACEABLE_ACTION_NAMES.has(line.name),
+										),
+									}
+								: baseScene
+						if (params.replaceScene === true)
+							clearedDirectives =
+								baseScene.lines.length - sourceScene.lines.length
 						const nextScene = applyDirectivesToScene(
-							baseScene,
+							sourceScene,
 							merged.directives,
+							params.replaceScene === true,
 						)
-						const formatted = formatScript([nextScene])
+						const assets = new Map(
+							inheritedRegistry.registry.entries.map((entry) => [
+								entry.id,
+								entry,
+							]),
+						)
+						for (const { id, kind } of [
+							...existingCandidates,
+							...merged.newAssets,
+						]) {
+							if (assets.has(id)) continue
+							if (
+								kind === 'character' ||
+								kind === 'expression' ||
+								kind === 'location' ||
+								kind === 'variant' ||
+								kind === 'cg'
+							)
+								assets.set(id, {
+									id,
+									type: kind,
+									path: defaultAssetFilePath(ctx.volumeId, ctx.workId, id),
+									status: 'pending',
+									aliases: [],
+								})
+						}
+						const arranged = prepareStageEdit(
+							chapter.scenes.map((s) => s.parsed[0]),
+							index,
+							nextScene,
+							[...assets.values()],
+						)
+						const formatted = formatScript([arranged])
 						signal?.throwIfAborted()
 						await saveSceneScript(ctx.project, {
 							ref,
+							expectedRevision: chapter.chapterRecord?.revision,
 							sceneId: params.sceneId,
 							source: formatted,
 							actor: ctx.role,
@@ -310,7 +371,7 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 					asset.kind === 'location' || asset.kind === 'variant'
 						? (asset.locationId ?? firstSeg)
 						: asset.locationId
-				const inferredBase =
+				const requestedBase =
 					asset.base ??
 					(asset.kind === 'expression'
 						? `${assetPrefixOf(asset.id)}/neutral`
@@ -321,6 +382,8 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 									resolvedLocationId,
 								)
 							: undefined)
+				const inferredBase =
+					requestedBase === asset.id ? undefined : requestedBase
 				signal?.throwIfAborted()
 				ctx.project.store.upsertAsset({
 					workId: ctx.workId,
@@ -352,7 +415,9 @@ export function createArtDirectTool(ctx: ArtToolsContext) {
 			const textSummary = [
 				`已完成场景「${params.chapterId}/${params.sceneId}」调度规划：`,
 				sceneUpdated
-					? `已写入 ${merged.directives.length} 条舞台指令；`
+					? params.replaceScene === true
+						? `已清除 ${clearedDirectives} 条旧舞台指令，写入 ${merged.directives.length} 条；`
+						: `已写入 ${merged.directives.length} 条舞台指令；`
 					: `已校验 ${merged.directives.length} 条舞台指令；`,
 				`登记待绘制资产 ${plannedAssetIds.length} 项；`,
 				mergedCount > 0 ? `自动/显式合并同义表情 ${mergedCount} 处。` : '',

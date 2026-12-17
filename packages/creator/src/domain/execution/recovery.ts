@@ -12,6 +12,7 @@ type RequestRow = {
 	hasReceipt: number
 	unavailable: number
 	title: string | null
+	failure: string | null
 	chapter: string | null
 	chapterId: string | null
 	executionId: string
@@ -67,6 +68,10 @@ export function pendingRequests(
 		e.execution_id executionId,e.task_id taskId,e.session_id sessionId,e.tail_entry_id tailEntryId,
 		e.interrupt_reason reason,e.result_ref lastResult,e.resume_ref resumeRef,
 		json_extract(e.input_ref,'$.assetId') assetId,json_extract(e.input_ref,'$.chapterId') chapterId,
+		(SELECT json_extract(m.content_json,'$.card.error.title') FROM session_entry m
+		 WHERE m.session_id=e.session_id AND m.execution_id=e.execution_id
+		 AND m.kind='card' AND m.actor='system' AND json_extract(m.content_json,'$.card.error') IS NOT NULL
+		 ORDER BY m.seq DESC LIMIT 1) failure,
 		s.title,c.title chapter,a.execution_id attemptOwner
 	FROM model_request r JOIN task_execution e USING(execution_id)
 	LEFT JOIN session s ON s.work_id=e.work_id AND s.session_id=e.session_id
@@ -81,7 +86,12 @@ export function pendingRequests(
 		const image = row.assetId === row.targetId
 		const retryable =
 			owner?.status !== 'running' && Boolean(owner || row.attemptOwner || image)
-		const label = [row.chapter, row.title, image && imageLabel?.(row.targetId)]
+		const label = [
+			row.chapter && !row.title?.includes(row.chapter) && row.chapter,
+			row.title,
+			image && imageLabel?.(row.targetId),
+			row.failure,
+		]
 			.filter(Boolean)
 			.join(' · ')
 		const ref: ResumeRef = {

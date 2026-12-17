@@ -18,7 +18,7 @@ import {
 	WorkbenchPage,
 	ZoomImage,
 } from '../../kit'
-import { call, thumbnail } from '../studio'
+import { thumbnail } from '../studio'
 import {
 	type ReviewData,
 	type ReviewProps,
@@ -37,10 +37,9 @@ type Choice = Pick<
 	IllustratedSource,
 	'keep' | 'illustrationId' | 'category' | 'note'
 >
-type SourceLocation = { path: string; chapterTitle: string }
-function useIllustrations(data: ReviewData, workId: string) {
+function useIllustrations(data: ReviewData) {
 	const { t } = useTranslation('review')
-	const [sources, set] = useState(new Map<string, SourceLocation>())
+	const rows = data.canvas.illustrations
 	const [unreadable, setUnreadable] = useState(new Set<string>())
 	const { fail } = useJob()
 	useEffect(() => {
@@ -53,56 +52,24 @@ function useIllustrations(data: ReviewData, workId: string) {
 			img.src = url
 			return promise
 		}
-		const source = async () => {
-			const paths = new Map<string, SourceLocation>()
-			const rows = data.canvas.illustrations ?? []
-			const ids = new Set(rows.map((x) => x.illustrationId))
-			let cursor: string | undefined
-			while (ids.size && live) {
-				const page = await call('bibleAssets.sourcePage', {
-					workId,
-					cursor,
-					limit: 50,
-				})
-				for (const p of page.items)
-					for (const img of p.images)
-						if (img.cachePath && ids.has(img.contentRef.contentId)) {
-							paths.set(img.contentRef.contentId, {
-								path: img.cachePath,
-								chapterTitle: p.chapterTitle,
-							})
-							ids.delete(img.contentRef.contentId)
-						}
-				if (!page.nextCursor) break
-				cursor = page.nextCursor
-			}
+		const check = async () => {
 			const failed = new Set<string>()
 			await Promise.all(
-				rows.map(async (row) => {
-					const path =
-						paths.get(row.illustrationId)?.path ??
-						data.canvas.items.find((x) => x.assetId === row.illustrationId)
-							?.cachePath
-					if (!path || !(await readable(thumbnail(path))))
-						failed.add(row.illustrationId)
+				(rows ?? []).map(async ({ illustrationId, cachePath }) => {
+					if (!cachePath || !(await readable(thumbnail(cachePath))))
+						failed.add(illustrationId)
 				}),
 			)
-			if (live) {
-				set(paths)
-				setUnreadable(failed)
-			}
+			if (live) setUnreadable(failed)
 		}
-		void source().catch(fail)
+		void check().catch(fail)
 		return () => {
 			live = false
 		}
-	}, [workId, data, fail])
-	return (data.canvas.illustrations ?? []).map((row, i) => {
+	}, [rows, fail])
+	return (rows ?? []).map((row, i) => {
 		const id = row.illustrationId
-		const path =
-			sources.get(id)?.path ??
-			data.canvas.items.find((x) => x.assetId === id)?.cachePath
-		const url = path && thumbnail(path)
+		const url = row.cachePath && thumbnail(row.cachePath)
 		const chapter = data.shape.chapters.find(
 			(c) => c.chapterId === row.chapterId,
 		)
@@ -112,7 +79,7 @@ function useIllustrations(data: ReviewData, workId: string) {
 			id,
 			url,
 			label: t('插图 {{n}}', { n: i + 1 }),
-			chapter: [volume?.title, chapter?.title ?? sources.get(id)?.chapterTitle]
+			chapter: [volume?.title, chapter?.title ?? row.chapterTitle]
 				.filter(Boolean)
 				.join(' · '),
 			unreadable: unreadable.has(id),
@@ -122,15 +89,9 @@ function useIllustrations(data: ReviewData, workId: string) {
 
 type SourceImage = ReturnType<typeof useIllustrations>[number]
 
-export function IllustrationGrid({
-	data,
-	workId,
-}: {
-	data: ReviewData
-	workId: string
-}) {
+export function IllustrationGrid({ data }: Pick<ReviewProps, 'data'>) {
 	const { t } = useTranslation('review')
-	const images = useIllustrations(data, workId)
+	const images = useIllustrations(data)
 	const [image, preview] = useState<SourceImage>()
 	return (
 		<TileGrid cell="scene" gap="lg">
@@ -161,7 +122,7 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 	const { canvas, item, revisit } = data
 	const rows = canvas.illustrations ?? []
 	const ref = item?.decisionRef
-	const images = useIllustrations(data, workId)
+	const images = useIllustrations(data)
 	const [selectedId, select] = useState<string>()
 	const [expanded, expand] = useState(false)
 	const [editing, edit] = useState(false)

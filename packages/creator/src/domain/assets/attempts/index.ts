@@ -265,27 +265,25 @@ export function trackImageRequest(
 ) {
 	const attempt = currentAttempt(project, workId, assetId)
 	if (!attempt) return
-	const captured = attempt.input.styleSnapshotRef
-		? attempt.input
-		: {
-				...attempt.input,
-				baseAssetId: input.baseAssetId ?? attempt.input.baseAssetId,
-				baseRef: input.baseRef,
-				styleRef: input.styleRef,
-				styleSnapshotRef: input.styleSnapshotRef,
-			}
+	// 计划快照可能包含超出本次模型上限的参考图，重试须沿用实际送绘的版本。
+	const captured = {
+		...attempt.input,
+		baseAssetId: input.baseAssetId,
+		baseRef: input.baseRef,
+		styleRef: input.styleRef,
+		styleSnapshotRef: input.styleSnapshotRef,
+	}
 	project.database
 		.prepare(
 			'UPDATE asset_attempt SET request_key=?,provider_ref=NULL,input_ref=? WHERE attempt_id=?',
 		)
 		.run(requestKey, JSON.stringify(captured), attempt.attemptId)
-	// 批次执行没有单一图片输入；单图首次取得实际快照时，同步本次执行，重启后沿用。
-	if (!attempt.input.styleSnapshotRef)
-		project.database
-			.prepare(
-				"UPDATE task_execution SET input_ref=? WHERE execution_id=? AND task_id=? AND task_kind='asset' AND status='running'",
-			)
-			.run(JSON.stringify(captured), attempt.executionId, attempt.taskId)
+	// 批次执行没有单一图片输入，仅同步单图任务。
+	project.database
+		.prepare(
+			"UPDATE task_execution SET input_ref=? WHERE execution_id=? AND task_id=? AND task_kind='asset' AND status='running'",
+		)
+		.run(JSON.stringify(captured), attempt.executionId, attempt.taskId)
 }
 
 // 只恢复本次请求绑定的绘制；普通批次已经交付时，单独排回这张图，不重开整批。

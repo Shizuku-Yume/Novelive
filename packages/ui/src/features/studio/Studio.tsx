@@ -283,8 +283,13 @@ function BoardPage({
 	const reviewRecovery = needs.find(
 		(item) => item.sourceKind === 'review_recovery',
 	)
-	const reviewReason = t('本章审稿重复要求返修，但剧本没有变化。')
-	const reviewImpact = t('查看审稿要求，应用本章修改后再复审。')
+	const downstream = reviewRecovery?.ownerRoute.view === 'review_downstream'
+	const reviewReason = downstream
+		? t('本章有待处理的舞台或画面返工。')
+		: t('本章审稿重复要求返修，但剧本没有变化。')
+	const reviewImpact = downstream
+		? t('请在制片会话确认返工，应用修改后继续复审。')
+		: t('查看审稿要求，应用本章修改后再复审。')
 	const failed = rows.filter(
 		(row) =>
 			row.chapterId !== reviewRecovery?.chapterId &&
@@ -708,7 +713,11 @@ function BoardPage({
 										<ChapterChain
 											key={chapterId}
 											row={row}
-											reviewRecovery={reviewRecovery?.chapterId === chapterId}
+											reviewReason={
+												reviewRecovery?.chapterId === chapterId
+													? reviewReason
+													: undefined
+											}
 											stopped={stopped}
 											canRetry={failed.includes(row)}
 											refresh={refresh}

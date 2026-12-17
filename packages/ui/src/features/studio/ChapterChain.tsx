@@ -18,7 +18,7 @@ import s from './Studio.module.css'
 import type { Destination } from './StudioDialog'
 export function ChapterChain({
 	row,
-	reviewRecovery,
+	reviewReason,
 	canResume,
 	canRetry,
 	stopped,
@@ -26,7 +26,7 @@ export function ChapterChain({
 	show,
 }: {
 	row: Chapter
-	reviewRecovery: boolean
+	reviewReason?: string
 	canResume: boolean
 	canRetry: boolean
 	stopped: boolean
@@ -81,10 +81,8 @@ export function ChapterChain({
 		step: NonNullable<typeof chain>['steps'][number],
 		fallback?: string,
 	) =>
-		reviewRecovery &&
-		step.stepId === 'chapter_review' &&
-		step.status === 'failed'
-			? t('本章审稿重复要求返修，但剧本没有变化。')
+		reviewReason && step.stepId === 'chapter_review' && step.status === 'failed'
+			? reviewReason
 			: display(step.lastResult, fallback)
 	const focus = {
 		kind: 'chapter',

@@ -472,7 +472,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 	) => (
 		<>
 			{entry.conflict && (
-				<KvRow label={t('冲突')}>
+				<KvRow align="start" label={t('冲突')}>
 					{text(display(entry.conflict, t('待确认')), t('冲突'), object)}
 				</KvRow>
 			)}
@@ -480,6 +480,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				<Details summary={t('变化时间线')}>
 					{entry.changes.map((change) => (
 						<KvRow
+							align="start"
 							key={[change.chapterId, change.value].join(':')}
 							labelWidth="wide"
 							label={title(change.chapterId)}
@@ -584,14 +585,21 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					label: [names(row.from), names(row.to)].join(' · '),
 				}
 				return (
-					<div key={row.id}>
-						<Button size="sm" variant="ghost" onClick={() => pick(id)}>
+					<div key={row.id} className={s.related}>
+						<Button
+							className={s.relatedName}
+							size="sm"
+							variant="ghost"
+							onClick={() => pick(id)}
+						>
 							{character && avatar(character)}
 							{names(id) ?? t('角色')}
 						</Button>
-						{text(row.description, t('相关角色'), relation)}
-						{citations(row.id)}
-						{history(row, relation)}
+						<div className={s.relatedBody}>
+							{text(row.description, t('相关角色'), relation)}
+							{citations(row.id)}
+							{history(row, relation)}
+						</div>
 					</div>
 				)
 			})}
@@ -941,26 +949,27 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 								</div>
 							</div>
 							{c.identity && (
-								<KvRow label={t('身份')}>{text(c.identity, t('身份'))}</KvRow>
+								<KvRow align="start" label={t('身份')}>
+									{text(c.identity, t('身份'))}
+								</KvRow>
 							)}
 							{c.personality && (
-								<KvRow label={t('性格')}>
+								<KvRow align="start" label={t('性格')}>
 									{text(c.personality, t('性格'))}
 								</KvRow>
 							)}
 							{c.speech && (
-								<KvRow label={t('说话方式')}>
+								<KvRow align="start" label={t('说话方式')}>
 									{text(c.speech, t('说话方式'))}
 								</KvRow>
 							)}
 							{c.appearance && (
-								<KvRow label={t('外貌')}>
+								<KvRow align="start" label={t('外貌')}>
 									{text(c.appearance.description, t('外貌'))}
 								</KvRow>
 							)}
 						</div>
 					</div>
-
 					<div className={s.detailBar}>
 						<SegmentedTabs
 							id={detailsId}
@@ -1014,17 +1023,17 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 							<>
 								<div>
 									{c.originalName && (
-										<KvRow label={t('原文名')}>
+										<KvRow align="start" label={t('原文名')}>
 											{text(c.originalName, t('原文名'))}
 										</KvRow>
 									)}
 									{!!c.aliases.length && (
-										<KvRow label={t('别名')}>
+										<KvRow align="start" label={t('别名')}>
 											{text(c.aliases.join(' · '), t('别名'))}
 										</KvRow>
 									)}
 									{colors && (
-										<KvRow label={t('关键颜色')}>
+										<KvRow align="start" label={t('关键颜色')}>
 											{text(
 												[colors.hair, colors.eyes, colors.clothing].join(' · '),
 												t('关键颜色'),
@@ -1032,7 +1041,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 										</KvRow>
 									)}
 									{!!c.appearance?.anchorFeatures?.length && (
-										<KvRow label={t('外形锚点')}>
+										<KvRow align="start" label={t('外形锚点')}>
 											{text(
 												c.appearance.anchorFeatures.join(' · '),
 												t('外形锚点'),
@@ -1040,7 +1049,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 										</KvRow>
 									)}
 									{!!c.addresses?.length && (
-										<KvRow label={t('称呼')}>
+										<KvRow align="start" label={t('称呼')}>
 											{text(
 												c.addresses
 													.map((r) =>
@@ -1054,7 +1063,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 										</KvRow>
 									)}
 									{!!c.knows?.length && (
-										<KvRow label={t('已知事实')}>
+										<KvRow align="start" label={t('已知事实')}>
 											{text(
 												c.knows.map((x) => x.fact).join(' · '),
 												t('已知事实'),
@@ -1136,9 +1145,13 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				<>
 					<h2>{t('画风')}</h2>
 					{!kind && libraryLabel ? (
-						<KvRow label={t('本作所选画风')}>{libraryLabel}</KvRow>
+						<KvRow align="start" label={t('本作所选画风')}>
+							{libraryLabel}
+						</KvRow>
 					) : (
-						<KvRow label={t('参考来源')}>{source}</KvRow>
+						<KvRow align="start" label={t('参考来源')}>
+							{source}
+						</KvRow>
 					)}
 					{pictures(visual, 'scene')}
 					<h3>{t('画风描述')}</h3>
@@ -1147,6 +1160,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					{style.supplement && <p>{text(style.supplement, t('画风'))}</p>}
 					{style.references?.map((r) => (
 						<KvRow
+							align="start"
 							key={r.path}
 							label={
 								r.origin === 'original'
@@ -1266,6 +1280,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						<KvRow
 							key={c.chapterId}
 							labelWidth="wide"
+							align="start"
 							label={title(c.chapterId)}
 						>
 							{text(display(c.progress), t('分卷大纲'), {
@@ -1277,7 +1292,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						</KvRow>
 					))}
 					{body.location.map((c) => (
-						<KvRow key={c.id} label={c.name}>
+						<KvRow key={c.id} label={c.name} align="start">
 							{text(c.description, t('地点'), {
 								kind: 'location',
 								id: c.id,
@@ -1286,7 +1301,11 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						</KvRow>
 					))}
 					{body.relation.map((c) => (
-						<KvRow key={c.id} label={[names(c.from), names(c.to)].join(' · ')}>
+						<KvRow
+							key={c.id}
+							label={[names(c.from), names(c.to)].join(' · ')}
+							align="start"
+						>
 							{text(c.description, t('相关角色'), {
 								kind: 'relation',
 								id: c.id,
@@ -1296,7 +1315,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					))}
 					{body.timeline.length > 0 && <h3>{t('时间线')}</h3>}
 					{body.timeline.map((c) => (
-						<KvRow key={c.id} labelWidth="wide" label={title(c.chapterId)}>
+						<KvRow
+							key={c.id}
+							labelWidth="wide"
+							label={title(c.chapterId)}
+							align="start"
+						>
 							{text(
 								[c.storyTime, c.event].filter(Boolean).join(' '),
 								t('时间线'),
@@ -1311,7 +1335,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					))}
 					{body.foreshadowing.length > 0 && <h3>{t('伏笔')}</h3>}
 					{body.foreshadowing.map((c) => (
-						<KvRow key={c.id} labelWidth="wide" label={title(c.plantedChapter)}>
+						<KvRow
+							key={c.id}
+							labelWidth="wide"
+							label={title(c.plantedChapter)}
+							align="start"
+						>
 							{text(c.description, t('伏笔'), {
 								kind: 'foreshadowing',
 								id: c.id,
@@ -1453,7 +1482,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 										alt={artName(art)}
 									/>
 								)}
-								<KvRow label={t('来源')}>
+								<KvRow align="start" label={t('来源')}>
 									{levels()[art.provenance ?? art.scopeLevel]} ·{' '}
 									{art.kind === 'illustration' ? t('原书插图') : t('剧情插图')}
 								</KvRow>

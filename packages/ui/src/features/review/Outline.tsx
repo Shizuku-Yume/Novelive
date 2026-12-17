@@ -469,7 +469,7 @@ export function Outline({
 								</KvRow>
 							</div>
 							<h3>{t('原书插图')}</h3>
-							<IllustrationGrid data={data} workId={workId} />
+							<IllustrationGrid data={data} />
 						</>
 					) : (
 						chapter && (

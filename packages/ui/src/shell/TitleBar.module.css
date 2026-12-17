@@ -24,6 +24,12 @@
 	background: var(--white-90);
 }
 
+/* 标题栏窗口控件贴窗口边缘：按下时不能缩放，否则鼠标在按钮边缘松开时
+   pointerup 会落到按钮外，click 不触发（最大化时最右上角最明显）。 */
+.controls .control:active:not(:disabled) {
+	transform: none;
+}
+
 /* IconButton 的 :hover 特异性更高（.class:pseudo:not()），关闭红要再多垫一层 */
 .controls .control.close:hover,
 .controls .control.close:active {

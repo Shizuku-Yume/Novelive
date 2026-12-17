@@ -9,11 +9,13 @@ import type {
 } from '../../tools'
 import { evaluateChapterPlan, isStepEnabled } from '../plan'
 import { canReusePipelineStep } from '../recovery'
+import { pendingReviewBatch, rebaseReviewBatches } from '../review-downstream'
 import {
 	completeAppliedReview,
 	completedReview,
 	recordReviewRecovery,
 	requireReviewVersion,
+	reviewDownstreamWaitReason,
 	reviewRecoveryReason,
 } from '../review-recovery'
 import {
@@ -37,6 +39,7 @@ export interface ReviewRoundOutcome {
 	summary: string
 	returnSummary?: string
 	requiredFixes: ReviewRequiredFix[]
+	downstreamProposalIds: string[]
 }
 
 /** A status card or an assistant's “pass” isn't a signed review. Only
@@ -49,6 +52,7 @@ export function extractLatestReviewVerdict(
 ): ReviewRoundOutcome | undefined {
 	let submission: ReviewSubmitDetails['record']
 	let returned: ReviewReturnToWriterDetails | undefined
+	const downstream = new Set<string>()
 	const entries = project.store.listSessionEntries(reviewerSessionId)
 	// 包括复用在内，只读最后一次实际审稿执行的回执；不能借上一轮的退回单。
 	const executionId = entries.findLast(
@@ -71,10 +75,25 @@ export function extractLatestReviewVerdict(
 			!isPlainRecord(message) ||
 			message.role !== 'toolResult' ||
 			message.isError === true ||
-			!isPlainRecord(message.details) ||
-			message.details.chapterId !== chapterId ||
-			message.details.ok !== true
+			!isPlainRecord(message.details)
 		)
+			continue
+		if (message.toolName === 'crew_propose_downstream') {
+			const proposal = message.details.proposal
+			if (
+				isPlainRecord(proposal) &&
+				typeof proposal.proposalId === 'string' &&
+				pendingReviewBatch(
+					project,
+					reviewerSessionId,
+					chapterId,
+					proposal.proposalId,
+				)
+			)
+				downstream.add(proposal.proposalId)
+			continue
+		}
+		if (message.details.chapterId !== chapterId || message.details.ok !== true)
 			continue
 		if (message.toolName === 'review_return_to_writer') {
 			returned = message.details as unknown as ReviewReturnToWriterDetails
@@ -88,16 +107,23 @@ export function extractLatestReviewVerdict(
 	const verdict = submission?.verdict ?? 'revise'
 	const requiredFixes = new Map<string, ReviewRequiredFix>()
 	if (verdict === 'revise') {
-		for (const fix of [
-			...(returned?.requiredFixes ?? []),
-			...(submission?.issues.map((issue) => ({
-				sceneId: issue.sceneId,
-				lineId: issue.lineId,
-				sourceParagraphId: issue.sourceParagraphId,
-				issue: issue.description,
-				guidance: issue.suggestion,
-			})) ?? []),
-		]) {
+		// 提交了下游确认提案时，审校已经把问题分流：编剧只接收
+		// review_return_to_writer 明确退回的修改项（没有退回单就一项也没有）。
+		// 没有下游提案时保持原有兜底：review_submit.issues 仍并入编剧返修单。
+		const fixes =
+			downstream.size > 0
+				? (returned?.requiredFixes ?? [])
+				: [
+						...(returned?.requiredFixes ?? []),
+						...(submission?.issues.map((issue) => ({
+							sceneId: issue.sceneId,
+							lineId: issue.lineId,
+							sourceParagraphId: issue.sourceParagraphId,
+							issue: issue.description,
+							guidance: issue.suggestion,
+						})) ?? []),
+					]
+		for (const fix of fixes) {
 			const key = JSON.stringify([
 				fix.sceneId,
 				fix.lineId,
@@ -108,7 +134,11 @@ export function extractLatestReviewVerdict(
 			if (!requiredFixes.has(key)) requiredFixes.set(key, fix)
 		}
 	}
-	const summary = submission?.summary ?? returned?.summary ?? ''
+	// 混合分流时，总评可能包含导演和画师的指令，编剧只读退回单。
+	const summary =
+		downstream.size && returned
+			? (returned.summary ?? '')
+			: (submission?.summary ?? returned?.summary ?? '')
 	return {
 		verdict,
 		summary,
@@ -116,6 +146,7 @@ export function extractLatestReviewVerdict(
 			? { returnSummary: returned.summary }
 			: {}),
 		requiredFixes: [...requiredFixes.values()],
+		downstreamProposalIds: [...downstream],
 	}
 }
 
@@ -172,6 +203,7 @@ export const reviewStepExecutor: StepExecutor = {
 			return requireReviewVersion(currentChapter(), revision)
 		}
 		const rejectedInputs = new Set<string>()
+		const pending = new Set<string>()
 		const chapterAnchorLabel = await anchorDisplayLabel(
 			ctx.project,
 			workId,
@@ -308,6 +340,8 @@ export const reviewStepExecutor: StepExecutor = {
 				volumeId: chapter.volumeId,
 				session: reviewerSession,
 				handoffFrom: writerSession.sessionId,
+				// 复审只查当前稿，旧稿和历次结论留在会话时间线。
+				initialMessages: [],
 				prompt: {
 					text: `请审校章节「${chapter.title}」（${chapter.chapterId}，第 ${round} 轮审校，计划共 ${chapterPlan.stepMap.chapter_review.maxReviewRounds} 轮）：先调用 source_read 与 script_read_chapter 对照原文与剧本，核对${chapterPlan.stepMap.chapter_review.options?.fidelityReview === false ? '' : '忠实度、'}${chapterPlan.stepMap.chapter_review.options?.styleReview === true ? '文风、' : ''}连贯性、术语与剧本格式，然后调用 review_submit 提交结论；如需编剧修改，请同时调用 review_return_to_writer 说明具体修改项。达到计划轮数不是通过条件。`,
 					displaySummary: `审校第 ${chapter.seq} 章「${chapter.title}」剧本（第 ${round} 轮）`,
@@ -372,25 +406,33 @@ export const reviewStepExecutor: StepExecutor = {
 			)
 			if (consumed.result) return consumed.result
 			const { outcome } = consumed
+			const downstream =
+				outcome?.downstreamProposalIds.length && !outcome.requiredFixes.length
+					? outcome.downstreamProposalIds
+					: undefined
 			const writerEnabled = isStepEnabled(chapterPlan, 'chapter_write')
 			const equivalent =
 				outcome && writerEnabled && rejectedInputs.has(reviewHash)
-			if (!outcome || equivalent || !writerEnabled) {
+			if (!outcome || downstream || equivalent || !writerEnabled) {
 				const detail = !outcome
 					? '未收到本轮审稿结论，请核对审稿记录。'
-					: !writerEnabled
-						? '审稿要求返修，但本章编剧步骤已关闭。'
-						: reviewRecoveryReason
-				const itemId = equivalent
-					? await recordReviewRecovery(
-							ctx.project,
-							chapter,
-							reviewerSession.sessionId,
-							revision,
-							ctx.productionTaskId,
-							signal,
-						)
-					: undefined
+					: downstream
+						? reviewDownstreamWaitReason
+						: writerEnabled
+							? reviewRecoveryReason
+							: '审稿要求返修，但本章编剧步骤已关闭。'
+				const itemId =
+					downstream || equivalent
+						? await recordReviewRecovery(
+								ctx.project,
+								chapter,
+								reviewerSession.sessionId,
+								revision,
+								ctx.productionTaskId,
+								signal,
+								downstream,
+							)
+						: undefined
 				ctx.project.store.updateChapterStatus(
 					workId,
 					chapter.chapterId,
@@ -406,6 +448,7 @@ export const reviewStepExecutor: StepExecutor = {
 				}
 			}
 			rejectedInputs.add(reviewHash)
+			for (const id of outcome.downstreamProposalIds) pending.add(id)
 			verifyVersion()
 			const revisionPrompt = formatReviewRevisionPrompt(chapter, outcome)
 			await runWriterRevision(ctx, {
@@ -419,6 +462,17 @@ export const reviewStepExecutor: StepExecutor = {
 				?.progress?.validatedOutputRef
 			if (!isPlainRecord(saved) || typeof saved.revision !== 'number')
 				throw new Error('未找到本轮编剧返修交付的剧本版本。')
+			// 后续纯文本轮也会推进章节版本，只跟随本次任务收过回执的待批卡。
+			if (pending.size && saved.revision > revision) {
+				requireReviewVersion(currentChapter(), saved.revision)
+				rebaseReviewBatches(
+					ctx.project,
+					pending,
+					chapter,
+					revision,
+					saved.revision,
+				)
+			}
 			revision = saved.revision
 		}
 

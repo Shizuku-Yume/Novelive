@@ -917,6 +917,7 @@ export class CrewWorkflowScheduler {
 				onStarted,
 				taskId: input.taskId,
 				checkpoint: input.checkpoint,
+				initialMessages: input.initialMessages,
 				injectMessages: input.writing?.inject,
 				sessionId: session.sessionId,
 				model,

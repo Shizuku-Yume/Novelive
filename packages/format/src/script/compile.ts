@@ -1,4 +1,5 @@
 import type { AssetRegistry } from '../model/metadata'
+import { formatLine } from './format'
 import { actionSpec, slots } from './grammar'
 import { assignScriptIds, type IdentityOptions } from './identity'
 import { parseScript } from './parse'
@@ -13,8 +14,12 @@ type Report = (
 	message: string,
 	hint: string,
 ) => void
-type Sprite = { character: string; costume: string }
-type Stage = { cast: Map<Slot, Sprite>; location?: string }
+type Sprite = { character: string; costume: string; assetId: string }
+type Stage = {
+	cast: Map<Slot, Sprite>
+	location?: string
+	relocations?: Map<StageAction, Slot[]>
+}
 export type CompiledAction = StageAction & {
 	assets: Array<{ id: string; slot?: Slot }>
 }
@@ -148,7 +153,7 @@ function compileAction(
 		for (const [key, sprite] of cast) {
 			if (sprite.character !== character) continue
 			onstage = true
-			cast.set(key, { ...sprite, costume })
+			cast.set(key, { character, costume, assetId: asset.id })
 		}
 		if (!onstage) stageError(character)
 	}
@@ -175,7 +180,16 @@ function compileAction(
 			const asset = resolve(input, ['character', 'expression'], slot)
 			if (asset) {
 				const [character, costume] = asset.id.split('/')
-				cast.set(slot, { character, costume })
+				// Only an authoring edit moves an existing portrait. Playback retains
+				// the literal slot semantics of already published scripts.
+				if (stage.relocations && line.line === 0) {
+					const old = slots.filter(
+						(s) => s !== slot && cast.get(s)?.assetId === asset.id,
+					)
+					if (old.length) stage.relocations.set(line, old)
+					for (const s of old) cast.delete(s)
+				}
+				cast.set(slot, { character, costume, assetId: asset.id })
 			}
 			break
 		}
@@ -200,12 +214,14 @@ function compileAction(
 					([, sprite]) => sprite.character === character,
 				)
 				if (!matches.length) stageError(character)
-				for (const [key, sprite] of matches)
-					resolve(
+				for (const [key, sprite] of matches) {
+					const asset = resolve(
 						`${character}/${sprite.costume}/${second}`,
 						['character', 'expression'],
 						key,
 					)
+					if (asset) sprite.assetId = asset.id
+				}
 			}
 			break
 		}
@@ -222,7 +238,7 @@ function compileScene(
 	scene: Scene,
 	stage: Stage,
 	find: ReturnType<typeof lookup>,
-	speakers: Set<string>,
+	speakers: Set<string> | undefined,
 	report: Report,
 ): CompiledScene {
 	const beats: Beat[] = []
@@ -262,6 +278,7 @@ function compileScene(
 			}
 			continue
 		}
+		if (!speakers) continue
 		if (line.type === 'text' && line.speaker && !speakers.has(line.speaker)) {
 			report(
 				'E_SPEAKER',
@@ -281,6 +298,55 @@ function compileScene(
 	}
 	if (actions.length) beats.push({ actions, advance: { kind: 'auto' } })
 	return { scene, beats }
+}
+
+// Validate only the stage track, with the same cross-scene cast and background
+// rules as playback. An unrelated issue in an unfinished scene must not block an edit.
+export function prepareStageEdit(
+	scenes: readonly Scene[],
+	index: number,
+	next: Scene,
+	assets: readonly Asset[],
+): Scene {
+	const find = lookup(assets)
+	const relocations = new Map<StageAction, Slot[]>()
+	const issues = new Map<Point, string>()
+	const stage: Stage = { cast: new Map() }
+	for (const [i, old] of scenes.entries()) {
+		const scene = i === index ? next : old
+		stage.relocations = i === index ? relocations : undefined
+		compileScene(scene, stage, find, undefined, (_, at, message, hint) => {
+			const action = at as StageAction
+			issues.set(
+				at,
+				`「${scene.title}」无法执行「${formatLine(action)}」：${message}。${hint}`,
+			)
+		})
+	}
+	if (issues.size) {
+		const original: Stage = { cast: new Map() }
+		for (const scene of scenes)
+			compileScene(scene, original, find, undefined, (_, at) => {
+				issues.delete(at)
+			})
+		for (const issue of issues.values()) throw new Error(issue)
+	}
+	if (!relocations.size) return next
+	const lines: ScriptLine[] = []
+	for (const line of next.lines) {
+		if (line.type === 'action') {
+			for (const slot of relocations.get(line) ?? [])
+				lines.push({
+					type: 'action',
+					name: 'hide',
+					args: { target: slot },
+					line: 0,
+					col: 0,
+				})
+		}
+		lines.push(line)
+	}
+	return { ...next, lines }
 }
 
 export function compileScript(input: string, options: CompileOptions) {

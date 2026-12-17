@@ -18,6 +18,7 @@ import {
 	type Series,
 	type Work,
 } from '@novelive/format/model'
+import { compileScript } from '@novelive/format/script'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -571,6 +572,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			) as Record<CrewRole, Set<string>>
 
 			expect(byRole.reviewer.has('edit_scene')).toBe(false)
+			expect(byRole.reviewer.has('crew_propose_downstream')).toBe(true)
 
 			expect(byRole.producer.has('edit_scene')).toBe(false)
 			expect(byRole.producer.has('art_paint')).toBe(false)
@@ -1722,6 +1724,21 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				sessionId: reviewerSession.sessionId,
 				role: 'reviewer',
 			})
+			const pendingBefore = project.store.listProposals(WORK_ID)
+			for (const [actionKind, targetId] of [
+				['rerun_director_painter', CHAPTER_1],
+				['restage_chapter', CHAPTER_2],
+			]) {
+				await expect(
+					reviewerBox.exec('crew_propose_downstream', 'review-scope', {
+						actionKind,
+						targetKind: 'chapter',
+						targetId,
+						reason: '请调整大门前的站位。',
+					}),
+				).rejects.toThrow('审稿只能')
+			}
+			expect(project.store.listProposals(WORK_ID)).toEqual(pendingBefore)
 			const producerBox = makeToolbox({
 				project,
 				workId: WORK_ID,
@@ -2013,6 +2030,152 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(
 				project.store.getAsset(WORK_ID, 'starport/night')?.baseAssetId,
 			).toBe('starport/day')
+
+			const artScene = projectFiles.scene(ch1Ref, '00000001')
+			const addedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(addedNvs).toContain('@bg starport/day')
+			expect(addedNvs).toContain('@show lin/default/smile center')
+
+			const moved = await directorBox.exec('art_direct', 'ad_move', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				directives: [
+					{
+						afterLineId: 'aaaa',
+						op: 'show',
+						asset: 'lin/default/smile',
+						slot: 'left',
+					},
+				],
+			})
+			expect(moved.isError).toBeFalsy()
+			expect(await readFile(join(project.root, artScene), 'utf8')).toContain(
+				'@hide center\n@show lin/default/smile left',
+			)
+
+			await saveSceneScript(project, {
+				ref: ch1Ref,
+				sceneId: '00000001',
+				source: [
+					'scene 星港晨雾',
+					'source p0001-p0001',
+					'@show lin/default/smile left',
+					'@move left center',
+					'@particle rain intensity 0.6',
+					'@camera push-in',
+					': 晨雾散去。 #aaaa',
+					'lin: 出发吧。 #bbbb',
+				].join('\n'),
+			})
+
+			const original = await readFile(join(project.root, artScene), 'utf8')
+			const orphan = await directorBox.exec('art_direct', 'ad_orphan', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [{ afterLineId: '', op: 'bg', asset: 'starport/night' }],
+			})
+			expect(orphan.isError).toBe(true)
+			expect(orphan.content).toContainEqual({
+				type: 'text',
+				text: expect.stringMatching(/@move left center.*@show/),
+			})
+			expect(await readFile(join(project.root, artScene), 'utf8')).toBe(
+				original,
+			)
+			const invalidHide = await directorBox.exec('art_direct', 'ad_hide', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [
+					{
+						afterLineId: '',
+						op: 'show',
+						asset: 'lin/default/smile',
+						slot: 'left',
+					},
+					{ afterLineId: '', op: 'hide', target: 'left ' },
+				],
+			})
+			expect(invalidHide.isError).toBe(true)
+			expect(await readFile(join(project.root, artScene), 'utf8')).toBe(
+				original,
+			)
+			const replaceRes = await directorBox.exec('art_direct', 'ad_replace', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [
+					{ afterLineId: '', op: 'bg', asset: 'starport/night' },
+					{
+						afterLineId: '',
+						op: 'show',
+						asset: 'lin/default/neutral',
+						slot: 'left',
+					},
+				],
+			})
+			expect(replaceRes.isError).toBeFalsy()
+			const replacedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(replacedNvs).toContain('@bg starport/night')
+			expect(replacedNvs).not.toContain('@bg starport/day')
+			expect(replacedNvs).not.toContain('@show lin/default/smile')
+			expect(replacedNvs).not.toContain('@face')
+			expect(replacedNvs).toContain('晨雾散去。 #aaaa')
+			const preservedActions = [
+				'@bg starport/night',
+				'@show lin/default/neutral left',
+				'@move left center',
+				'@particle rain intensity 0.6',
+				'@camera push-in',
+			]
+			for (const line of preservedActions) expect(replacedNvs).toContain(line)
+			const locations = preservedActions.map((line) =>
+				replacedNvs.indexOf(line),
+			)
+			expect(locations).toEqual([...locations].sort((a, b) => a - b))
+			const checkedStage = compileScript(replacedNvs, {
+				paragraphIds: ['p0001'],
+				speakers: ['lin'],
+				assets: [
+					{
+						id: 'lin/default/neutral',
+						type: 'character',
+						path: 'lin.webp',
+						status: 'pending',
+						aliases: [],
+					},
+					{
+						id: 'starport/night',
+						type: 'variant',
+						path: 'night.webp',
+						status: 'pending',
+						aliases: [],
+					},
+				],
+			})
+			expect(checkedStage.ok, JSON.stringify(checkedStage.diagnostics)).toBe(
+				true,
+			)
+
+			await saveSceneScript(project, {
+				ref: ch1Ref,
+				sceneId: '00000001',
+				source: addedNvs,
+			})
+
+			// replaceScene + directives: [] 应能真正清空舞台调度。
+			const clearRes = await directorBox.exec('art_direct', 'ad_clear', {
+				chapterId: CHAPTER_1,
+				sceneId: '00000001',
+				replaceScene: true,
+				directives: [],
+			})
+			expect(clearRes.isError).toBeFalsy()
+			const clearedNvs = await readFile(join(project.root, artScene), 'utf8')
+			expect(clearedNvs).not.toContain('@bg')
+			expect(clearedNvs).not.toContain('@show')
+			expect(clearedNvs).toContain('lin: 出发吧。 #bbbb')
 
 			const writerBox = makeToolbox({
 				project,
@@ -2637,6 +2800,19 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(project.store.getSession(producerSession.sessionId)?.status).toBe(
 				'waiting_confirm',
 			)
+			await expect(
+				writerBox.exec('crew_propose_downstream', 'cs-invalid-action', {
+					actionKind: '请求画师新增美术资产',
+					targetKind: 'chapter',
+					targetId: CHAPTER_1,
+					reason: '用中文自造动作类型的调用必须被拒绝。',
+				}),
+			).rejects.toThrow('actionKind')
+			expect(
+				project.store
+					.listProposals(WORK_ID)
+					.some((proposal) => proposal.actionKind.includes('请求画师')),
+			).toBe(false)
 		})
 		it('crew_sync_report / crew_propose_downstream strip meta-instructions addressed to other roles/system from creator-facing summaries and cards', async () => {
 			const { project } = await makeTempProject('sync-meta-strip')

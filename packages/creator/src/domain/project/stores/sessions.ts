@@ -605,6 +605,15 @@ export class SessionStore extends CapabilityStore {
 		return rows.map(mapSessionEntry)
 	}
 
+	listTaskMessages(sessionId: string, taskId: string): SessionEntryRecord[] {
+		const rows = this.db
+			.prepare(
+				"SELECT * FROM session_entry WHERE session_id=? AND task_id=? AND kind='message' ORDER BY seq",
+			)
+			.all(sessionId, taskId) as unknown as SessionEntryRow[]
+		return rows.map(mapSessionEntry)
+	}
+
 	recordChange(input: {
 		workId: string
 		role: CrewRole

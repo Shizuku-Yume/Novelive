@@ -35,7 +35,11 @@ import type { BoundTextModel } from '../models'
 import { beginCrewUsage, type UsageReceipt } from '../usage'
 import { childRunner } from './children'
 import { createCoreStreamFn, sumUsage } from './core-runner'
-import { AgentRuntimeError, classifyRuntimeError } from './errors'
+import {
+	AgentRuntimeError,
+	classifyLengthLimit,
+	classifyRuntimeError,
+} from './errors'
 import { createRoleContextTransform } from './hooks'
 import {
 	type CrewTool,
@@ -75,6 +79,7 @@ export interface ModelSwapTarget {
 }
 
 export interface RunRoleSessionOptions {
+	initialMessages?: AgentMessage[]
 	taskId?: string
 	injectMessages?: (messages: AgentMessage[]) => AgentMessage[]
 	checkpoint?: (
@@ -488,10 +493,9 @@ export class RoleSessionRuntime {
 			)
 		}
 
-		const historyMessages = await loadSessionMessages(
-			this.project,
-			options.sessionId,
-		)
+		const historyMessages =
+			options.initialMessages ??
+			(await loadSessionMessages(this.project, options.sessionId))
 		if (options.resumeExecutionId) {
 			// 失败消息留在时间线，不把未交付的助手尾句当作模型回答。
 			const last = historyMessages.at(-1)
@@ -601,6 +605,7 @@ export class RoleSessionRuntime {
 			stallGuard: options.stallGuard === false ? false : stallGuardConfig,
 		})
 
+		let receivedText = false
 		let modelFailure: AgentRuntimeError | undefined
 		let transportCause: unknown
 		let responseStatus: number | undefined
@@ -767,7 +772,9 @@ export class RoleSessionRuntime {
 						return undefined
 					}
 				: undefined,
-			finishTurn: options.finishTurn,
+			// 截断的正文即使能通过剧本校验也不能落稿，工具参数截断也不能触发续轮。
+			finishTurn: (turn, signal) =>
+				modelFailure ? { action: 'end' } : options.finishTurn?.(turn, signal),
 		})
 
 		let thinkingMs = 0
@@ -778,8 +785,11 @@ export class RoleSessionRuntime {
 				!this.registry.isCurrent(options.sessionId, generation)
 			)
 				return
+			// Pi 会为截断的工具调用合成失败回执，不保存没有对应调用的工具记录。
+			if (modelFailure) return
 			if (event.type === 'message_start') {
 				if (event.message.role === 'assistant') {
+					receivedText = false
 					thinkingMs = 0
 					thinkingStartedAt = undefined
 					// 新一条助手消息开始：冲刷上一轮可能滞留的正文尾部，
@@ -797,6 +807,7 @@ export class RoleSessionRuntime {
 			if (event.type === 'message_update') {
 				const amEvent = event.assistantMessageEvent
 				if (amEvent.type === 'text_delta') {
+					receivedText ||= amEvent.delta.length > 0
 					this.streamBus.publishSessionDelta({
 						sessionId: options.sessionId,
 						workId: existingSession.workId,
@@ -843,16 +854,29 @@ export class RoleSessionRuntime {
 			if (event.type === 'message_end') {
 				if (event.message.role === 'assistant') {
 					lastAssistantMessage = event.message
-					if (event.message.stopReason === 'error') {
+					if (event.message.stopReason === 'length') {
+						modelFailure = new AgentRuntimeError(
+							classifyLengthLimit(
+								event.message.usage,
+								options.contextWindowTokens ?? activeModel.contextWindow,
+							),
+						)
+					} else if (event.message.stopReason === 'error') {
 						modelFailure =
 							getStreamStallError(event.message) ??
 							new AgentRuntimeError(
-								classifyRuntimeError({
-									status: responseStatus,
-									errorMessage: event.message.errorMessage,
-									rawStopReason: event.message.rawStopReason,
-									cause: transportCause,
-								}),
+								classifyRuntimeError(
+									{
+										status: responseStatus,
+										errorMessage: event.message.errorMessage,
+										rawStopReason: event.message.rawStopReason,
+										cause: transportCause,
+									},
+									receivedText ||
+										event.message.content.some(
+											(block) => block.type === 'text' && block.text.length > 0,
+										),
+								),
 							)
 					}
 					if (thinkingStartedAt !== undefined) {
@@ -868,6 +892,8 @@ export class RoleSessionRuntime {
 						modelFailure
 							? {
 									...event.message,
+									stopReason: 'error',
+									content: [],
 									errorMessage: modelFailure.message,
 									diagnostics: undefined,
 									rawStopReason: undefined,
@@ -879,6 +905,7 @@ export class RoleSessionRuntime {
 								event.message.stopReason === 'stop'
 									? replyCitations(agent.state.messages)
 									: undefined,
+							// 按原始响应结算：length 已交付，流失败仍须核对凭据。
 							request:
 								event.message.stopReason === 'error' ||
 								event.message.stopReason === 'aborted'

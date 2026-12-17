@@ -147,6 +147,21 @@ type DemandRow = {
 	dependencies: string
 	retry: number
 }
+// 复审只挂起原制作任务。创作者刚批准的该轮返工不应再等一次全作「继续」。
+function isReviewRework(
+	project: DomainProject,
+	workId: string,
+	taskId: string,
+) {
+	return project.database
+		.prepare(`SELECT 1 FROM rework_target t JOIN rework_batch b USING(work_id,batch_id)
+			JOIN crew_item i ON i.work_id=b.work_id AND i.source_kind='review_recovery' AND i.status='open'
+			JOIN session s ON s.work_id=i.work_id AND s.session_id=i.session_id
+			JOIN json_each(s.progress_json,'$.reviewDownstreamProposalIds') ids ON ids.value=b.proposal_id
+			WHERE t.work_id=? AND t.task_id=? AND t.status='queued'`)
+		.get(workId, taskId)
+}
+
 export function assessTasks(
 	project: DomainProject,
 	workId: string,
@@ -261,7 +276,12 @@ export function assessTasks(
 			state.manualStop ||
 			(state.resumeRequired &&
 				!row.retry &&
-				!(row.kind === 'asset' && row.status === 'queued'))
+				!(row.kind === 'asset' && row.status === 'queued') &&
+				!(
+					row.kind === 'batch' &&
+					row.status === 'queued' &&
+					isReviewRework(project, workId, row.taskId)
+				))
 		)
 			continue
 		if (

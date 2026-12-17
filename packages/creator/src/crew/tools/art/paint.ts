@@ -295,6 +295,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			// 派生图的类型和基准由计划与本次冻结输入决定，不能随工具参数漂移。
 			let resolvedBaseAssetId =
 				frozen?.baseAssetId ?? existingAsset?.baseAssetId ?? params.baseAssetId
+			if (resolvedBaseAssetId === params.assetId)
+				resolvedBaseAssetId = undefined
 			if (
 				existingAsset?.kind === 'variant' ||
 				existingAsset?.kind === 'expression'
@@ -434,9 +436,48 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				? bible.location.find((item) => item.id === resolvedLocationId)
 				: undefined
 			const assembledRefs: ArtPaintReference[] = []
-			const styleLimit = Math.min(ctx.maxStyleReferences ?? 3, 3)
+			const limit = (await ctx.imageEngine.getReferenceLimit?.()) ?? Infinity
+			// 推断或指定的基准、用户选定的原候选与指定参考附件是必选参考，先占模型上限；
+			// 剩余槽位才分配给画风等可选参考，可选回退不得挤占必选。
+			const sourceCandidate = frozen?.sourceCandidateId
+				? getAssetCandidate(ctx.project, frozen.sourceCandidateId)
+				: undefined
+			if (
+				frozen?.sourceCandidateId &&
+				(!sourceCandidate ||
+					sourceCandidate.workId !== ctx.workId ||
+					sourceCandidate.assetId !== params.assetId ||
+					sourceCandidate.state !== 'pending')
+			)
+				throw new Error('候选来源已变更。')
+			const designatedRefs = listAssetReferences(
+				ctx.project,
+				ctx.workId,
+				params.assetId,
+			).filter(
+				(ref) =>
+					!frozen?.referenceIds ||
+					frozen.referenceIds.includes(ref.referenceId),
+			)
+			const requiredCount =
+				(derived || resolvedBaseAssetId ? 1 : 0) +
+				(sourceCandidate ? 1 : 0) +
+				designatedRefs.length
+			if (requiredCount > limit)
+				throw new DomainProjectError(
+					'invalid_document',
+					`本次绘制需要 ${requiredCount} 张必选参考图，超出当前模型 ${limit} 张参考上限，请减少指定的候选或参考附件。`,
+				)
+			const styleLimit = Math.min(
+				ctx.maxStyleReferences ?? 3,
+				3,
+				Math.max(0, limit - requiredCount),
+			)
 
-			if (derived) {
+			// 换装也要冻结实际送绘的身份参考，不能等候选返回后再读取当前版本。
+			let baseImage: ArtPaintReference | undefined
+
+			if (derived || resolvedBaseAssetId) {
 				const baseAssetId =
 					resolvedBaseAssetId ??
 					(params.kind === 'expression'
@@ -446,6 +487,11 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 								ctx.workId,
 								params.assetId.split('/')[0],
 							))
+				if (baseAssetId === params.assetId)
+					throw new DomainProjectError(
+						'invalid_document',
+						'派生图不能引用自身作为基准。',
+					)
 				resolvedBaseAssetId = baseAssetId
 				const baseRecord = ctx.project.store.getAsset(ctx.workId, baseAssetId)
 				const baseSnapshot = frozen?.baseRef
@@ -467,13 +513,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						},
 					)
 				}
-				assembledRefs.push({
+				baseImage = {
 					path: basePath,
-					role: 'base',
-					label: `${baseAssetId} base image`,
+					role: derived ? 'base' : 'identity',
+					label: derived
+						? `${baseAssetId} base image`
+						: `${baseAssetId} identity reference`,
 					bytes: baseBytes,
-				})
-			} else {
+				}
+			}
+			if (!derived) {
 				if (snapshot) {
 					const sources = selectStyleRefsForKind(
 						styleEntry,
@@ -485,7 +534,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 								snapshot.references.filter((ref) => ref.source === r.path),
 							)
 						: snapshot.references
-					for (const { source, data } of selected) {
+					for (const { source, data } of selected.slice(0, styleLimit)) {
 						const styleRef = styleEntry?.references?.find(
 							(ref) => ref.path === source,
 						)
@@ -514,7 +563,10 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						}
 					}
 				}
-				if (character?.references?.[0]) {
+				if (
+					character?.references?.[0] &&
+					assembledRefs.length + requiredCount < limit
+				) {
 					const idRef = character.references[0]
 					const bytes = await readOptionalProjectBytes(ctx.project, idRef.path)
 					if (bytes) {
@@ -526,7 +578,11 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						})
 					}
 				}
-				if (params.kind === 'cg' && location) {
+				if (
+					params.kind === 'cg' &&
+					location &&
+					assembledRefs.length + requiredCount < limit
+				) {
 					const baseLocationId = resolveLocationBaseAssetId(
 						ctx.project,
 						ctx.workId,
@@ -552,32 +608,17 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				}
 			}
 
-			if (frozen?.sourceCandidateId) {
-				const c = getAssetCandidate(ctx.project, frozen.sourceCandidateId)
-				if (
-					!c ||
-					c.workId !== ctx.workId ||
-					c.assetId !== params.assetId ||
-					c.state !== 'pending'
-				)
-					throw new Error('候选来源已变更。')
+			// 画风等可选参考保持在前，基准、选定候选与参考附件等必选参考排在末尾。
+			if (baseImage) assembledRefs.push(baseImage)
+			if (sourceCandidate) {
 				assembledRefs.push({
 					role: 'identity',
-					path: c.filePath,
+					path: sourceCandidate.filePath,
 					label: '选中的原候选',
-					bytes: await ctx.project.readFile(c.filePath),
+					bytes: await ctx.project.readFile(sourceCandidate.filePath),
 				})
 			}
-			for (const ref of listAssetReferences(
-				ctx.project,
-				ctx.workId,
-				params.assetId,
-			)) {
-				if (
-					frozen?.referenceIds &&
-					!frozen.referenceIds.includes(ref.referenceId)
-				)
-					continue
+			for (const ref of designatedRefs) {
 				assembledRefs.push({
 					path: ref.filePath,
 					role: 'identity',
@@ -616,7 +657,6 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				retryNote: params.retryNote,
 			})
 
-			const baseImage = assembledRefs.find((ref) => ref.role === 'base')
 			const inputDir = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs`
 			const baseRef = baseImage?.bytes
 				? contentRefForBytes(baseImage.path, baseImage.bytes)
@@ -625,9 +665,12 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				baseRef.path = `${inputDir}/image-base/${baseRef.contentId}.webp`
 				await savePaintInput(ctx, baseRef.path, baseImage.bytes, signal)
 			}
-			const styleSnapshotRef =
-				frozen?.styleSnapshotRef ??
-				(await saveStyleSnapshot(ctx, styleEntry, assembledRefs, signal))
+			const styleSnapshotRef = await saveStyleSnapshot(
+				ctx,
+				styleEntry,
+				assembledRefs,
+				signal,
+			)
 			const targetRevision =
 				frozen?.assetRevision ??
 				ctx.project.store.getAsset(ctx.workId, params.assetId)?.revision ??

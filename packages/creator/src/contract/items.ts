@@ -90,6 +90,8 @@ export const illustrationSchema = obj({
 })
 export const illustratedSourceSchema = obj({
 	illustrationId: nonEmptyId,
+	cachePath: opt(str()),
+	chapterTitle: opt(str()),
 	keep: bool(),
 	use: str(),
 	category: str(),

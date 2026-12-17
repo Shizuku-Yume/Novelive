@@ -20,6 +20,7 @@ import {
 	rolePreference,
 } from '../../../domain/settings'
 import { SourceIndex, sourceImportId } from '../../../domain/source'
+import { renderRolePrompt } from '../../roles'
 import type { AssetPoolTask } from '../asset-pool'
 import {
 	canonicalizeValue,
@@ -284,6 +285,10 @@ export async function computeWorkflowStepHash(
 	const effective = workDoc
 		? effectiveWork(workDoc, prefs, baseCtx?.creationDefaults)
 		: undefined
+	const roleSettings = rolePreference(
+		baseCtx?.roleSettings?.[role],
+		prefs.roleOverrides?.[role],
+	)
 	const baseParts: Record<string, unknown> = {
 		stepId,
 		workId,
@@ -300,10 +305,7 @@ export async function computeWorkflowStepHash(
 					options: stepSpec.options ?? null,
 				}
 			: null,
-		rolePreference: rolePreference(
-			baseCtx?.roleSettings?.[role],
-			prefs.roleOverrides?.[role],
-		),
+		rolePreference: roleSettings,
 		modelBinding:
 			stepSpec?.options?.modelBinding ??
 			prefs.memberModelOverrides?.[role] ??
@@ -378,6 +380,11 @@ export async function computeWorkflowStepHash(
 					}
 				: { title: chapter?.title ?? chapterId }
 		} else if (stepId === 'chapter_review') {
+			baseParts.reviewPrompt = renderRolePrompt(
+				role,
+				{ targetLanguage: effective?.language ?? 'zh-CN' },
+				roleSettings.systemPrompt,
+			)
 			baseParts.script = await reviewScript(project, {
 				workId,
 				volumeId,

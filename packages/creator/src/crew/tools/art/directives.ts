@@ -1,5 +1,10 @@
 import type { Character } from '@novelive/format/model'
-import type { Scene, ScriptLine, StageAction } from '@novelive/format/script'
+import {
+	actionSpec,
+	type Scene,
+	type ScriptLine,
+	type StageAction,
+} from '@novelive/format/script'
 import { assetCardLabel } from '../../../domain/assets'
 import { ASSET_KIND_LABELS } from './labels'
 import type {
@@ -211,6 +216,7 @@ export function validatePaintAssetId(
 export function applyDirectivesToScene(
 	scene: Scene,
 	directives: readonly DirectiveInputItem[],
+	replaceScene: boolean,
 ): Scene {
 	const anchored = new Map<string, number>()
 	scene.lines.forEach((line, index) => {
@@ -248,6 +254,11 @@ export function applyDirectivesToScene(
 							slot: directive.slot ?? 'center',
 						}
 					: { asset: directive.asset ?? '' }
+		if (
+			directive.op === 'hide' &&
+			actionSpec('hide').required[0].read(String(args.target)) === undefined
+		)
+			throw new Error('退场目标必须是站位或单个角色编号，不能包含空格。')
 		const action: StageAction = {
 			type: 'action',
 			line: 0,
@@ -259,12 +270,22 @@ export function applyDirectivesToScene(
 		list.push(action)
 		inserts.set(at, list)
 	}
-	const lines: ScriptLine[] = [...(inserts.get(-1) ?? [])]
+	const lines: ScriptLine[] = []
+	let anchor = -1
+	function flush() {
+		const actions = inserts.get(anchor)
+		if (actions) lines.push(...actions)
+	}
+	// 追加跟在同一锚点原有动作之后；替换则先让角色就位，再执行保留的移动等动作。
+	if (replaceScene) flush()
 	scene.lines.forEach((line, index) => {
-		lines.push(line)
-		if (line.type !== 'action' && line.id) {
-			lines.push(...(inserts.get(index) ?? []))
+		if (line.type !== 'action') {
+			if (!replaceScene) flush()
+			anchor = index
 		}
+		lines.push(line)
+		if (line.type !== 'action' && replaceScene) flush()
 	})
+	if (!replaceScene) flush()
 	return { ...scene, lines }
 }

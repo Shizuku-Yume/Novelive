@@ -129,6 +129,8 @@ it('返工各角色只认实际成果，按批准目标不自动开下游', () =
 				const last = JSON.parse(body).messages.at(-1)
 				if (last.role === 'tool') return textSse('完成。')
 				const prompt = JSON.stringify(last)
+				if (body.includes('# 编剧备料（Writer notes）'))
+					return textSse('第一段交代雨后庭院。')
 				if (prompt.includes('review_submit'))
 					return kernelSse('review_submit', {
 						chapterId,

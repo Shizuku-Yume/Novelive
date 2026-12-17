@@ -2043,6 +2043,11 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						: ''
 				const chId = promptText.includes('ch0002') ? 'ch0002' : 'ch0001'
 
+				if (promptText.includes('备料，输出带出处的笔记'))
+					return emitTextTurn(
+						model as Model<'openai-completions'>,
+						'按原文前两段交代场景与人物。',
+					)
 				if (
 					promptText.includes('p0001') &&
 					!promptText.includes('bible_write') &&

@@ -143,14 +143,16 @@ export function Alerts({ close }: { close: () => void }) {
 		const summary =
 			n.kind === 'attention' && n.route.view === 'review_recovery'
 				? t('本章审稿重复要求返修，但剧本没有变化。')
-				: n.kind === 'chapter_ready'
-					? t('章节已发布')
-					: n.kind === 'work_done'
-						? t('制作完成')
-						: display(
-								n.summary,
-								n.kind === 'confirm' ? t('需要确认') : t('需要处理'),
-							)
+				: n.kind === 'attention' && n.route.view === 'review_downstream'
+					? t('本章有待处理的舞台或画面返工。', { ns: 'studio' })
+					: n.kind === 'chapter_ready'
+						? t('章节已发布')
+						: n.kind === 'work_done'
+							? t('制作完成')
+							: display(
+									n.summary,
+									n.kind === 'confirm' ? t('需要确认') : t('需要处理'),
+								)
 		const parts = [
 			n.status === 'pending' ? undefined : labels[n.status],
 			step[n.stepId ?? ''],

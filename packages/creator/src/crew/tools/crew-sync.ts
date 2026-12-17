@@ -197,7 +197,7 @@ interface SyncReportDetails {
 	focusLabel?: string
 }
 
-const proposeDownstreamSchema = obj({
+const downstreamFields = {
 	actionKind: str({ minLength: 1 }),
 	targetKind: oneOf(PROPOSAL_TARGET_KINDS),
 	targetId: str({ minLength: 1 }),
@@ -205,6 +205,13 @@ const proposeDownstreamSchema = obj({
 	reason: str({ minLength: 1, pattern: '\\S' }),
 	affectedTargets: opt(arr(str({ minLength: 1 }))),
 	targetRole: opt(oneOf(CREW_ROLES)),
+}
+const proposeDownstreamSchema = obj(downstreamFields)
+const reviewActions = ['restage_chapter', 'redraw_chapter_assets'] as const
+const reviewDownstreamSchema = obj({
+	...downstreamFields,
+	actionKind: oneOf(reviewActions),
+	targetKind: oneOf(['chapter']),
 })
 
 type ProposeDownstreamArgs = Static<typeof proposeDownstreamSchema>
@@ -476,19 +483,34 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 	})
 
 	const crewProposeDownstream = defineCrewTool<
-		typeof proposeDownstreamSchema,
+		typeof proposeDownstreamSchema | typeof reviewDownstreamSchema,
 		ProposeDownstreamDetails
 	>({
 		name: 'crew_propose_downstream',
 		label: '提请下游重跑确认',
 		description:
 			'当当前修改影响其他角色负责的下游内容时，向总控制片提交持久化确认提案卡片，由创作者确认后再调度执行。',
-		parameters: proposeDownstreamSchema,
+		parameters:
+			ctx.role === 'reviewer'
+				? reviewDownstreamSchema
+				: proposeDownstreamSchema,
 		executionMode: 'sequential',
 		replay: 'never',
 		async execute(_toolCallId, params: ProposeDownstreamArgs, signal) {
 			const cleanReason = readableSummary(params.reason)
 			if (!cleanReason) throw new Error('请填写创作者可读的提请原因。')
+			if (ctx.role === 'reviewer') {
+				const session = ctx.project.store.getSession(ctx.sessionId)
+				if (
+					params.targetKind !== 'chapter' ||
+					session?.anchorKind !== 'chapter' ||
+					session.anchorId !== params.targetId ||
+					!reviewActions.some((action) => action === params.actionKind)
+				)
+					throw new Error('审稿只能提请重排当前章的舞台或重画本章关联的图片。')
+			} else if (CJK_TEXT_RE.test(params.actionKind)) {
+				throw new Error('actionKind 请填写动作编号，不要填写动作描述。')
+			}
 			const actionLabel =
 				DOWNSTREAM_ACTION_LABELS[params.actionKind] ??
 				actionKindDisplayLabel(params.actionKind)
@@ -552,36 +574,38 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 				fields,
 			)
 			signal?.throwIfAborted()
-			const cardEntry = persistUiCard(
-				ctx.project,
-				producerSession.sessionId,
-				card,
-				{ actor: 'assistant', sourceSessionId: ctx.sessionId },
-			)
-			signal?.throwIfAborted()
-			const proposal = ctx.project.store.createProposal({
-				proposalId,
-				workId: ctx.workId,
-				sessionId: producerSession.sessionId,
-				entryId: cardEntry.entryId,
-				actionKind: params.actionKind,
-				status: 'pending',
-				targetKind: params.targetKind,
-				targetId: params.targetId,
-				targetRevision,
-				summary: {
-					title,
-					summary: cleanReason,
-					fields,
-					payload: {
-						requestedByRole: ctx.role,
-						sourceSessionId: ctx.sessionId,
-						...(params.targetRole ? { targetRole: params.targetRole } : {}),
-						affectedTargets,
+			const proposal = ctx.project.store.runInTransaction(() => {
+				const cardEntry = persistUiCard(
+					ctx.project,
+					producerSession.sessionId,
+					card,
+					{ actor: 'assistant', sourceSessionId: ctx.sessionId },
+				)
+				const pending = ctx.project.store.createProposal({
+					proposalId,
+					workId: ctx.workId,
+					sessionId: producerSession.sessionId,
+					entryId: cardEntry.entryId,
+					actionKind: params.actionKind,
+					status: 'pending',
+					targetKind: params.targetKind,
+					targetId: params.targetId,
+					targetRevision,
+					summary: {
+						title,
+						summary: cleanReason,
+						fields,
+						payload: {
+							requestedByRole: ctx.role,
+							sourceSessionId: ctx.sessionId,
+							...(params.targetRole ? { targetRole: params.targetRole } : {}),
+							affectedTargets,
+						},
 					},
-				},
+				})
+				freezeLegacy(ctx.project, pending)
+				return pending
 			})
-			freezeLegacy(ctx.project, proposal)
 
 			signal?.throwIfAborted()
 			ctx.project.store.updateSessionStatus(

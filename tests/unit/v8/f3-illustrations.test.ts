@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -396,6 +396,12 @@ it('F3：旧项目、纯文本、未交付或已改变的图不能假筛；排�
 			})
 			await p.writeFile(path, await png(2))
 			const card = await h.call('canvas.get', { workId, kind: 'illustrations' })
+			const excluded = card.illustrations?.find(
+				(row) => row.illustrationId === id(0),
+			)
+			expect(excluded?.chapterTitle).toBe(first.title)
+			if (!excluded?.cachePath) throw new Error('排除章节的插图无法预览')
+			await checkImage(await readFile(join(h.cacheDir, excluded.cachePath)), 0)
 			expect(
 				card.illustrations?.find((row) => row.illustrationId === id(10)),
 			).toMatchObject({

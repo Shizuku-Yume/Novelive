@@ -21,7 +21,7 @@ function decimal(number: number): string {
 	})
 }
 
-function formatLine(line: ScriptLine) {
+export function formatLine(line: ScriptLine) {
 	if (line.type === 'action') {
 		const spec = actionSpec(line.name)
 		const required = spec.required.map(({ name }) => line.args[name])

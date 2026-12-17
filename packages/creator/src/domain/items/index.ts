@@ -55,16 +55,12 @@ export function decisionRefFor(
 	}
 }
 
-// 一道关可能共用一个事项。只选仍由当前成果持有的提案，不因其中一张卡失效而移走同组其余决定。
-function currentProposal(project: DomainProject, row: Row) {
-	return project.database
-		.prepare(`SELECT p.proposal_id,p.session_id,json_extract(p.summary_json,'$.title') title,
- (SELECT c.group_id FROM asset_candidate c WHERE c.candidate_id=json_extract(p.candidate_ids,'$[0]')) group_id
- FROM proposal p JOIN work w USING(work_id)
+// 投影取一张卡，清理则必须逐张判活；同一事项可有多个仍在等待的造型。
+const currentProposals = `FROM proposal p JOIN work w USING(work_id)
  JOIN session s ON s.work_id=p.work_id AND s.session_id=p.session_id
  LEFT JOIN workflow_gate g ON g.gate_id=p.gate_id AND g.work_id=p.work_id
  LEFT JOIN gate_part part ON part.gate_id=g.gate_id AND part.part_id=p.part_id
- WHERE p.work_id=? AND p.item_id=? AND p.status='pending' AND json_array_length(p.allowed_actions)>0
+ WHERE p.work_id=? AND p.status='pending' AND json_array_length(p.allowed_actions)>0
  AND (p.gate_id IS NULL OR (g.status='waiting' AND part.status='ready' AND part.proposal_id=p.proposal_id
  AND part.target_ref=p.result_ref AND part.result_revision=p.result_revision
  AND json_extract(g.input_ref,'$.revision')=CASE WHEN g.scope_kind='chapter'
@@ -81,7 +77,13 @@ function currentProposal(project: DomainProject, row: Row) {
  AND (p.decision_kind NOT IN ('choose_asset','choose_style','choose_outfit') OR EXISTS(
  SELECT 1 FROM json_each(p.candidate_ids) ids JOIN asset_candidate c ON c.candidate_id=ids.value
  WHERE c.work_id=p.work_id AND c.asset_id=json_extract(p.result_ref,'$.id') AND c.state='pending'
- AND c.target_revision=json_extract(p.result_ref,'$.revision')))
+ AND c.target_revision=json_extract(p.result_ref,'$.revision')))`
+
+function currentProposal(project: DomainProject, row: Row) {
+	return project.database
+		.prepare(`SELECT p.proposal_id,p.session_id,json_extract(p.summary_json,'$.title') title,
+ (SELECT c.group_id FROM asset_candidate c WHERE c.candidate_id=json_extract(p.candidate_ids,'$[0]')) group_id
+ ${currentProposals} AND p.item_id=?
  ORDER BY p.proposal_id=json_extract(?,'$.proposalId') DESC,p.rowid LIMIT 1`)
 		.get(row.work_id, row.item_id, row.owner_route)
 }
@@ -352,6 +354,48 @@ export function listItems(
 		seq: itemSequence(project, workId),
 	}
 }
+
+export function expireStalePendingProposals(
+	project: DomainProject,
+	workId: string,
+) {
+	const db = project.database
+	// 直聊编辑原文、编剧改稿都先落盘，回合收尾时才换绑卡片。中间的版本差不能作废提案。
+	const stale = db
+		.prepare(`SELECT proposal_id,session_id FROM proposal p
+		WHERE work_id=? AND status='pending' AND (
+			NOT EXISTS (SELECT 1 FROM crew_item i WHERE i.work_id=p.work_id AND i.item_id=p.item_id
+				AND i.status='open' AND i.superseded_by IS NULL)
+			OR (p.proposal_id NOT IN (SELECT p.proposal_id ${currentProposals})
+				AND NOT ((p.decision_kind IN ('outline','screen_illustrations')
+					OR (p.decision_kind='execute_batch' AND json_extract(p.summary_json,'$.payload.requestedByRole') IS 'reviewer'))
+					AND EXISTS (SELECT 1 FROM task_execution e WHERE e.work_id=p.work_id AND e.status='running'))
+				AND NOT EXISTS (SELECT 1 FROM json_each(p.summary_json,'$.payload.suggestionIds') id
+					JOIN pending_action a ON a.pending_id=id.value WHERE a.work_id=p.work_id AND a.kind='custom-mark'))
+		)`)
+		.all(workId, workId)
+	if (!stale.length) return []
+	const ids = stale.map((row) => String(row.proposal_id))
+	project.store.runInTransaction(() => {
+		db.prepare(`UPDATE proposal SET status='expired',resolved_at=?
+			WHERE proposal_id IN (SELECT value FROM json_each(?))`).run(
+			Date.now(),
+			JSON.stringify(ids),
+		)
+		for (const sessionId of new Set(
+			stale.map((row) => String(row.session_id)),
+		)) {
+			if (
+				project.store.getSession(sessionId)?.status === 'waiting_confirm' &&
+				!project.store.listProposals(workId, { sessionId, status: 'pending' })
+					.length
+			)
+				project.store.updateSessionStatus(sessionId, 'idle')
+		}
+	})
+	return ids
+}
+
 export function openItemIds(project: DomainProject, workId: string) {
 	return openItems(project, workId).map((i) => i.itemId)
 }

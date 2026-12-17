@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -33,13 +33,20 @@ import {
 	findOrCreateAssetSessions,
 } from '../../../packages/creator/src/crew/workflow'
 import {
+	adoptFormalAssetCandidate,
+	createAttempt,
 	DomainProject,
+	duringAttempt,
+	getAttempt,
 	listAssetCandidates,
 	readSceneScript,
+	replaceAssetWithLocalUpload,
 	resolveInheritedAssetRegistry,
 	saveSceneScript,
+	uploadAssetReference,
 } from '../../../packages/creator/src/domain'
 import { listItems } from '../../../packages/creator/src/domain/items'
+import { resolveImageCapabilities } from '../../../packages/creator/src/models/image/size'
 import { noChapterModel, replayScenario } from '../../fixtures/crew-decisions'
 import {
 	artTransport,
@@ -904,10 +911,13 @@ describe('Task 48 real-run contract fixes', () => {
 			directives: [],
 			newAssets: [
 				{ id: gate, kind: 'location', base: day, description: '作坊大门' },
-				{ id: day, kind: 'location', description: '作坊日景' },
+				{ id: day, kind: 'location', base: day, description: '作坊日景' },
 			],
 		})
 		expect(planned.isError).toBeFalsy()
+		const plannedDay = project.store.getAsset(WORK_ID, day)
+		expect(plannedDay?.kind).toBe('location')
+		expect(plannedDay?.baseAssetId ?? null).toBeNull()
 		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
 		if (!chapter) throw new Error('expected fixture chapter')
 		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
@@ -938,7 +948,7 @@ describe('Task 48 real-run contract fixes', () => {
 				const painted = await painter.exec('art_paint', {
 					assetId,
 					kind: 'location',
-					...(assetId === gate ? { baseAssetId: 'cangbo_workshop/dusk' } : {}),
+					baseAssetId: assetId === gate ? 'cangbo_workshop/dusk' : day,
 					subject: task.promptSummary,
 					pose: '正面全景',
 					mood: '明朗静谧',
@@ -1557,6 +1567,7 @@ describe('71 首章主要角色造型', () => {
 					).toBe(true)
 					for (const [index, id] of ids.entries()) {
 						expect(p.store.getChapter(workId, chapterId)?.published).toBe(false)
+						await h.call('crew.overview', { workId })
 						const next = await h.item()
 						const part = await acceptVisual(h.call, next)
 						expect(part.target.id).toBe(id)
@@ -1593,4 +1604,259 @@ describe('71 首章主要角色造型', () => {
 			},
 		)
 	})
+})
+
+it.each([false, true])(
+	'跨造型基准图按绘制前的内容校验，绘制时换图=%s',
+	async (changed) => {
+		const project = await createFixtureProject('outfit-reference')
+		const session = project.store.createSession({
+			workId: WORK_ID,
+			role: 'painter',
+			anchorKind: 'style',
+			anchorId: WORK_ID,
+			title: '造型参考',
+			origin: 'pipeline',
+		})
+		const baseAssetId = 'jiang_xiaoman/default/neutral'
+		const assetId = 'jiang_xiaoman/coat/neutral'
+		const scope = { workId: WORK_ID, volumeId: VOLUME_ID }
+		const replace = async (width: number) =>
+			replaceAssetWithLocalUpload(project, {
+				...scope,
+				kind: 'character',
+				assetId: baseAssetId,
+				targetRevision:
+					project.store.getAsset(WORK_ID, baseAssetId)?.revision ?? 0,
+				metadata: { characterId: 'jiang_xiaoman', outfitId: 'default' },
+				imageData: await makeTransparentSpritePng(width),
+			})
+		const base = await replace(256)
+		const bytes = await project.readFile(base.currentContent.path)
+		const { referenceLimit } = resolveImageCapabilities(
+			undefined,
+			'gemini-2.5-flash-image',
+		)
+		expect(referenceLimit).toBe(3)
+		const styles = [1, 2, 3].map((i) => ({
+			path: `references/style-${i}.png`,
+			description: `画风${i}`,
+			assetType: 'sprite' as const,
+		}))
+		for (const ref of styles)
+			await project.writeFile(ref.path, await makeOpaquePng())
+		await project.write(projectFiles.style({ level: 'work', ...scope }), {
+			formatVersion,
+			entries: [
+				{
+					id: 'style_volume1',
+					status: 'confirmed',
+					description: '水彩',
+					references: styles,
+				},
+			],
+		})
+		let received = false
+		let roles: string[] = []
+		let compiled = ''
+		const painter = makeTools(project, 'painter', session.sessionId, {
+			async getReferenceLimit() {
+				return referenceLimit
+			},
+			async renderImage({ references, prompt }) {
+				roles = references.map((r) => r.role)
+				compiled = prompt
+				received = references
+					.slice(0, referenceLimit)
+					.some((r) => r.role === 'identity' && bytes.equals(r.bytes))
+				if (changed) await replace(260)
+				return {
+					bytes: await makeTransparentSpritePng(),
+					mimeType: 'image/png',
+				}
+			},
+		})
+		const result = await painter.exec('art_paint', {
+			assetId,
+			baseAssetId,
+			kind: 'character',
+			subject: '江小满穿冬衣',
+			pose: '正面站立',
+			mood: '平静',
+		})
+		expect(result.isError, readFirstText(result)).toBeFalsy()
+		const [candidate] = listAssetCandidates(project, WORK_ID, assetId)
+		expect(candidate.baseAssetId).toBe(baseAssetId)
+		expect(candidate.baseRef?.contentId).toBe(base.currentContent.contentId)
+		expect(received).toBe(true)
+		expect(roles).toEqual(['style', 'style', 'identity'])
+		expect(compiled).toContain(
+			`Image 3 is the ${baseAssetId} identity reference`,
+		)
+		const dir = `volumes/${VOLUME_ID}/works/${WORK_ID}/inputs/image-style`
+		const files = await readdir(join(project.root, dir))
+		expect(files).toHaveLength(1)
+		const snapshot = JSON.parse(
+			(await project.readFile(`${dir}/${files[0]}`)).toString('utf8'),
+		)
+		expect(
+			snapshot.references.map((r: { source: string }) => r.source),
+		).toEqual(styles.slice(0, 2).map((r) => r.path))
+		if (!candidate.baseRef) throw new Error('缺少参考快照')
+		expect((await project.readFile(candidate.baseRef.path)).equals(bytes)).toBe(
+			true,
+		)
+		const adopt = adoptFormalAssetCandidate(project, {
+			...scope,
+			assetId,
+			candidateId: readVersionId(result),
+		})
+		if (changed) await expect(adopt).rejects.toThrow(/基准图已变/)
+		else
+			await expect(adopt).resolves.toMatchObject({
+				asset: { assetId, status: 'drawn' },
+			})
+	},
+)
+
+it('跨造型重画指定候选时基准与候选优先于画风占位，必选超限在发请求前失败', async () => {
+	const project = await createFixtureProject('outfit-candidate-priority')
+	const session = project.store.createSession({
+		workId: WORK_ID,
+		role: 'painter',
+		anchorKind: 'style',
+		anchorId: WORK_ID,
+		title: '造型参考',
+		origin: 'pipeline',
+	})
+	const baseAssetId = 'jiang_xiaoman/default/neutral'
+	const assetId = 'jiang_xiaoman/coat/neutral'
+	const scope = { workId: WORK_ID, volumeId: VOLUME_ID }
+	const base = await replaceAssetWithLocalUpload(project, {
+		...scope,
+		kind: 'character',
+		assetId: baseAssetId,
+		targetRevision: project.store.getAsset(WORK_ID, baseAssetId)?.revision ?? 0,
+		metadata: { characterId: 'jiang_xiaoman', outfitId: 'default' },
+		imageData: await makeTransparentSpritePng(256),
+	})
+	const baseBytes = await project.readFile(base.currentContent.path)
+	const { referenceLimit } = resolveImageCapabilities(
+		undefined,
+		'gemini-2.5-flash-image',
+	)
+	expect(referenceLimit).toBe(3)
+	const styles = [1, 2, 3].map((i) => ({
+		path: `references/style-${i}.png`,
+		description: `画风${i}`,
+		assetType: 'sprite' as const,
+	}))
+	for (const ref of styles)
+		await project.writeFile(ref.path, await makeOpaquePng())
+	await project.write(projectFiles.style({ level: 'work', ...scope }), {
+		formatVersion,
+		entries: [
+			{
+				id: 'style_volume1',
+				status: 'confirmed',
+				description: '水彩',
+				references: styles,
+			},
+		],
+	})
+	const sent: { path: string; role: string; bytes: Buffer }[][] = []
+	const prompts: string[] = []
+	const painter = makeTools(project, 'painter', session.sessionId, {
+		async getReferenceLimit() {
+			return referenceLimit
+		},
+		async renderImage({ references, prompt }) {
+			sent.push(references.map((r) => ({ ...r })))
+			prompts.push(prompt)
+			return {
+				bytes: await makeTransparentSpritePng(),
+				mimeType: 'image/png',
+			}
+		},
+	})
+	const paintArgs = {
+		assetId,
+		baseAssetId,
+		kind: 'character',
+		subject: '江小满穿冬衣',
+		pose: '正面站立',
+		mood: '平静',
+	}
+	const first = await painter.exec('art_paint', paintArgs)
+	expect(first.isError, readFirstText(first)).toBeFalsy()
+	const [selected] = listAssetCandidates(project, WORK_ID, assetId)
+	const frozenInput = {
+		assetId,
+		baseAssetId,
+		sourceCandidateId: selected.candidateId,
+		description: '按指定候选重画',
+		usage: 'redraw',
+		planRevision: 'test',
+		upstreamResultRefs: [],
+	}
+	const attempt = createAttempt(project, {
+		workId: WORK_ID,
+		assetId,
+		sessionId: session.sessionId,
+		input: frozenInput,
+	})
+	const result = await duringAttempt(
+		project,
+		attempt,
+		new AbortController(),
+		() => painter.exec('art_paint', paintArgs),
+	)
+	expect(result.isError, readFirstText(result)).toBeFalsy()
+	// 必选基准与选定候选占满后只剩一个画风位；实际送绘的候选路径与基准字节一致。
+	const last = sent.at(-1) ?? []
+	expect(last.map((r) => r.role)).toEqual(['style', 'identity', 'identity'])
+	expect(last[0].path).toBe(styles[0].path)
+	expect(last.some((r) => r.path === selected.filePath)).toBe(true)
+	expect(last.some((r) => baseBytes.equals(r.bytes))).toBe(true)
+	expect(prompts.at(-1)).toContain('Image 3 is the 选中的原候选')
+	// 尝试冻结的快照即实际送绘的画风参考，只剩第一张。
+	const snapshotRef = getAttempt(project, WORK_ID, attempt.attemptId).input
+		.styleSnapshotRef
+	if (!snapshotRef) throw new Error('缺少画风快照')
+	const snapshot = JSON.parse(
+		(await project.readFile(snapshotRef.path)).toString('utf8'),
+	)
+	expect(snapshot.references.map((r: { source: string }) => r.source)).toEqual([
+		styles[0].path,
+	])
+	// 指定参考附件使必选超出上限时，不得发出图片请求。
+	const imageData = await makeOpaquePng()
+	const refs = await Promise.all(
+		['face-a.png', 'body-a.png'].map((filename) =>
+			uploadAssetReference(project, {
+				...scope,
+				assetId,
+				filename,
+				imageData,
+				targetRevision: project.store.getAsset(WORK_ID, assetId)?.revision ?? 0,
+			}),
+		),
+	)
+	await expect(
+		duringAttempt(
+			project,
+			createAttempt(project, {
+				workId: WORK_ID,
+				assetId,
+				sessionId: session.sessionId,
+				input: {
+					...frozenInput,
+					referenceIds: refs.map((r) => r.referenceId),
+				},
+			}),
+			new AbortController(),
+			() => painter.exec('art_paint', paintArgs),
+		),
+	).rejects.toThrow(/参考上限/)
+	expect(sent).toHaveLength(2)
 })

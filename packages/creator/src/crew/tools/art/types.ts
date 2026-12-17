@@ -84,6 +84,7 @@ export interface ArtImageRenderResult {
 }
 
 export interface ArtImageEngine {
+	getReferenceLimit?(): Promise<number>
 	renderImage(req: ArtImageRenderRequest): Promise<ArtImageRenderResult>
 	upscaleImage?(input: {
 		bytes: Buffer

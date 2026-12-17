@@ -372,9 +372,12 @@ export function persistCompactionEntry(
 
 export async function loadSessionMessages(
 	project: DomainProject,
-	sessionId: string,
+	source: string | readonly SessionEntryRecord[],
 ): Promise<AgentMessage[]> {
-	const entries = project.store.listSessionEntries(sessionId)
+	const entries =
+		typeof source === 'string'
+			? project.store.listSessionEntries(source)
+			: source
 
 	let latestCompaction: {
 		seq: number

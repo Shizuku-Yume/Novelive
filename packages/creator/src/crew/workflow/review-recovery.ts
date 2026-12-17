@@ -11,9 +11,10 @@ import {
 	DomainProjectError,
 	type SessionRecord,
 } from '../../domain/project'
-import { withChapterWriteLock } from '../../domain/script'
+import { readChapterScripts, withChapterWriteLock } from '../../domain/script'
 import { computeStepInputHash } from './fingerprints'
 import { evaluateChapterPlan, isStepEnabled } from './plan'
+import { reviewAssetChanged } from './review-downstream'
 import { reviewScript } from './review-script'
 
 async function reviewScriptFingerprint(
@@ -23,8 +24,29 @@ async function reviewScriptFingerprint(
 	return computeStepInputHash({ script: await reviewScript(project, chapter) })
 }
 
+// 只有等待下游时才计入舞台动作及其相对位置。接受后仍按文本绑定复审，
+// 否则前置导演补一个 @show 就会被当作用户改了已接受的文字。
+async function stagedFingerprint(project: DomainProject, chapter: ChapterRef) {
+	const { scenes } = await readChapterScripts(project, chapter)
+	return computeStepInputHash({
+		scenes: scenes.flatMap(({ parsed }) =>
+			parsed.map(({ title, source, lines }) => ({
+				title,
+				from: source.from,
+				to: source.to,
+				lines: lines.map(({ line: _line, col: _col, ...body }) => ({
+					...body,
+					id: undefined,
+				})),
+			})),
+		),
+	})
+}
+
 export const reviewRecoveryKind = 'review_recovery'
 export const reviewRecoveryReason = '本章审稿重复要求返修，但剧本没有变化。'
+export const reviewDownstreamWaitReason = '本章有待处理的舞台或画面返工。'
+const reviewDownstreamWaitImpact = '请在制片会话确认返工，应用修改后继续复审。'
 
 function recoveryItem(
 	project: DomainProject,
@@ -79,6 +101,7 @@ export async function recordReviewRecovery(
 	reviewedRevision: number,
 	taskId?: string,
 	signal?: AbortSignal,
+	downstreamProposalIds: string[] = [],
 ) {
 	const { workId, chapterId } = chapter
 	return withChapterWriteLock(project, workId, chapterId, async () => {
@@ -86,13 +109,25 @@ export async function recordReviewRecovery(
 			project.store.getChapter(workId, chapterId),
 			reviewedRevision,
 		)
-		const revision = await reviewScriptFingerprint(project, chapter)
+		const downstream = downstreamProposalIds.length > 0
+		const revision = downstream
+			? await stagedFingerprint(project, chapter)
+			: await reviewScriptFingerprint(project, chapter)
 		signal?.throwIfAborted()
 		requireReviewVersion(
 			project.store.getChapter(workId, chapterId),
 			reviewedRevision,
 		)
 		const itemId = `review-recovery:${chapterId}`
+		const reviewer = project.store.getSession(reviewerSessionId)
+		if (!reviewer)
+			throw new DomainProjectError('not_found', '找不到本次复审的审稿会话。')
+		project.store.updateSessionStatus(reviewerSessionId, reviewer.status, {
+			progress: {
+				...reviewer.progress,
+				reviewDownstreamProposalIds: downstreamProposalIds,
+			},
+		})
 		upsertItem(project, {
 			workId,
 			itemId,
@@ -104,13 +139,15 @@ export async function recordReviewRecovery(
 			blockingScope: taskId ? 'task' : 'none',
 			blockedIds: taskId ? [taskId] : [],
 			target: { kind: 'chapter', id: chapterId, chapterId, revision },
-			reason: reviewRecoveryReason,
-			impact: '查看审稿要求，应用本章修改后再复审。',
+			reason: downstream ? reviewDownstreamWaitReason : reviewRecoveryReason,
+			impact: downstream
+				? reviewDownstreamWaitImpact
+				: '查看审稿要求，应用本章修改后再复审。',
 			ownerRoute: {
 				workId,
 				itemId,
 				chapterId,
-				view: reviewRecoveryKind,
+				view: downstream ? 'review_downstream' : reviewRecoveryKind,
 				role: 'reviewer',
 				sessionId: reviewerSessionId,
 				anchorKind: 'chapter',
@@ -172,21 +209,32 @@ export async function resumeAppliedReview(
 			)
 		)
 			throw new DomainProjectError('conflict', '请先启用本章的审稿步骤。')
-		const script = await reviewScriptFingerprint(project, chapter)
+		const reviewer =
+			latest.sessionId && project.store.getSession(latest.sessionId)
+		if (!reviewer)
+			throw new DomainProjectError('not_found', '找不到本次复审的审稿会话。')
+		const ids = reviewer.progress?.reviewDownstreamProposalIds
+		const downstream = Array.isArray(ids) && ids.length > 0
+		const fingerprint = downstream
+			? await stagedFingerprint(project, chapter)
+			: await reviewScriptFingerprint(project, chapter)
+		if (
+			fingerprint === latest.target.revision &&
+			!(downstream && reviewAssetChanged(project, chapter, ids))
+		) {
+			signal?.throwIfAborted()
+			if (latest.status === 'in_progress')
+				finishItem(project, workId, itemId, 'open')
+			return false
+		}
+		const script = downstream
+			? await reviewScriptFingerprint(project, chapter)
+			: fingerprint
 		signal?.throwIfAborted()
 		requireReviewVersion(
 			project.store.getChapter(workId, chapterId),
 			chapter.revision,
 		)
-		if (script === latest.target.revision) {
-			if (latest.status === 'in_progress')
-				finishItem(project, workId, itemId, 'open')
-			return false
-		}
-		const reviewer =
-			latest.sessionId && project.store.getSession(latest.sessionId)
-		if (!reviewer)
-			throw new DomainProjectError('not_found', '找不到本次复审的审稿会话。')
 		project.store.runInTransaction(() => {
 			resumeIntent(project, workId)
 			project.store.updateSessionStatus(reviewer.sessionId, reviewer.status, {
@@ -196,6 +244,8 @@ export async function resumeAppliedReview(
 					reviewAcceptedScriptHash: script,
 				},
 			})
+			// 舞台和正式图不会改变文本输入，不能复用修改前的审稿结论。
+			project.store.setSessionInputHash(reviewer.sessionId, null)
 			finishItem(
 				project,
 				workId,

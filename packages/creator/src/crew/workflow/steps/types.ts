@@ -2,6 +2,7 @@ import type { FinishTurn, StreamFn } from '@earendil-works/pi-agent-core'
 import type { Api, ImageContent, Model } from '@earendil-works/pi-ai'
 import type {
 	RoleSessionRuntime,
+	RunRoleSessionOptions,
 	RunRoleSessionResult,
 	StallGuardOptions,
 	UiCard,
@@ -194,9 +195,10 @@ export interface CrewWorkflowSchedulerOptions {
 }
 
 export interface StepRunRoleTurnInput {
+	initialMessages?: RunRoleSessionOptions['initialMessages']
 	handoffFrom?: string
 	taskId?: string
-	checkpoint?: import('../../../agent-runtime').RunRoleSessionOptions['checkpoint']
+	checkpoint?: RunRoleSessionOptions['checkpoint']
 	writing?: ReturnType<typeof import('../../writer').composeWriting>
 	preparation?: boolean
 	stepId?: string

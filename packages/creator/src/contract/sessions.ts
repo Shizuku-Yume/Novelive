@@ -201,6 +201,7 @@ export const crewProposalSchema = obj({
 	targetKind: proposalTargetKindSchema,
 	targetId: nonEmptyId,
 	targetRevision: int({ minimum: 0 }),
+	batchId: opt(nonEmptyId),
 	title: str(),
 	summary: str(),
 	fields: opt(arr(uiCardFieldSchema)),

@@ -65,7 +65,7 @@ export function manualPaintBase(
 		existing?.kind === 'variant' || existing?.kind === 'expression'
 			? existing.kind
 			: params.kind
-	return (
+	const base =
 		existing?.baseAssetId ??
 		params.baseAssetId ??
 		(kind === 'expression'
@@ -73,5 +73,5 @@ export function manualPaintBase(
 			: kind === 'variant'
 				? resolveLocationBaseAssetId(project, workId, assetId.split('/')[0])
 				: undefined)
-	)
+	return base === assetId ? undefined : base
 }

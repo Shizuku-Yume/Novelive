@@ -6,7 +6,10 @@ export {
 	successorChapterId,
 } from './anchors'
 export {
+	assertParentSession,
 	hasMessage,
+	isChildSession,
+	isManualSession,
 	requireSession,
 	retryableTail,
 	sessionExecution,

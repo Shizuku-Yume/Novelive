@@ -277,7 +277,7 @@ export async function openWire(baseUrl: string, apiKey: string) {
 			} catch {
 				// Vitest 的失败信息可能含模型、请求身份或原始字段，不能转交给 Playwright。
 				throw new Blocked(
-					'W2 实际请求核对失败：逐笔用量、图像、备料只读、落笔无工具、预设首段或采样参数不符。',
+					'W2 实际请求核对失败：逐笔用量、图像、备料只读、落笔无工具、预设首段或模型默认参数不符。',
 				)
 			}
 		},

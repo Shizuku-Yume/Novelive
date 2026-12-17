@@ -16,8 +16,10 @@ import {
 	SlidersHorizontal,
 	Zap,
 } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { scoped } from '../../../i18n'
 import { Button, Toggle } from '../../../kit'
+import { useSessions } from '../../sessions'
 import type { PlayerControlsProps } from './control-types'
 import { renderIcon } from './QuickBar'
 import type { PlayerControlState } from './usePlayerControlState'
@@ -46,6 +48,9 @@ export function MenuScreen({
 	state: PlayerControlState
 }) {
 	const { setScreen, canSave, hasQuickSave } = state
+	const { state: route } = useLocation()
+	const go = useNavigate()
+	const { open } = useSessions()
 	const position = controller?.frame().position
 	const row = (
 		label: string,
@@ -103,6 +108,12 @@ export function MenuScreen({
 							onRelocate,
 							relocating,
 						)}
+					{route?.returnSession &&
+						route.returnSession.workId === route.player.workId &&
+						row(t('返回会话', { ns: 'sessions' }), MessageSquare, () => {
+							go(-1)
+							open(route.returnSession)
+						})}
 					{onWorkPage && row(t('返回制作台'), ChevronLeft, onWorkPage)}
 				</>
 			)}

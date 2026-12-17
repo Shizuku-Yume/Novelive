@@ -43,12 +43,18 @@
 	line-height: 1.6;
 	overflow-wrap: anywhere;
 }
-.history {
-	padding: var(--space-3);
+.history,
+.historyTitle {
+	padding-inline: var(--space-3);
 	font-size: var(--text-16);
 	font-weight: 700;
 	color: var(--color-on-surface);
-	margin: 0;
+}
+.history {
+	padding-block: var(--space-3);
+}
+.historyTitle {
+	margin-inline-end: auto;
 }
 .error {
 	color: var(--color-error);

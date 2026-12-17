@@ -2,6 +2,7 @@ import {
 	crewRoles,
 	type DraftContent,
 	type DraftKey,
+	type DraftRecord,
 	type ObjectRef,
 	type SessionSummaryDto,
 } from '@novelive/creator/contract'
@@ -9,6 +10,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -30,6 +32,10 @@ import s from './Sessions.module.css'
 type Quote = { label: string; body: string; target: ObjectRef }
 // Serialize by draft owner (not by mount). A reopened panel waits for an in-flight upload.
 const updates = new Map<string, Promise<void>>()
+// 删除失败时只记住已投递的那一版，重开会话不把它当成待发消息。
+const delivered = new Map<string, number>()
+const wasSent = (draft: DraftRecord | null) =>
+	!!draft && delivered.get(draft.draftId) === draft.updatedAt
 function enqueue(
 	owner: string,
 	task: () => Promise<void>,
@@ -56,11 +62,28 @@ function sessionKey(workId: string, ownerId: string) {
 async function readDraft(
 	key: DraftKey,
 	{ page, focus, decisionRef, replyToEntryId }: Target,
-): Promise<DraftContent> {
+) {
 	const { draft } = await call('crew.draft.get', key)
-	return draft && hasContent(draft.content)
-		? draft.content
-		: { page, focus, decisionRef, replyToEntryId }
+	const content =
+		draft && !wasSent(draft) && hasContent(draft.content)
+			? draft.content
+			: { page, focus, decisionRef, replyToEntryId }
+	return { draft, content }
+}
+
+async function saveDraft(
+	key: DraftKey,
+	content: DraftContent,
+	previous: DraftRecord | null,
+	retarget = false,
+) {
+	const { draft } = await call('crew.draft.put', {
+		...key,
+		content,
+		retarget: retarget || wasSent(previous),
+	})
+	if (previous) delivered.delete(previous.draftId)
+	return draft
 }
 
 // 在选区动作里写入，不等面板挂载。和文字、附件、发送共用同一条草稿队列。
@@ -74,14 +97,15 @@ export async function appendCitations(
 	await enqueue(
 		`${target.workId}:${sessionId}`,
 		async () => {
-			const content = await readDraft(key, target)
-			await call('crew.draft.put', {
-				...key,
-				content: {
+			const { draft, content } = await readDraft(key, target)
+			await saveDraft(
+				key,
+				{
 					...content,
 					citations: [...(content.citations ?? []), ...citations],
 				},
-			})
+				draft,
+			)
 		},
 		fail,
 	)
@@ -123,7 +147,7 @@ export function Draft({
 	refresh: () => void
 }) {
 	const { t } = useTranslation('sessions')
-	const { open } = useSessions()
+	const { open, active } = useSessions()
 	const toast = useToast()
 	const { workId, sessionId, role } = session
 	const key = useMemo(() => sessionKey(workId, sessionId), [workId, sessionId])
@@ -147,13 +171,25 @@ export function Draft({
 		[toast],
 	)
 	const initial = useRef(target)
+	const record = useRef<DraftRecord | null>(null)
+	const follow = useRef(false)
+	useLayoutEffect(() => {
+		// 关闭时退场动画还会保留组件；切走或退场即取消回执导航，不取消投递。
+		if (!active && !dock) return
+		return () => {
+			follow.current = false
+		}
+	}, [active, dock])
 	useEffect(() => {
 		let live = true
 		enqueue(
 			owner,
 			async () => {
-				const content = await readDraft(key, initial.current)
-				if (live) setDraft(content)
+				const result = await readDraft(key, initial.current)
+				if (live) {
+					record.current = result.draft
+					setDraft(result.content)
+				}
 			},
 			fail,
 		)
@@ -177,7 +213,12 @@ export function Draft({
 			enqueue(
 				owner,
 				async () => {
-					await call('crew.draft.put', { ...key, content, retarget })
+					record.current = await saveDraft(
+						key,
+						content,
+						record.current,
+						retarget,
+					)
 				},
 				fail,
 			)
@@ -218,10 +259,8 @@ export function Draft({
 		enqueue(
 			owner,
 			async () => {
-				const { draft: saved } = await call('crew.draft.put', {
-					...key,
-					content: current,
-				})
+				const saved = await saveDraft(key, current, record.current)
+				record.current = saved
 				for (const file of files) {
 					const url = await readImage(file)
 					const result = await call('session.attachment.upload', {
@@ -239,6 +278,7 @@ export function Draft({
 					const after = await call('crew.draft.get', key)
 					if (after.draft?.draftId !== saved.draftId)
 						throw new Error('Draft changed')
+					record.current = after.draft
 					setDraft(after.draft.content)
 				}
 				setPending(false)
@@ -268,6 +308,7 @@ export function Draft({
 			setError(t('请填写正文、添加附件或引用。'))
 			return
 		}
+		follow.current = true
 		setPending(true)
 		setError(undefined)
 		enqueue(
@@ -286,11 +327,15 @@ export function Draft({
 								},
 								session,
 							)
+				let next: DraftContent = {
+					page: current.page,
+					focus: current.focus
+						? { ...current.focus, decisionRef: undefined }
+						: null,
+				}
 				if (id === sessionId) {
-					const { draft: saved } = await call('crew.draft.put', {
-						...key,
-						content,
-					})
+					const saved = await saveDraft(key, content, record.current)
+					record.current = saved
 					await call('session.send', {
 						workId,
 						sessionId: id,
@@ -300,21 +345,41 @@ export function Draft({
 							? { assetAttemptId: attempt, imageTiming: timing }
 							: {}),
 					})
+					record.current = null
 				} else {
+					const source = record.current
 					await call('session.send', { workId, sessionId: id, ...content })
-					await call('crew.draft.discard', key)
-					open({ workId, role: recipient, sessionId: id })
+					if (source) {
+						const { draftId, updatedAt } = source
+						try {
+							const { discarded } = await call('crew.draft.discard', {
+								...key,
+								expected: { draftId, updatedAt },
+							})
+							if (discarded) record.current = null
+							else {
+								const latest = await readDraft(key, initial.current)
+								record.current = latest.draft
+								next = latest.content
+							}
+						} catch (reason) {
+							delivered.set(draftId, updatedAt)
+							toast(
+								t('消息已送达，请勿重复发送。原会话草稿同步失败：{{reason}}', {
+									reason: humanizeError(reason).message,
+								}),
+							)
+						}
+					}
 				}
 				setPending(false)
 				setExpanded(false)
-				setDraft({
-					page: current.page,
-					focus: current.focus
-						? { ...current.focus, decisionRef: undefined }
-						: null,
-				})
+				setDraft((value) => (value === current ? next : value))
 				setImages(new Map())
-				if (!dock || id === sessionId) refresh()
+				if (follow.current) {
+					if (id !== sessionId) open({ workId, role: recipient, sessionId: id })
+					else refresh()
+				}
 			},
 			fail,
 		)

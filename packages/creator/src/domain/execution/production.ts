@@ -3,7 +3,14 @@ import type { CrewQueueSnapshotDto, ResumeRef } from '../../contract/queue'
 import type { InputRef } from '../../contract/refs'
 import { type DomainProject, DomainProjectError } from '../project'
 import { ExecutionStore } from './executions'
-import { productionOwnerJoin, unverifiedImageRequests } from './requests'
+import { pendingRequests, recoveryEntries } from './recovery'
+import {
+	currentProductionExecutionId,
+	productionOwnerJoin,
+	unverifiedImageRequests,
+} from './requests'
+
+export { pendingRequests, recoveryEntries }
 
 export type ProductionDemand = {
 	workId: string
@@ -137,8 +144,13 @@ type DemandRow = {
 	status: string
 	inputRef: string
 	dependencies: string
+	retry: number
 }
-export function assessTasks(project: DomainProject, workId: string) {
+export function assessTasks(
+	project: DomainProject,
+	workId: string,
+	requests = pendingRequests(project, workId),
+) {
 	const db = project.database
 	const state = intent(project, workId)
 	const items = db
@@ -153,17 +165,14 @@ export function assessTasks(project: DomainProject, workId: string) {
 		itemId: String(i.item_id),
 	}))
 	const rows = db
-		.prepare(`SELECT execution_id AS executionId,task_id AS taskId,task_kind AS kind,target_id AS targetId,status,input_ref AS inputRef,dependency_ids AS dependencies
- FROM task_execution WHERE work_id=? AND task_kind IS NOT NULL AND status IN ('queued','running','interrupted','held')
- ORDER BY CASE WHEN task_kind='production' THEN 1 ELSE 0 END,rowid`)
+		.prepare(`SELECT execution_id AS executionId,task_id AS taskId,task_kind AS kind,target_id AS targetId,status,input_ref AS inputRef,dependency_ids AS dependencies,
+ EXISTS (SELECT 1 FROM crew_item i JOIN model_request r ON r.request_key=i.source_id
+ WHERE i.work_id=e.work_id AND i.source_kind='request' AND i.status='resolved'
+ AND r.retry_approved_at IS NOT NULL AND json_extract(i.result_route,'$.resultRef.id')=e.execution_id) retry
+ FROM task_execution e WHERE work_id=? AND task_kind IS NOT NULL AND status IN ('queued','running','interrupted','held')
+ ORDER BY retry DESC, CASE WHEN task_kind='production' THEN 1 ELSE 0 END,rowid`)
 		.all(workId) as unknown as DemandRow[]
 	// 会话尾轮由 session.retry 处理。制作执行的未知凭据不因继续、插队或清空事项而消失。
-	const unresolved = db
-		.prepare(`SELECT owner.task_id,owner.task_kind,r.request_key,r.target_id FROM model_request r JOIN task_execution e USING(execution_id)
- ${productionOwnerJoin} WHERE e.work_id=? AND e.status='interrupted'
- AND owner.execution_id IS NOT NULL
- AND r.state IN ('unknown','requested','accepted') AND r.retry_approved_at IS NULL`)
-		.all(workId)
 	const unverified = unverifiedImageRequests(project, workId)
 	const runnable: ProductionDemand[] = []
 	let resumable = false
@@ -176,11 +185,16 @@ export function assessTasks(project: DomainProject, workId: string) {
 			continue
 		}
 		const inputRef = JSON.parse(row.inputRef) as InputRef
-		const unknown = unresolved.filter(
-			(r) =>
-				r.task_id === row.taskId ||
-				(row.kind === 'production' && r.task_kind === 'production') ||
-				(row.kind === 'asset' && r.target_id === row.targetId),
+		const unknown = requests.filter(
+			({ owner, row: request }) =>
+				owner?.id === row.executionId ||
+				(row.kind === 'asset' &&
+					request.assetId === row.targetId &&
+					request.targetId === row.targetId) ||
+				((row.kind === 'production' || row.kind === 'visual') &&
+					request.assetId === 'main_visual' &&
+					request.targetId === request.assetId &&
+					!request.attemptOwner),
 		)
 		const image =
 			row.kind === 'asset' && row.targetId
@@ -188,7 +202,7 @@ export function assessTasks(project: DomainProject, workId: string) {
 				: undefined
 		if (unknown.length || image) {
 			if (image) blockingItemIds.add(image)
-			for (const r of unknown) blockingItemIds.add(String(r.request_key))
+			for (const r of unknown) blockingItemIds.add(r.row.requestKey)
 			reason = '模型结果不明，请先核对交付凭据。'
 			continue
 		}
@@ -235,10 +249,12 @@ export function assessTasks(project: DomainProject, workId: string) {
 			row.status === 'held' ||
 			state.manualStop ||
 			(state.resumeRequired &&
+				!row.retry &&
 				!(row.kind === 'asset' && row.status === 'queued'))
 		)
 			continue
 		if (
+			!row.retry &&
 			state.resumeChapterId &&
 			inputRef.chapterId &&
 			inputRef.chapterId !== state.resumeChapterId
@@ -277,44 +293,63 @@ export function startTask(project: DomainProject, demand: ProductionDemand) {
 			execution.status === 'interrupted'
 				? store.resume(execution.executionId)
 				: store.start(execution.executionId)
+		if (execution.status === 'interrupted') {
+			// 定向批准只让原执行通过继续门禁，不释放其他中断或 held 任务。
+			project.database
+				.prepare(`UPDATE work SET resume_required=0,queue_reason=NULL
+			WHERE work_id=? AND manual_stop=0 AND resume_required=1
+			AND NOT EXISTS (SELECT 1 FROM task_execution WHERE work_id=? AND task_kind IS NOT NULL AND status='interrupted')`)
+				.run(demand.workId, demand.workId)
+		}
 		return { ...demand, executionId: started.executionId }
 	})
+}
+
+// 非资产池的绘图没有 attempt 可携带原请求。批准记录只在原任务的直接接续中生效，
+// 不借用同作品、同画师的其他批次或手动会话。
+export function approvedPaint(
+	project: DomainProject,
+	workId: string,
+	sessionId: string,
+	assetId: string,
+) {
+	const executionId = currentProductionExecutionId(project, workId)
+	if (!executionId) return
+	const row = project.database
+		.prepare(`SELECT r.request_key,e.input_ref,
+		EXISTS(SELECT 1 FROM task_execution n WHERE n.resumes_execution_id=e.execution_id) consumed
+	FROM task_execution p JOIN crew_item i ON p.work_id=i.work_id AND p.resumes_execution_id=json_extract(i.result_route,'$.resultRef.id')
+	JOIN model_request r ON r.request_key=i.source_id JOIN task_execution e ON e.execution_id=r.execution_id AND e.work_id=p.work_id
+	WHERE p.work_id=? AND p.execution_id=? AND p.status='running' AND i.source_kind='request' AND i.status='resolved'
+	AND r.state='unknown' AND r.retry_approved_at IS NOT NULL AND r.target_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id
+	AND e.task_kind IS NULL AND (e.session_id IS NULL OR e.session_id=?)
+	ORDER BY r.retry_approved_at DESC,r.rowid DESC LIMIT 1`)
+		.get(workId, executionId, assetId, sessionId)
+	if (!row) return
+	if (row.consumed)
+		throw new DomainProjectError('conflict', '这次请求已重试，请核对本次交付。')
+	return {
+		requestKey: String(row.request_key),
+		input: JSON.parse(String(row.input_ref)) as InputRef,
+	}
 }
 
 export function resumePoints(
 	project: DomainProject,
 	workId: string,
+	requests = pendingRequests(project, workId),
 ): ResumeRef[] {
-	// 和恢复、显式重试使用同一制作归属。独立对话的中断只属于会话，不是本作的恢复点。
-	const points =
-		project.database.prepare(`SELECT json_extract(e.input_ref,'$.chapterId') chapter_id,
- r.request_key,coalesce(c.title,s.title) request_label
- FROM task_execution e ${productionOwnerJoin}
- LEFT JOIN model_request r ON r.execution_id=e.execution_id AND r.state='unknown' AND r.retry_approved_at IS NULL
- LEFT JOIN chapter c ON c.work_id=e.work_id AND c.chapter_id=json_extract(e.input_ref,'$.chapterId')
- LEFT JOIN session s ON s.work_id=e.work_id AND s.session_id=e.session_id
- WHERE e.execution_id=? AND owner.execution_id IS NOT NULL ORDER BY r.rowid`)
-	return new ExecutionStore(project).listResumeRefs(workId).flatMap((ref) =>
-		points.all(ref.executionId).map((row) => ({
-			...ref,
-			...(row.chapter_id ? { chapterId: String(row.chapter_id) } : {}),
-			...(row.request_key
-				? {
-						requestKey: String(row.request_key),
-						resultUnknown: true,
-						...(row.request_label
-							? { requestLabel: String(row.request_label) }
-							: {}),
-					}
-				: {}),
-		})),
+	return recoveryEntries(project, workId, requests).flatMap(
+		({ ref, request }) => (request && !request.retryable ? [] : [ref]),
 	)
 }
 export function queueEntry(
 	project: DomainProject,
 	workId: string,
 	active: boolean,
+	imageLabel?: (assetId: string) => string,
 ): CrewQueueSnapshotDto['entries'][number] {
+	const requests = pendingRequests(project, workId, imageLabel)
 	const {
 		state: s,
 		runnable,
@@ -322,14 +357,13 @@ export function queueEntry(
 		activeTaskIds,
 		blockingItemIds,
 		reason,
-	} = assessTasks(project, workId)
+	} = assessTasks(project, workId, requests)
 	const eligible = Boolean(
 		s.productionRequested &&
 			!s.manualStop &&
-			(!s.resumeRequired || runnable.some((r) => r.kind === 'asset')) &&
 			(activeTaskIds.length || runnable.length),
 	)
-	const resumeRefs = resumePoints(project, workId)
+	const resumeRefs = resumePoints(project, workId, requests)
 	const unknown = resumeRefs.some((r) => r.resultUnknown)
 	const state = s.manualStop
 		? 'paused'

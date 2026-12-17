@@ -2,20 +2,39 @@ import type { CrewTool } from '../../agent-runtime'
 import { type ArtToolsContext, createArtTools } from './art'
 import { type BibleToolsContext, createBibleTools } from './bible'
 import { type CrewSyncToolsContext, createCrewSyncTools } from './crew-sync'
+import { createDelegateTool, type DelegateScope } from './delegate'
 import { createReviewTools, type ReviewToolsContext } from './review'
 import { createRulesTools, type RulesToolsContext } from './rules'
 import { createScriptTools, type ScriptToolsContext } from './script'
+import { createShowCardTool } from './show-card'
 import { createSourceTools, type SourceToolsContext } from './source'
 import { createWorkflowTools, type WorkflowToolsContext } from './workflow'
 
 export * from './art'
+export {
+	ASSET_KIND_LABELS,
+	ASSET_STATUS_LABELS,
+	SCOPE_LEVEL_LABELS,
+} from './art/labels'
+export type { CrewStyleSummary } from './art/types'
 export * from './bible'
+export { COLLECTION_LABELS } from './bible/constants'
+export { entryDisplayLabel, entrySummaryText } from './bible/labels'
 export * from './crew-sync'
+export * from './delegate'
 export * from './review'
 export * from './rules'
 export * from './script'
 export * from './source'
 export * from './workflow'
+export { stepLabel, WORK_STATUS_LABELS } from './workflow/helpers'
+export type {
+	ReadPlanDetails,
+	UpdatePlanDetails,
+	UpdateWorkSettingsDetails,
+	WorkflowControlDetails,
+	WorkflowDispatchDetails,
+} from './workflow/types'
 
 export interface CrewToolsetContext
 	extends SourceToolsContext,
@@ -25,9 +44,11 @@ export interface CrewToolsetContext
 		ArtToolsContext,
 		WorkflowToolsContext,
 		RulesToolsContext,
-		CrewSyncToolsContext {}
+		CrewSyncToolsContext {
+	readTextConcurrency?: () => Promise<number>
+}
 
-export const ALL_CREW_TOOL_NAMES: readonly string[] = [
+export const ALL_CREW_TOOL_NAMES = [
 	'source_read',
 	'source_read_notes',
 	'source_search',
@@ -55,11 +76,16 @@ export const ALL_CREW_TOOL_NAMES: readonly string[] = [
 	'rules_write',
 	'writer_config_read',
 	'writer_config_write',
+	'crew_delegate',
+	'crew_show_card',
 	'crew_sync_report',
 	'crew_propose_downstream',
 ] as const
 
-export function createAllCrewTools(ctx: CrewToolsetContext): CrewTool[] {
+export function createAllCrewTools(
+	ctx: CrewToolsetContext,
+	delegate?: DelegateScope,
+): CrewTool[] {
 	return [
 		...createSourceTools(ctx),
 		...createBibleTools(ctx),
@@ -68,6 +94,8 @@ export function createAllCrewTools(ctx: CrewToolsetContext): CrewTool[] {
 		...createArtTools(ctx),
 		...createWorkflowTools(ctx),
 		...createRulesTools(ctx),
+		createDelegateTool(delegate),
+		createShowCardTool(ctx),
 		...createCrewSyncTools(ctx),
 	] as CrewTool[]
 }

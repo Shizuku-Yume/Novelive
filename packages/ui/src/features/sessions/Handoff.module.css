@@ -1,0 +1,36 @@
+.handoffRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1) var(--space-2);
+	min-width: 0;
+	font-size: var(--text-13);
+	line-height: 1.5;
+	color: var(--color-on-surface-variant);
+}
+.people,
+.member {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+.people {
+	flex-wrap: wrap;
+}
+.member {
+	color: var(--color-on-surface);
+	font: inherit;
+	font-weight: 500;
+	cursor: pointer;
+	border-radius: var(--radius-tag);
+}
+.member:hover {
+	background: var(--accent-wash);
+}
+.summary {
+	flex: 1 1 var(--pane-w-240);
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}

@@ -35,7 +35,10 @@ import {
 	resolveCrewAlertDeepLink,
 	resolveSnapshotDeepLink,
 } from '../../apps/desktop/src/main/notifications/deep-links'
-import { CrewStreamBus } from '../../packages/creator/src/agent-runtime'
+import {
+	CrewStreamBus,
+	type CrewTool,
+} from '../../packages/creator/src/agent-runtime'
 import {
 	type CrewAppRuntime,
 	type CrewCommandHandlers,
@@ -1674,7 +1677,7 @@ describe('crew app runtime command routing', () => {
 			)
 			await project.writeFile(
 				'source/imports/illustrations/illu-1.png',
-				Buffer.from([1, 2, 3]),
+				Buffer.from(await createPngBase64(11, 22, 33), 'base64'),
 			)
 
 			type GenericTool = {
@@ -1845,21 +1848,34 @@ describe('crew app runtime command routing', () => {
 			expect(cafeAfter?.name).toBe('新咖啡馆')
 			expect(cafeAfter?.status).toBe('confirmed')
 			expect(cafeAfter?.conflict).toBeUndefined()
-			indexImportedSource(project.database, [
-				{
-					workId: WORK_ID,
-					volumeId: VOLUME_ID,
-					chapters: [
-						{
-							chapterId: CHAPTER_ID,
-							title: '第一章',
-							paragraphs: ['第一段内容。', '第二段内容。', '第三段内容。'].map(
-								(text, i) => ({ id: `p000${i + 1}`, text }),
-							),
-						},
-					],
-				},
-			])
+			indexImportedSource(
+				project.database,
+				[
+					{
+						workId: WORK_ID,
+						volumeId: VOLUME_ID,
+						chapters: [
+							{
+								chapterId: CHAPTER_ID,
+								title: '第一章',
+								paragraphs: [
+									'第一段内容。',
+									'第二段内容。',
+									'第三段内容。',
+								].map((text, i) => ({ id: `p000${i + 1}`, text })),
+							},
+						],
+					},
+				],
+				[
+					{
+						id: 'illu-1',
+						cachePath: 'source/imports/illustrations/illu-1.png',
+						volume: 0,
+						chapter: 0,
+					},
+				],
+			)
 			const splitRes = await execTool('source_edit_volumes', 'sev-split', {
 				action: 'split_chapter',
 				chapterId: CHAPTER_ID,
@@ -1883,6 +1899,14 @@ describe('crew app runtime command routing', () => {
 			expect(project.store.getChapter(WORK_ID, CHAPTER_ID)?.title).toBe(
 				'改名后第一章',
 			)
+			const screen = allTools.find(
+				(tool) => tool.name === 'source_screen_illustrations',
+			) as CrewTool
+			screen.onModelInput?.(true, [])
+			const page = await screen.execute('ssi-list', { action: 'list' })
+			screen.onModelInput?.(true, [
+				{ toolCallId: 'ssi-list', content: page.content },
+			])
 			const screenRes = await execTool('source_screen_illustrations', 'ssi-1', {
 				action: 'assign',
 				illustrationId: 'illu-1',
@@ -1909,7 +1933,6 @@ describe('crew app runtime command routing', () => {
 		let writerCfgState: WriterConfigSnapshot = {
 			style: '克制细腻',
 			constraints: '不得剧透',
-			sampling: { temperature: 0.7 },
 			replacements: [],
 		}
 		const writerConfigStore: WriterConfigStore = {
@@ -2603,7 +2626,6 @@ describe('settings 7-role config round trip', () => {
 		const writer = {
 			style: '克制、近景心理描写',
 			constraints: '不使用旁白剧透',
-			sampling: { temperature: 0.8, topP: 0.9 },
 			replacements: [{ find: '虽然但是', replace: '然而', enabled: true }],
 		}
 		const updated = await store.update({
@@ -2625,7 +2647,7 @@ describe('settings 7-role config round trip', () => {
 			constraints: writer.constraints,
 		})
 		expect(reread.production?.writer.replacements).toHaveLength(1)
-		expect(reread.production?.writer.sampling?.temperature).toBe(0.8)
+		expect(reread.production?.writer).not.toHaveProperty('sampling')
 
 		const writerDefaults = await reopened.resolveWriterDefaults()
 		expect(writerDefaults.style).toBe(writer.style)

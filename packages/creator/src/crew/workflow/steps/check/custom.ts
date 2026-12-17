@@ -1,5 +1,7 @@
+import { chapterDisplayLabel } from '../../../../domain/assets'
 import { chapterAssetIds } from '../../../../domain/board'
 import { readChapterScripts } from '../../../../domain/script'
+import { defaultSessionTitle } from '../../../../domain/session-title'
 import {
 	type CheckReceipt,
 	describeStep,
@@ -12,7 +14,6 @@ import {
 	computeStepInputHash,
 	computeWorkflowStepHash,
 	defaultAnchorForRole,
-	defaultSessionTitle,
 	emitStepResult,
 	extractTextFromAssistantMessage,
 	findOrCreateAnchoredSession,
@@ -111,7 +112,11 @@ export const customCheckExecutor: StepExecutor = {
 			role,
 			...anchor,
 			origin: 'pipeline',
-			title: defaultSessionTitle(role, anchor.anchorKind, chapter.title),
+			title: defaultSessionTitle(
+				role,
+				anchor.anchorKind,
+				chapterDisplayLabel(project, workId, chapterId),
+			),
 		})
 		const { sessionId } = session
 		const inputHash = await computeWorkflowStepHash(ctx, {

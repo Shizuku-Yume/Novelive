@@ -124,7 +124,7 @@
 	height: var(--tile-avatar-sm);
 }
 
-/* ---- 交互：onClick 时整图按钮铺满图框，焦点环画在图框外圈（overflow:hidden 会裁掉按钮外描边） ---- */
+/* ---- 交互：onClick 时整图按钮铺满图框，图框保留圆角裁切 ---- */
 .hit {
 	position: absolute;
 	inset: 0;
@@ -134,22 +134,32 @@
 	width: 100%;
 	height: 100%;
 	padding: 0;
+	border-radius: inherit;
 }
 
-.frame:focus-within {
-	outline: var(--focus-ring-width) solid var(--focus-ring-color);
-	outline-offset: var(--focus-ring-offset);
+/* 贴着滚动区四边的图格也能看全选框；在图像上层画，不挤压图片。 */
+.frame[data-selected="true"]::after,
+.frame[data-invalid="true"]::after {
+	border: var(--focus-ring-width) solid var(--color-primary);
+	box-shadow: inset 0 0 0 var(--space-px-1) var(--color-on-primary);
 }
 
-/* ---- 选中 / 出错外圈 ---- */
-.frame[data-selected="true"] {
-	outline: 2px solid var(--color-primary);
-	outline-offset: 2px;
+.frame[data-invalid="true"]::after {
+	border-color: var(--color-error);
 }
 
-.frame[data-invalid="true"] {
-	outline: 2px solid var(--color-error);
-	outline-offset: 2px;
+/* 键盘焦点独立于选框，中间用反色衬线隔开。 */
+.hit:focus-visible {
+	outline: var(--focus-ring-width) solid var(--color-primary);
+	outline-offset: calc(-1 * var(--focus-ring-width) - var(--focus-ring-offset));
+}
+
+.frame:is([data-selected="true"], [data-invalid="true"]) .hit:focus-visible {
+	outline-offset: calc(-2 * var(--focus-ring-width) - var(--focus-ring-offset));
+}
+
+.frame:has(.hit:focus-visible)::after {
+	box-shadow: inset 0 0 0 var(--focus-ring-offset) var(--color-on-primary);
 }
 
 .selectedCheck {

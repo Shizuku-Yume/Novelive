@@ -1,38 +1,10 @@
 import { getOverflowPatterns } from '@earendil-works/pi-ai'
-import type { FailureExecution } from '../contract/refs'
+import type { StructuredRuntimeErrorDto } from '../contract/refs'
 
-export type RuntimeErrorCode =
-	| 'tool_loop_stall'
-	| 'model_stream_idle'
-	| 'model_repetition_stall'
-	| 'context_overflow'
-	| 'auth_failed'
-	| 'insufficient_balance'
-	| 'content_policy'
-	| 'model_unsupported'
-	| 'rate_limited'
-	| 'service_unavailable'
-	| 'network_error'
-	| 'aborted'
-	| 'invalid_state'
-	| 'unknown'
+export type RuntimeErrorCode = StructuredRuntimeErrorDto['code']
+export type RuntimeErrorAction = StructuredRuntimeErrorDto['actions'][number]
 
-export type RuntimeErrorAction =
-	| 'retry'
-	| 'switch_model'
-	| 'open_settings'
-	| 'desensitize_confirm'
-	| 'verify_delivery'
-	| 'none'
-
-export interface StructuredRuntimeError {
-	execution?: FailureExecution
-	code: RuntimeErrorCode
-	title: string
-	message: string
-	suggestion: string
-	actions: RuntimeErrorAction[]
-	retryable: boolean
+export interface StructuredRuntimeError extends StructuredRuntimeErrorDto {
 	details?: Record<string, string | number | boolean>
 }
 
@@ -120,42 +92,37 @@ const MODEL_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
 	/不支持工具调用/,
 ]
 
-const NETWORK_ERROR_CODES: Record<string, true> = {
-	ECONNRESET: true,
-	ECONNREFUSED: true,
-	ENOTFOUND: true,
-	EAI_AGAIN: true,
-	ETIMEDOUT: true,
-	ECONNABORTED: true,
-	EPIPE: true,
-	EHOSTUNREACH: true,
-	ENETUNREACH: true,
-	UND_ERR_CONNECT_TIMEOUT: true,
-	UND_ERR_HEADERS_TIMEOUT: true,
-	UND_ERR_BODY_TIMEOUT: true,
-	UND_ERR_SOCKET: true,
+const NETWORK_ERROR_CODES: Record<string, string> = {
+	ECONNRESET: '连接被重置',
+	ECONNREFUSED: '连接被拒绝',
+	ENOTFOUND: '无法解析服务地址',
+	EAI_AGAIN: '服务地址解析暂时失败',
+	ECONNABORTED: '连接已中断',
+	EPIPE: '连接已关闭',
+	EHOSTUNREACH: '无法连接服务器',
+	ENETUNREACH: '网络不可达',
+	UND_ERR_SOCKET: '连接已断开',
 }
 
 const RATE_LIMIT = /rate[_ -]?limit|too many requests|限流|请求过于频繁/i
 const SERVICE_FAILURE =
 	/service[_ -]?unavailable|bad gateway|gateway timeout|overload|服务不可用|服务过载/i
 
+const TIMEOUT = /timed?[_ ]?out|timeout|etimedout|超时|超过请求时限/i
+const INVALID_OUTPUT =
+	/invalid[_ -]?(?:json|response|output)|(?:json|response|output|schema) (?:parse|validation|format) (?:error|failed)|unexpected (?:end of json|token|response)|malformed server-sent event|not valid json|validation failed for tool|(?:返回|响应|输出|结果).{0,8}(?:格式|解析|校验|不符合)|结构化(?:输出|结果)/i
+
 const NETWORK_ERROR_PATTERNS: readonly RegExp[] = [
 	/fetch failed/i,
 	/network[_ -]?error/i,
-	/connection (?:error|reset|refused|closed|terminated|dropped)/i,
+	/connection (?:error|reset|refused|closed|terminated|dropped|interrupted)/i,
 	/socket hang up/i,
-	/timed? ?out/i,
-	/timeout/i,
 	/stream ended/i,
 	/unexpected eof/i,
-	/malformed server-sent event/i,
 	/econnreset/i,
 	/econnrefused/i,
 	/enotfound/i,
-	/etimedout/i,
 	/网络/,
-	/超时/,
 	/连接失败/,
 ]
 
@@ -186,7 +153,7 @@ const INVALID_STATE_PATTERNS: readonly RegExp[] = [
 ]
 
 const STATUS_FROM_TEXT_RE =
-	/(?:API error \((\d{3})\)|status(?:Code)?[:=\s]+(\d{3})|HTTP[/\s]+(\d{3})|^(\d{3})(?:\s|:|$))/i
+	/(?:API error \((\d{3})\)|status(?:Code)?[:=\s]+(\d{3})|HTTP(?:\/[\d.]+)?[:\s]+(\d{3})|^(\d{3})(?:\s|:|$))/i
 
 interface ExtractedErrorInfo {
 	names: string[]
@@ -251,7 +218,13 @@ function collectErrorInfo(
 	const record = error as Record<string, unknown>
 	for (const key of ['status', 'statusCode']) {
 		const value = readRecordNumber(record, key)
-		if (value !== undefined) info.statuses.push(value)
+		if (
+			value !== undefined &&
+			Number.isInteger(value) &&
+			value >= 100 &&
+			value <= 599
+		)
+			info.statuses.push(value)
 	}
 	for (const key of [
 		'message',
@@ -283,15 +256,6 @@ export function isContentPolicyMessage(text: string): boolean {
 	return CONTENT_POLICY_PATTERNS.some((pattern) => pattern.test(text))
 }
 
-function buildDetails(
-	info: ExtractedErrorInfo,
-): Record<string, string | number | boolean> | undefined {
-	const details: Record<string, string | number | boolean> = {}
-	if (info.statuses[0] !== undefined) details.statusCode = info.statuses[0]
-	if (info.codes[0] !== undefined) details.providerCode = info.codes[0]
-	return Object.keys(details).length > 0 ? details : undefined
-}
-
 export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 	if (error instanceof AgentRuntimeError) {
 		return error.structured
@@ -307,13 +271,18 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 
 	const combined = [...info.names, ...info.codes, ...info.messages].join(' ')
 	const primaryStatus = info.statuses[0]
-	const details = buildDetails(info)
-	const hasNetworkCode = info.codes.some(
-		(code) => NETWORK_ERROR_CODES[code] === true,
+	// 供应商的 code、message 和请求体均不可信。只传状态码与已知网络原因。
+	const status =
+		primaryStatus === undefined ? {} : { statusCode: primaryStatus }
+	const networkCode = info.codes.find((code) =>
+		Object.hasOwn(NETWORK_ERROR_CODES, code),
 	)
+	const timedOut =
+		primaryStatus === 408 || primaryStatus === 504 || TIMEOUT.test(combined)
 
 	if (
-		!hasNetworkCode &&
+		!networkCode &&
+		!timedOut &&
 		(info.names.includes('AbortError') ||
 			info.codes.includes('ABORT_ERR') ||
 			ABORT_PATTERNS.some((pattern) => pattern.test(combined)))
@@ -325,7 +294,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			suggestion: '如需继续处理，可重新发起当前任务。',
 			actions: ['retry'],
 			retryable: true,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -341,7 +310,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 				'请前往服务商控制台充值或检查配额后重试，也可以切换为其他可用模型。',
 			actions: ['open_settings', 'switch_model', 'retry'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -353,7 +322,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			suggestion: '请在设置中检查 API Key、接口地址和模型权限配置后重试。',
 			actions: ['open_settings', 'switch_model', 'retry'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -366,7 +335,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 				'可尝试对敏感表述进行脱敏确认后重试，或调整提示词与上下文表述，也可切换其他模型。',
 			actions: ['desensitize_confirm', 'switch_model', 'retry'],
 			retryable: true,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -381,7 +350,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			suggestion: '请在设置中检查 API Key、接口地址和模型权限配置后重试。',
 			actions: ['open_settings', 'switch_model', 'retry'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -399,7 +368,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 				'请精简输入内容、开启新会话或切换支持更大上下文窗口的模型后重试。',
 			actions: ['switch_model', 'retry'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -415,7 +384,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			suggestion: '请在设置中更换兼容的模型后重新运行。',
 			actions: ['switch_model', 'open_settings'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -431,7 +400,19 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 				'请等限流解除，或在设置中降低并发数。核实本次请求未交付后再重试。',
 			actions: ['retry', 'open_settings'],
 			retryable: true,
-			...(details ? { details } : {}),
+			...status,
+		}
+	}
+
+	if (timedOut) {
+		return {
+			code: 'request_timeout',
+			title: '模型请求超时',
+			message: '在限定时间内没有收到完整响应。',
+			suggestion: '请先核对本次请求是否已交付，再决定是否重试。',
+			actions: ['retry'],
+			retryable: true,
+			...status,
 		}
 	}
 
@@ -443,28 +424,51 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			code: 'service_unavailable',
 			title: '模型服务暂时不可用',
 			message: '模型服务端未能完成响应。',
-			suggestion:
-				'请等待服务恢复或更换模型，先核对本次请求是否已交付，避免重复发送。',
+			suggestion: '请先核对本次请求是否已交付，待服务恢复后再试。',
 			actions: ['switch_model', 'retry'],
 			retryable: true,
-			...(details ? { details } : {}),
+			...status,
+		}
+	}
+
+	if (primaryStatus !== undefined && primaryStatus >= 400) {
+		return {
+			code: 'http_error',
+			title: '模型服务拒绝了请求',
+			message: '本次请求没有正常完成。',
+			suggestion: '请核对本次请求的参数和接口要求，修正后再试。',
+			actions: [],
+			retryable: false,
+			...status,
 		}
 	}
 
 	if (
-		hasNetworkCode ||
-		primaryStatus === 408 ||
-		primaryStatus === 409 ||
+		networkCode ||
 		NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
 	) {
 		return {
 			code: 'network_error',
 			title: '模型服务连接中断',
-			message: '连接模型服务时发生网络故障或超时。',
+			message: networkCode
+				? `连接模型服务时，${NETWORK_ERROR_CODES[networkCode]}。`
+				: '连接模型服务时发生网络故障。',
 			suggestion: '请检查网络连接和接口地址，核实本次请求未交付后再重试。',
 			actions: ['retry'],
 			retryable: true,
-			...(details ? { details } : {}),
+			...status,
+		}
+	}
+
+	if (INVALID_OUTPUT.test(combined)) {
+		return {
+			code: 'invalid_output',
+			title: '模型输出格式不符',
+			message: '返回内容无法按当前步骤要求的格式解析。',
+			suggestion: '请核对输出格式和必填字段，再重新生成本步内容。',
+			actions: ['retry'],
+			retryable: true,
+			...status,
 		}
 	}
 
@@ -476,7 +480,7 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 			suggestion: '请检查当前项目与模型配置后重新发起任务。',
 			actions: ['open_settings', 'retry'],
 			retryable: false,
-			...(details ? { details } : {}),
+			...status,
 		}
 	}
 
@@ -484,9 +488,9 @@ export function classifyRuntimeError(error: unknown): StructuredRuntimeError {
 		code: 'unknown',
 		title: '执行过程中发生未知错误',
 		message: '模型调用或任务执行遇到未预期的异常，当前步骤未能完成。',
-		suggestion: '请稍后重试；如果问题反复出现，可切换其他模型或检查模型配置。',
-		actions: ['retry', 'switch_model', 'open_settings'],
+		suggestion: '请核对当前步骤的输入和交付状态后再试。',
+		actions: ['retry'],
 		retryable: true,
-		...(details ? { details } : {}),
+		...status,
 	}
 }

@@ -22,6 +22,7 @@ export const writerPreparationTools = [
 	'script_read_context',
 	'rules_list',
 	'writer_config_read',
+	'crew_delegate',
 ] as const
 
 const label = str({ minLength: 1 })

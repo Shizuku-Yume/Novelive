@@ -439,6 +439,25 @@ it('参考附件身份、全身/脸部说明、候选数组与明确放弃，变
 			const results = await h.call('crew.rework.get', key)
 			const { groupId } = results.targets[0]
 			assert(groupId, '重画完成应生成候选组')
+			const inspect = () =>
+				h.call('session.open', {
+					workId,
+					role: 'art_supervisor',
+					anchorKind: 'cg',
+					anchorId: assetId,
+				})
+			const { session: painter } = await h.call('session.open', {
+				workId,
+				role: 'painter',
+				anchorKind: 'cg',
+				anchorId: assetId,
+			})
+			const inspection = await inspect()
+			expect(inspection.created).toBe(false)
+			expect(inspection.session.linkedSessionId).toBe(painter.sessionId)
+			expect((await inspect()).session.sessionId).toBe(
+				inspection.session.sessionId,
+			)
 			const group = { workId, groupId }
 			const pending = await h.call('bibleAssets.candidateGroup', group)
 			expect(pending.state).toBe('pending')

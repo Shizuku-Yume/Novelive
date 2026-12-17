@@ -1,14 +1,17 @@
-import type { SessionSummaryDto } from '@novelive/creator/contract'
-import { useEffect, useState } from 'react'
+import type { CrewRoleDto, SessionSummaryDto } from '@novelive/creator/contract'
+import { Plus } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
 import {
-	CREW_ROLE_IDS,
+	Button,
 	CREW_ROLE_META,
+	ExpandableSearch,
 	RoleAvatar,
 	ScrollArea,
 	SessionListItem,
+	Skeleton,
 	StatusWord,
 } from '../../kit'
 import { call } from './api'
@@ -16,158 +19,190 @@ import { useSessions } from './host'
 import { stripRolePrefix } from './presentation'
 import s from './Sessions.module.css'
 
-async function list(workId: string) {
-	const [series, page] = await Promise.all([
-		call('crew.series', { workId }),
-		call('session.list', { workId }),
-	])
+async function roles(workId: string) {
+	const { roles } = await call('crew.overview', { workId })
+	return Promise.all(
+		roles.map(async ({ role, status, activeSessionId, activities }) => {
+			// 有活动时概览优先展示活动会话，未必是最近更新的那条。
+			const latest = activeSessionId
+				? (await call('session.list', { workId, role, limit: 1 })).sessions[0]
+				: activities?.[0]
+			return { role, status, latest }
+		}),
+	)
+}
+
+async function history(workId: string, role: CrewRoleDto) {
+	// 按 session.list 的更新时间倒序接续当前成员的各页，不按状态分组。
+	const page = await call('session.list', { workId, role })
 	while (page.nextCursor) {
-		const next = await call('session.list', { workId, cursor: page.nextCursor })
+		const next = await call('session.list', {
+			workId,
+			role,
+			cursor: page.nextCursor,
+		})
 		page.sessions.push(...next.sessions)
 		page.nextCursor = next.nextCursor
 	}
-	return { volumes: series.volumes, sessions: page.sessions }
+	return page.sessions
 }
+
+function topic(session: SessionSummaryDto) {
+	const label = CREW_ROLE_META[session.role].label
+	const title = stripRolePrefix(display(session.title), label)
+	if (title) return title
+	return (
+		display(session.lastTextPreview) ||
+		display(session.focus?.label) ||
+		display(session.currentAction)
+	)
+}
+
 export function SwitchList({
+	view,
 	workId,
+	role,
 	sessionId,
+	busy,
+	run,
 	onReturn,
 }: {
+	view: 'list' | 'roles'
 	workId: string
+	role: CrewRoleDto
 	sessionId?: string
+	busy: boolean
+	run: (action: () => Promise<void>) => void
 	onReturn: () => void
 }) {
-	const { open } = useSessions()
-	const { t } = useTranslation('sessions')
-	const [data, setData] = useState<Awaited<ReturnType<typeof list>>>()
+	const { open, active } = useSessions()
+	const { t, i18n } = useTranslation('sessions')
+	const [members, setMembers] =
+		useState<
+			{
+				role: CrewRoleDto
+				status: SessionSummaryDto['status']
+				latest?: SessionSummaryDto
+			}[]
+		>()
+	const [sessions, setSessions] = useState<SessionSummaryDto[]>()
+	const [query, setQuery] = useState('')
 	const [error, setError] = useState<string>()
-	useEffect(() => {
-		list(workId).then(setData, (reason) =>
-			setError(humanizeError(reason).message),
-		)
-	}, [workId])
-	const chapters = new Map(
-		data?.volumes.flatMap((volume) =>
-			volume.works
-				.filter((work) => work.workId === workId)
-				.flatMap((work) =>
-					work.chapters.map(
-						(chapter) =>
-							[
-								chapter.chapterId,
-								{ title: chapter.title, volume: volume.title },
-							] as const,
-					),
-				),
-		),
-	)
-	const domains = {
-		style: t('画风'),
-		location: t('地点'),
-		character: t('角色'),
-		chapter: t('章节插图'),
-		cg: t('章节插图'),
-	}
-	function domain({ anchorKind, anchorId, role }: SessionSummaryDto) {
-		if (anchorKind === 'rule_topic') return t('专项讨论')
-		if (role === 'painter' || role === 'art_supervisor')
-			return domains[anchorKind as keyof typeof domains] ?? t('其他素材')
-		if (anchorKind === 'chapter')
-			return chapters.get(anchorId)?.volume ?? t('历史章节')
-		return CREW_ROLE_META[role].label
-	}
-	// session.list 按更新时间倒序。每个职务保留最近会话，当前和有待办的对话始终在外面。
-	const recent: SessionSummaryDto[] = []
-	const history = new Map<string, SessionSummaryDto[]>()
-	const roles = new Set<SessionSummaryDto['role']>()
-	for (const row of data?.sessions ?? []) {
-		if (
-			recent.length < CREW_ROLE_IDS.length ||
-			!roles.has(row.role) ||
-			row.sessionId === sessionId ||
-			row.pendingConfirmCount ||
-			(row.status !== 'done' && row.status !== 'idle')
-		) {
-			recent.push(row)
-			roles.add(row.role)
-		} else {
-			const key = domain(row)
-			const section = history.get(key) ?? []
-			section.push(row)
-			history.set(key, section)
+	const follow = useRef(false)
+	useLayoutEffect(() => {
+		if (!active) return
+		return () => {
+			follow.current = false
 		}
+	}, [active])
+	function create() {
+		follow.current = true
+		run(async () => {
+			const { session } = await call('session.create', { workId, role })
+			if (follow.current)
+				open({ workId, role, sessionId: session.sessionId, focusInput: true })
+		})
 	}
+	useEffect(() => {
+		const fail = (reason: unknown) => setError(humanizeError(reason).message)
+		if (view === 'roles') roles(workId).then(setMembers, fail)
+		else history(workId, role).then(setSessions, fail)
+	}, [view, workId, role])
 	const statusLabels = {
-		done: { text: t('已交付'), tone: 'neutral' as const },
-		running: { text: t('运行中'), tone: 'accent' as const },
-		waiting_confirm: { text: t('待确认'), tone: 'warning' as const },
-		interrupted: { text: t('已中断'), tone: 'neutral' as const },
-		error: { text: t('出错'), tone: 'danger' as const },
+		idle: { text: t('空闲', { ns: 'studio' }), tone: 'neutral' },
+		done: { text: t('已完成', { ns: 'studio' }), tone: 'neutral' },
+		running: { text: t('运行'), tone: 'accent' },
+		waiting_confirm: { text: t('待确认'), tone: 'warning' },
+		interrupted: { text: t('中断'), tone: 'neutral' },
+		error: { text: t('出错'), tone: 'danger' },
+	} as const
+	function badge(status: SessionSummaryDto['status']) {
+		const { tone, text } = statusLabels[status]
+		return <StatusWord tone={tone}>{text}</StatusWord>
 	}
-	function entry(row: SessionSummaryDto) {
-		const chapter =
-			row.anchorKind === 'chapter' ? chapters.get(row.anchorId) : undefined
-		const roleLabel = CREW_ROLE_META[row.role].label
-		const badge =
-			row.status === 'error'
-				? statusLabels.error
-				: row.pendingConfirmCount
-					? statusLabels.waiting_confirm
-					: row.status === 'idle'
-						? undefined
-						: statusLabels[row.status]
-		return (
-			<SessionListItem
-				key={row.sessionId}
-				testId={`session-row-${row.sessionId}`}
-				leading={<RoleAvatar role={row.role} size="sm" decorative />}
-				active={row.sessionId === sessionId}
-				title={roleLabel}
-				subtitle={
-					chapter?.title ?? stripRolePrefix(display(row.title), roleLabel)
-				}
-				currentAction={display(row.currentAction)}
-				status={
-					badge ? (
-						<StatusWord tone={badge.tone}>{badge.text}</StatusWord>
-					) : undefined
-				}
-				tone={
-					row.status === 'error'
-						? 'error'
-						: row.status === 'waiting_confirm'
-							? 'warning'
-							: 'default'
-				}
-				onClick={() =>
-					row.sessionId === sessionId
-						? onReturn()
-						: open({ workId, role: row.role, sessionId: row.sessionId })
-				}
-			/>
-		)
-	}
-	return (
-		<ScrollArea className={s.scroll} testId="session-list">
-			{error && (
+	const search = query.trim().toLocaleLowerCase()
+	const date = new Intl.DateTimeFormat(i18n.language, {
+		dateStyle: 'medium',
+		timeStyle: 'short',
+		hourCycle: 'h23',
+	})
+	const list = (
+		<ScrollArea
+			className={s.scroll}
+			testId={view === 'roles' ? 'session-roles' : 'session-list'}
+		>
+			{error ? (
 				<span role="alert" className={s.error}>
 					{error}
 				</span>
+			) : (
+				!members && !sessions && <Skeleton />
 			)}
-			{recent.map(entry)}
-			{Array.from(history, ([title, rows]) => (
+			{members && <div className={s.history}>{t('切换角色')}</div>}
+			{members?.map(({ role: member, status, latest }) => (
 				<SessionListItem
-					key={title}
-					title={`${title} · ${rows.length}`}
-					collapsible
-					details={rows.map(entry)}
+					key={member}
+					testId={`session-role-${member}`}
+					leading={<RoleAvatar role={member} size="sm" decorative />}
+					active={member === role}
+					title={CREW_ROLE_META[member].label}
+					subtitle={latest && topic(latest)}
+					status={badge(status)}
+					onClick={() =>
+						member === role
+							? onReturn()
+							: open({ workId, role: member, sessionId: latest?.sessionId })
+					}
 				/>
 			))}
-			{data && (
-				<div className={s.history}>
-					{t('会话历史 · {{n}}', { n: data.sessions.length })}
-				</div>
-			)}
+			{sessions?.map((row) => {
+				const title = topic(row)
+				if (search && !title.toLocaleLowerCase().includes(search)) return null
+				const updated = date.format(row.updatedAt)
+				const status =
+					row.status !== 'error' && row.pendingConfirmCount
+						? 'waiting_confirm'
+						: row.status
+				return (
+					<SessionListItem
+						key={row.sessionId}
+						testId={`session-row-${row.sessionId}`}
+						active={row.sessionId === sessionId}
+						title={title || updated}
+						subtitle={title ? updated : undefined}
+						status={badge(status)}
+						tone={
+							status === 'error'
+								? 'error'
+								: status === 'waiting_confirm'
+									? 'warning'
+									: 'default'
+						}
+						onClick={() =>
+							row.sessionId === sessionId
+								? onReturn()
+								: open({ workId, role, sessionId: row.sessionId })
+						}
+					/>
+				)
+			})}
 		</ScrollArea>
+	)
+	if (view === 'roles') return list
+	return (
+		<>
+			<div className={s.actions}>
+				<strong className={s.historyTitle}>
+					{sessions && t('会话历史 · {{n}}', { n: sessions.length })}
+				</strong>
+				<Button variant="primary" icon={Plus} loading={busy} onClick={create}>
+					{t('新建会话')}
+				</Button>
+				{sessions && sessions.length > 20 && (
+					<ExpandableSearch size="header" value={query} onChange={setQuery} />
+				)}
+			</div>
+			{list}
+		</>
 	)
 }

@@ -379,6 +379,7 @@ export async function runCoreAgent(
 }
 
 export interface ConcurrencyPool {
+	setLimit(limit: number): void
 	run<T>(
 		task: () => Promise<T>,
 		options?: { signal?: AbortSignal; priority?: number },
@@ -388,12 +389,16 @@ export interface ConcurrencyPool {
 	idle(): Promise<void>
 }
 
-export function createConcurrencyPool(limit: number): ConcurrencyPool {
+function checkLimit(limit: number) {
 	if (!Number.isSafeInteger(limit) || limit < 1) {
 		throw new Error(
 			`ConcurrencyPool limit must be a positive integer, got ${limit}`,
 		)
 	}
+}
+
+export function createConcurrencyPool(limit: number): ConcurrencyPool {
+	checkLimit(limit)
 
 	let active = 0
 	let seq = 0
@@ -499,6 +504,11 @@ export function createConcurrencyPool(limit: number): ConcurrencyPool {
 				queue.push(entry)
 				drain()
 			})
+		},
+		setLimit(value) {
+			checkLimit(value)
+			limit = value
+			drain()
 		},
 		get active() {
 			return active

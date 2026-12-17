@@ -43,19 +43,44 @@ export function createWorkflowReadPlanTool(
 	ctx: WorkflowToolsContext,
 	deps: WorkflowToolDeps,
 ) {
-	return defineCrewTool<typeof readPlanSchema, ReadPlanDetails>({
+	return defineCrewTool<
+		typeof readPlanSchema,
+		ReadPlanDetails | { errorMessage: string; target: string }
+	>({
 		name: 'workflow_read_plan',
 		label: '读取工作流与作品配置',
 		description:
-			'读取当前生效的工作流计划（按作品、卷、章节层级合并）以及作品参数和当前运行状态。',
+			'读取本作生效的工作流计划、作品参数和运行状态。首次不传参数即可获取本卷和可查章节编号。查某章时只传返回的 chapterId，不要猜编号或把作品编号当作卷编号。',
 		parameters: readPlanSchema,
 		executionMode: 'parallel',
 		replay: 'safe',
 		async execute(_toolCallId, params: ReadPlanArgs) {
-			const volumeId = params.volumeId ?? ctx.volumeId
-			validateScope(ctx.project, ctx.workId, 'volume', volumeId)
-			if (params.chapterId)
-				validateScope(ctx.project, ctx.workId, 'chapter', params.chapterId)
+			const { project, workId, volumeId } = ctx
+			validateScope(project, workId, 'volume', volumeId)
+			const chapters = project.store
+				.listChapters(workId)
+				.filter((ch) => ch.volumeId === volumeId)
+			// 工具正文给模型精确标识，展示卡只使用卷章类型，不回显传入值。
+			const targets = `本卷 volumeId=${volumeId}（可省略），可查章节 chapterId：${chapters.map((ch) => `${ch.chapterId}「${ch.title}」`).join('、') || '无'}。`
+			const invalidTarget = (target: string, errorMessage: string) =>
+				workflowError(`${errorMessage}\n${targets}`, { target, errorMessage })
+			if (params.volumeId !== undefined && params.volumeId !== volumeId)
+				return invalidTarget(
+					'分卷',
+					params.volumeId === workId
+						? '填写的是作品编号，不是卷编号。请省略卷编号读取本卷计划。'
+						: '目标卷不属于本作。请使用本卷编号或省略卷编号。',
+				)
+			if (
+				params.chapterId !== undefined &&
+				!chapters.some((ch) => ch.chapterId === params.chapterId)
+			)
+				return invalidTarget(
+					'章节',
+					params.chapterId === workId
+						? '填写的是作品编号，不是章节编号。请从本卷目录选择章节。'
+						: '目标章节不属于本作当前卷。请从本卷目录选择章节。',
+				)
 			const { steps, planRevision } = evaluateWorkflowPlan(ctx.project, {
 				workId: ctx.workId,
 				volumeId,
@@ -103,7 +128,7 @@ export function createWorkflowReadPlanTool(
 				content: [
 					{
 						type: 'text',
-						text: `作品状态：${statusLabel}\n${stepLines}`,
+						text: `${targets}\n作品状态：${statusLabel}\n${stepLines}`,
 					},
 				],
 				details: {
@@ -117,6 +142,16 @@ export function createWorkflowReadPlanTool(
 			}
 		},
 		present(_args, result, context) {
+			const details = result?.details
+			if (details && 'errorMessage' in details) {
+				return {
+					kind: 'tool_result',
+					status: 'error',
+					title: '读取工作流计划失败',
+					summary: details.errorMessage,
+					fields: [{ label: '目标', value: details.target }],
+				}
+			}
 			if (context.status === 'error' || result?.isError) {
 				return {
 					kind: 'tool_result',
@@ -130,7 +165,7 @@ export function createWorkflowReadPlanTool(
 					),
 				}
 			}
-			if (!result?.details) {
+			if (!details) {
 				return {
 					kind: 'tool_result',
 					status: 'running',
@@ -138,7 +173,6 @@ export function createWorkflowReadPlanTool(
 					summary: '正在合并作品、卷与章节级工作流配置…',
 				}
 			}
-			const { details } = result
 			const manualCount = details.steps.filter(
 				(step) => step.enabled && step.gate === 'manual',
 			).length

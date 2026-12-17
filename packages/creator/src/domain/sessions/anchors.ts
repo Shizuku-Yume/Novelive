@@ -85,7 +85,7 @@ export async function resolveSessionAnchor(
 			focus?: MessageFocus | null
 			scopeRefs?: ObjectRef[]
 		},
-): Promise<Anchor> {
+): Promise<Anchor & { assetId?: string }> {
 	const { workId, role, anchorKind, anchorId, focus } = input
 	const work = project.store.getWork(workId)
 	if (!work) throw new DomainProjectError('not_found', '找不到作品。')
@@ -116,7 +116,7 @@ export async function resolveSessionAnchor(
 			const asset = project.store.getAsset(workId, assetId)
 			if (!asset)
 				throw new DomainProjectError('not_found', '找不到指定的美术资产。')
-			return resolveAssetAnchor(workId, asset)
+			return { ...resolveAssetAnchor(workId, asset), assetId }
 		}
 	}
 	if (

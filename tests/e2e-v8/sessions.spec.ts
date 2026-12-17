@@ -115,6 +115,10 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 				)
 				.toBe(1)
 			await close()
+			await board.getByRole('button', { name: /旧校舍走廊/ }).click()
+			await page.getByRole('button', { name: '讨论本章' }).click()
+			await field.fill('走廊里的钥匙')
+			await close()
 			await board.getByRole('button', { name: /雨中的提灯/ }).click()
 			await page.getByRole('button', { name: '讨论本章' }).click()
 			await expect(field).toBeVisible()
@@ -148,15 +152,27 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 			await shot('studio-writer-chat-max')
 			await action('还原').click()
 			await action('切换会话').click()
-			await expect(panel.getByTestId('session-list')).toContainText('历史')
-			await expect(panel.getByTestId('session-list')).toContainText(
-				'雨中的提灯',
-			)
+			const history = panel.getByTestId('session-list')
+			await expect(panel).toContainText('会话历史 · 2')
+			await expect(history.getByRole('button')).toHaveText([
+				/雨中的提灯/,
+				/旧校舍走廊/,
+			])
+			await expect(
+				history.getByTestId(`session-row-${producerId}`),
+			).toHaveCount(0)
 			await shot('sessions')
-			await panel
-				.getByTestId('session-list')
-				.getByRole('button', { name: /制片/ })
-				.first()
+			await history.getByRole('button', { name: /旧校舍走廊/ }).click()
+			await expect(field).toHaveValue('走廊里的钥匙')
+			await action('切换角色').click()
+			const roles = panel.getByTestId('session-roles')
+			await expect(roles.getByRole('button')).toHaveCount(7)
+			await roles.getByTestId('session-role-writer').getByRole('button').click()
+			await expect(field).toHaveValue('走廊里的钥匙')
+			await action('切换角色').click()
+			await roles
+				.getByTestId('session-role-producer')
+				.getByRole('button')
 				.click()
 			await expect(timeline).toContainText('制片统筹已核对')
 			await expect(field).toHaveValue('')
@@ -411,11 +427,19 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 					.poll(async () => (await reread()).session.status)
 					.toBe('error')
 				// A 400 is *not* proof that a model request was never accepted.
-				await expect(timeline).toContainText('执行失败')
+				await expect(timeline).toContainText('HTTP 400')
 				const unknown = (await reread()).session
+				if (!unknown.tailEntryId) throw new Error('缺少未交付的消息')
 				const count = requestCount
-				await action('重试尾轮').click()
-				await expect(panel.getByRole('alert')).toContainText('交付凭据')
+				await expect(action('重试尾轮')).toHaveCount(0)
+				await expect(
+					callCreator(page, 'session.retry', {
+						workId: secondWorkId,
+						sessionId: other.sessionId,
+						tailEntryId: unknown.tailEntryId,
+						interruptedExecutionId: unknown.executionId,
+					}),
+				).rejects.toThrow(/交付凭据/)
 				expect(requestCount).toBe(count)
 				expect((await reread()).session.tailEntryId).toBe(unknown.tailEntryId)
 				// Only an explicitly rejected request may be resumed; use the real 401 branch.
@@ -455,5 +479,36 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 		} finally {
 			await server.close()
 		}
+	})
+})
+
+test('新建同角色会话，切回时各自保留草稿和定位', async () => {
+	await onStudio(test.info(), async (page) => {
+		const panel = page.getByTestId('shell-session')
+		const field = panel.getByTestId('session-compose').getByRole('textbox')
+		const action = (name: string | RegExp) =>
+			panel.getByRole('button', { name })
+		await page
+			.getByTestId('chapter-board')
+			.getByRole('button', { name: /雨中的提灯/ })
+			.click()
+		await page.getByRole('button', { name: '讨论本章' }).click()
+		await field.fill('画框背后的线索')
+		await action('切换会话').click()
+		await action('新建会话').click()
+		await expect(field).toBeFocused()
+		await expect(field).toHaveValue('')
+		await expect(action('移除定位焦点')).toHaveCount(0)
+		await field.fill('另一条故事线')
+		await action('切换会话').click()
+		await expect(action(/新会话/)).toHaveAttribute('aria-current', 'true')
+		await action(/雨中的提灯/).click()
+		await expect(field).toHaveValue('画框背后的线索')
+		await expect(panel.getByTestId('session-compose')).toContainText(
+			'雨中的提灯',
+		)
+		await action('切换会话').click()
+		await action(/新会话/).click()
+		await expect(field).toHaveValue('另一条故事线')
 	})
 })

@@ -22,8 +22,18 @@ import {
 } from '../../../domain/project'
 
 export const readPlanSchema = obj({
-	volumeId: opt(str({ minLength: 1 })),
-	chapterId: opt(str({ minLength: 1 })),
+	volumeId: opt(
+		str({
+			minLength: 1,
+			description: '默认读取本卷，不填作品编号。仅使用本工具返回的卷编号。',
+		}),
+	),
+	chapterId: opt(
+		str({
+			minLength: 1,
+			description: '不传参数先看可查章节，查询时原样使用返回的章节编号。',
+		}),
+	),
 })
 
 export type ReadPlanArgs = Static<typeof readPlanSchema>
@@ -92,7 +102,11 @@ export const workflowDispatchSchema = obj({
 	] as const),
 	targetKind: opt(oneOf(PROPOSAL_TARGET_KINDS)),
 	targetId: str({ minLength: 1 }),
-	reason: opt(str()),
+	reason: str({
+		minLength: 1,
+		pattern: '\\S',
+		description: '请说明交给成员的任务或收尾原因，供创作者查看。',
+	}),
 	scopeLabel: opt(str()),
 	affectedCount: opt(int({ minimum: 1 })),
 })

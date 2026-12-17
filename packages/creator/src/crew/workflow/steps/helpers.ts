@@ -3,6 +3,7 @@ import type { TextContent } from '@earendil-works/pi-ai'
 import { projectFiles } from '@novelive/format/model'
 import { resolveInheritedBible } from '../../../domain/bible'
 import { unverifiedImageRequests } from '../../../domain/execution'
+import { outlineRevision } from '../../../domain/outline'
 import type {
 	AnchorKind,
 	AssetRecord,
@@ -19,7 +20,6 @@ import {
 	rolePreference,
 } from '../../../domain/settings'
 import { SourceIndex, sourceImportId } from '../../../domain/source'
-import { roleDisplayName } from '../../tools'
 import type { AssetPoolTask } from '../asset-pool'
 import {
 	canonicalizeValue,
@@ -110,34 +110,6 @@ export function defaultAnchorForRole(
 				return { anchorKind: 'chapter', anchorId: focus.chapterId }
 			}
 			return { anchorKind: 'style', anchorId: workId }
-	}
-}
-
-export function defaultSessionTitle(
-	role: CrewRole,
-	anchorKind: AnchorKind,
-	anchorLabel = '',
-): string {
-	const roleName = roleDisplayName(role)
-	switch (anchorKind) {
-		case 'work':
-			return roleName
-		case 'import':
-			return `${roleName} · 资料整理`
-		case 'volume':
-			return `${roleName} · ${anchorLabel}`
-		case 'chapter':
-			return `${roleName} · ${anchorLabel}`
-		case 'style':
-			return `${roleName} · 美术定调`
-		case 'character':
-			return `${roleName} · 角色「${anchorLabel}」`
-		case 'location':
-			return `${roleName} · 场景「${anchorLabel}」`
-		case 'cg':
-			return `${roleName} · 插画「${anchorLabel}」`
-		default:
-			return `${roleName} · ${anchorLabel}`
 	}
 }
 
@@ -364,6 +336,7 @@ export async function computeWorkflowStepHash(
 				}
 			}),
 		)
+		baseParts.outlineRevision = outlineRevision(project, workId)
 		baseParts.chapters = chapterSummaries
 	} else if (chapterId) {
 		const chapter = project.store.getChapter(workId, chapterId)

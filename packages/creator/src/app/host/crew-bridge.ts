@@ -1,10 +1,12 @@
 import { migrateWorkSettings, projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import { AgentRuntimeError } from '../../agent-runtime'
+import { contentCopy } from '../../cache-copy'
 import type { ConfigStore, ModelRef } from '../../config'
 import {
 	type ArtImageEngine,
 	type ArtImageRenderResult,
+	type ArtToolsContext,
 	evaluateWorkflowPlan,
 	resolveCrewRoleModel,
 	type SourceIndexPort,
@@ -28,6 +30,7 @@ import {
 	resolveImageCapabilities,
 } from '../../models'
 import type { ReplayOptions } from '../../replay'
+import type { StyleLibraryStore } from '../../style-library'
 import { beginCrewUsage, usageConnections } from '../../usage'
 import type { CrewAppDependencies } from '../runtime'
 
@@ -126,7 +129,63 @@ export function createCrewModelResolver(
 	return resolve
 }
 
+export function createCrewStyleReader(
+	store: StyleLibraryStore,
+	cacheDir: string,
+): NonNullable<ArtToolsContext['listStyles']> {
+	const memo = new Map<string, string>()
+	const statuses = {
+		analyzing: '分析中',
+		review: '待核对',
+		ready: '已入库',
+		needs_attention: '需要处理',
+	}
+	return async (query, limit) => {
+		const styles = (await store.list())
+			.filter((style) => style.name.toLowerCase().includes(query.toLowerCase()))
+			.slice(0, limit)
+		const results = []
+		for (const style of styles) {
+			const samples = style.references.filter(
+				(ref) => ref.sampleStatus === 'confirmed',
+			)
+			const cover = samples[0] ?? style.references[0]
+			let thumbnailKey: string | undefined
+			if (cover) {
+				const path = store.referenceFilePath(style.id, cover.file)
+				const file = await contentCopy(
+					memo,
+					cacheDir,
+					path,
+					path,
+					'.webp',
+					() =>
+						sharp(path)
+							.resize({
+								width: 240,
+								height: 160,
+								fit: 'inside',
+								withoutEnlargement: true,
+							})
+							.webp()
+							.toBuffer(),
+				)
+				if (file)
+					thumbnailKey = file.slice('production/'.length, -'.webp'.length)
+			}
+			results.push({
+				name: style.name,
+				status: statuses[style.status],
+				confirmed: samples.length,
+				thumbnailKey,
+			})
+		}
+		return results
+	}
+}
+
 export function createCrewToolContextFactory(deps: {
+	listStyles?: ArtToolsContext['listStyles']
 	config: ConfigStore
 	onPreferenceChange?: (
 		workId: string,
@@ -370,7 +429,9 @@ export function createCrewToolContextFactory(deps: {
 			workId: ctx.workId,
 			volumeId: ctx.volumeId,
 			imageEngine,
+			listStyles: deps.listStyles,
 			writerConfigStore,
+			readTextConcurrency: () => config.resolveTextConcurrency(),
 			roleSettings: cfg.production.roleSettings,
 			readRoleSettings: async () => {
 				const current = await config.get()

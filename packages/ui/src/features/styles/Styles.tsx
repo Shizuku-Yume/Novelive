@@ -235,21 +235,23 @@ function NewStyle({
 				</Button>
 			}
 		>
-			<div className={s.columns}>
-				<div className={s.tight}>
-					<h3>{t('画风名称')}</h3>
-					<TextInput value={name} onChange={set} aria-label={t('画风名称')} />
-					<h3>{t('画法')}</h3>
-					<Textarea
-						rows={3}
-						aria-label={t('画法')}
-						value={userDescription}
-						onChange={edit}
-						placeholder={t('描述想要的线条、色调与光影。')}
-					/>
+			<ScrollArea className={s.scroll}>
+				<div className={s.columns}>
+					<div className={s.tight}>
+						<h3>{t('画风名称')}</h3>
+						<TextInput value={name} onChange={set} aria-label={t('画风名称')} />
+						<h3>{t('画法')}</h3>
+						<Textarea
+							rows={3}
+							aria-label={t('画法')}
+							value={userDescription}
+							onChange={edit}
+							placeholder={t('描述想要的线条、色调与光影。')}
+						/>
+					</div>
+					<Exclusions tags={negativePrompts} change={change} />
 				</div>
-				<Exclusions tags={negativePrompts} change={change} />
-			</div>
+			</ScrollArea>
 		</Modal>
 	)
 }
@@ -330,7 +332,7 @@ function Detail({
 							{ value: 'trial', label: t('手动试画') },
 						]}
 					/>
-					<ScrollArea className={s.scroll}>
+					<ScrollArea className={s.scroll} viewportClassName={s.mediaViewport}>
 						<div className={s.stack}>
 							{tab !== 'trial' && (
 								<Analysis style={style} progress={progress} running={running} />

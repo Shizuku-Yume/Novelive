@@ -263,11 +263,13 @@ export function registerTrialCommands(
 			const typedOriginals = originals.filter(
 				(reference) => reference.assetType === input.assetType,
 			)
+			const character = input.mode === 'suggest' && input.characterReference
+			const mode = character ? 'reference' : input.mode
 			const pickedOriginals =
-				input.mode === 'suggest'
+				mode === 'suggest'
 					? (typedOriginals.length ? typedOriginals : originals).slice(0, 4)
 					: []
-			const preparedOriginals = await Promise.all(
+			const images = await Promise.all(
 				pickedOriginals.map(async (reference) => {
 					const raw = await readFile(
 						store.referenceFilePath(input.styleId, reference.file),
@@ -275,9 +277,26 @@ export function registerTrialCommands(
 					return prepareVisionImage(raw, reference.file)
 				}),
 			)
+			if (character) {
+				const raw = Buffer.from(character.bytesBase64, 'base64')
+				const image = await prepareVisionImage(raw, character.fileName).catch(
+					(cause) => {
+						throw {
+							code: 'invalid_state',
+							message:
+								'无法读取人物参考图，请重新上传 PNG、JPEG 或 WebP 图片。',
+							cause,
+						}
+					},
+				)
+				images.push(image)
+			}
 			const recordUsage = bindUsage(input.styleId)
 			const contextText = [
-				`模式：${input.mode}；素材类型：${input.assetType}`,
+				`模式：${mode}；素材类型：${input.assetType}`,
+				character
+					? '请观察所附人物参考图，结合创作者的角色描述写出画面提示词。立绘和剧情插画保留图中人物的外貌、发型、服饰特征；场景则从图中提取环境线索，不画人物。'
+					: undefined,
 				styleText
 					? `画风描述（仅作题材参考，禁止抄画风词进结果）：\n${styleText}`
 					: undefined,
@@ -287,8 +306,8 @@ export function registerTrialCommands(
 				input.prompt?.trim()
 					? `创作者输入：\n${input.prompt.trim()}`
 					: undefined,
-				preparedOriginals.length
-					? `附有 ${preparedOriginals.length} 张画风原图，按编号附在后面。`
+				mode === 'suggest' && images.length
+					? `附有 ${images.length} 张画风原图，按编号附在后面。`
 					: undefined,
 			]
 				.filter(Boolean)
@@ -298,7 +317,7 @@ export function registerTrialCommands(
 				connection,
 				signal,
 				systemPrompt: composeTrialPromptAsset.render({
-					mode: input.mode,
+					mode,
 					assetType: input.assetType,
 				}),
 				userMessage: [
@@ -306,8 +325,11 @@ export function registerTrialCommands(
 						type: 'text',
 						text: `${contextText}\n\nCompose the concrete visible-content prompt in Chinese and submit it via submit_trial_prompt.`,
 					},
-					...preparedOriginals.flatMap((img, index) => [
-						{ type: 'text' as const, text: `原图 ${index + 1}：` },
+					...images.flatMap((img, index) => [
+						{
+							type: 'text' as const,
+							text: character ? '人物参考图：' : `原图 ${index + 1}：`,
+						},
 						{
 							type: 'image' as const,
 							mimeType: img.mimeType,

@@ -1,3 +1,11 @@
+import { formatChapterLabel } from '../../format/chapter'
+
+export function compactChapterLabel(value: string) {
+	return value.replace(/第\s*(\d+)\s*章「([^」]+)」/u, (_, index, title) =>
+		formatChapterLabel({ index: Number(index), title }),
+	)
+}
+
 const LEGACY_ROLE_PREFIX_RE =
 	/^(?:总编剧|总控制片|制片人|审稿员|资料员|美术监修|制片|编剧|审稿|导演|画师)\s*[·•:：\-—]\s*(.+)$/u
 
@@ -14,9 +22,5 @@ export function stripRolePrefix(value: string, roleLabel: string) {
 		if (legacy?.[1]) text = legacy[1].trim()
 	}
 	text = text.replace(/总(?=编剧)/gu, '').replace(/总控(?=制片)/gu, '')
-	const dupChapter = text.match(
-		/^第\s*\d+\s*章\s*[「『](第[^」』]+章[^」』]*)[」』]$/u,
-	)
-	if (dupChapter) text = dupChapter[1]
-	return text
+	return compactChapterLabel(text)
 }

@@ -14,7 +14,12 @@ import {
 	requestTask,
 } from '../../execution'
 import { finishItem, upsertItem } from '../../items'
-import { type DomainProject, DomainProjectError } from '../../project'
+import {
+	type AnchorKind,
+	type DomainProject,
+	DomainProjectError,
+} from '../../project'
+import { isChildSession, isManualSession } from '../../sessions'
 import { primaryStyle } from '../style'
 import {
 	activeAssetPath,
@@ -117,6 +122,62 @@ export function attemptForTask(
 		.get(workId, taskId)?.attempt_id
 	return id ? getAttempt(project, workId, String(id)) : undefined
 }
+// 同锚点可能并行绘制多张图。重画候选只记录画师，监修沿用与该画师配对的会话。
+export function assetSessions(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+	anchorKind: AnchorKind,
+	anchorId: string,
+) {
+	const pair = project.database
+		.prepare(
+			'SELECT session_id AS painter, supervisor_id AS art_supervisor FROM asset_attempt WHERE work_id=? AND asset_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+		)
+		.get(workId, assetId)
+	function owner(id: unknown) {
+		if (typeof id !== 'string' || isManualSession(id) || isChildSession(id))
+			return
+		const session = project.store.getSession(id)
+		if (session?.workId === workId) return session
+	}
+	const assigned = owner(pair?.painter)
+	const inspector =
+		assigned?.role === 'art_supervisor' ? assigned : owner(pair?.art_supervisor)
+	const painter =
+		assigned?.role === 'painter' ? assigned : owner(inspector?.linkedSessionId)
+	if (painter?.role === 'painter') {
+		const supervisor =
+			inspector?.role === 'art_supervisor'
+				? inspector
+				: project.store
+						.listSessions(workId, {
+							role: 'art_supervisor',
+							anchorKind,
+							anchorId,
+						})
+						.find((s) => s.linkedSessionId === painter.sessionId)
+		return { painter, art_supervisor: supervisor }
+	}
+	return {
+		painter: project.store.findSessionByAnchor(
+			workId,
+			'painter',
+			anchorKind,
+			anchorId,
+		),
+		art_supervisor:
+			inspector?.role === 'art_supervisor'
+				? inspector
+				: project.store.findSessionByAnchor(
+						workId,
+						'art_supervisor',
+						anchorKind,
+						anchorId,
+					),
+	}
+}
+
 export function createAttempt(project: DomainProject, request: NewAttempt) {
 	const {
 		workId,

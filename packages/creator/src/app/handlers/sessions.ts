@@ -11,12 +11,13 @@ import {
 } from '../../contract'
 import {
 	assembleRoleSession,
+	childHandoff,
 	getRoleDefinition,
 	isAnchorAllowedForRole,
 	RoleBoundaryError,
 } from '../../crew'
 import {
-	anchorDisplayLabel,
+	assetSessions,
 	type DomainProject,
 	DomainProjectError,
 	getAssetCandidate,
@@ -36,8 +37,11 @@ import {
 } from '../../domain/drafts'
 import { commitDomainWrite, deleteAttachment } from '../../domain/project'
 import { publishChapter } from '../../domain/publication'
+import { manualSessionTitle, titleForAnchor } from '../../domain/session-title'
 import {
+	assertParentSession,
 	hasMessage,
+	isManualSession,
 	readAnchorRedirect,
 	requireSession,
 	resolveSessionAnchor,
@@ -50,13 +54,13 @@ import { refreshAssetPublications } from './assets'
 import { tryOralDecision } from './decisions'
 import {
 	ANCHOR_KIND_LABELS,
-	defaultSessionTitle,
 	IMAGE_EXT_TO_MIME,
 	isPlainRecord,
 	toProposalDto,
 	toSessionEntryDto,
 	toSessionSummaryDto,
 } from './dto'
+import { activityImages } from './tool-activity'
 import type {
 	CapabilityHandlerModule,
 	CrewHandlerContext,
@@ -148,11 +152,14 @@ async function prepareSessionTurn(
 	)
 	signal.throwIfAborted()
 	const assembled = assembleRoleSession({
+		onChildStarted: childHandoff(project, runtime, session.sessionId),
 		role: session.role,
 		anchorKind: session.anchorKind,
 		anchorId: session.anchorId,
 		context: {
 			...baseToolCtx,
+			manualImagePool:
+				session.role === 'painter' ? scheduler.assetPool : undefined,
 			project,
 			workId,
 			volumeId,
@@ -186,8 +193,13 @@ async function prepareSessionTurn(
 		session.scopeRefs?.length
 			? `${prompt}\n专项讨论范围：${session.scopeRefs.map((ref) => `${ref.kind} ${ref.id}（修订 ${ref.revision}）`).join('、')}`
 			: prompt
+	let refreshSourceReview: (() => void) | undefined
 	const wrapTool = (tool: (typeof assembled.tools)[number]) => {
+		const source =
+			tool.name === 'source_edit_volumes' ||
+			tool.name === 'source_screen_illustrations'
 		if (
+			!source &&
 			tool.name !== 'art_paint' &&
 			tool.name !== 'art_inspect' &&
 			tool.name !== 'edit_scene'
@@ -203,6 +215,13 @@ async function prepareSessionTurn(
 				onUpdate?: Parameters<typeof tool.execute>[3],
 			) => {
 				toolSignal?.throwIfAborted()
+				const review =
+					source &&
+					!refreshSourceReview &&
+					isPlainRecord(params) &&
+					params.action !== 'list'
+						? scheduler.beforeSourceEdit(workId)
+						: undefined
 				const before =
 					isPlainRecord(params) && typeof params.assetId === 'string'
 						? project.store.getAsset(workId, params.assetId)
@@ -213,10 +232,12 @@ async function prepareSessionTurn(
 					toolSignal,
 					onUpdate,
 				)
-				toolSignal?.throwIfAborted()
 				const details = isPlainRecord(result?.details)
 					? result.details
 					: undefined
+				if (review && details?.workRevision !== undefined)
+					refreshSourceReview = review
+				toolSignal?.throwIfAborted()
 				if (tool.name === 'edit_scene' && result?.isError !== true) {
 					const id =
 						typeof details?.chapterId === 'string'
@@ -357,6 +378,8 @@ async function prepareSessionTurn(
 				signal,
 			})
 			.then(() => undefined)
+			// 工具已落盘的修改不依赖最后一句回复是否成功。同一轮只核对一次。
+			.finally(() => refreshSourceReview?.())
 			.finally(() => {
 				ctx.activeSessionTurns.delete(session.sessionId)
 				const anyRunning = runtime.registry.listActive(workId).length > 0
@@ -485,6 +508,22 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 				}),
 			)
 
+			registry.register('session.create', async ({ workId, role }) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(workId)
+					const session = project.store.createSession({
+						sessionId: `manual:${randomUUID()}`,
+						workId,
+						role,
+						anchorKind: 'work',
+						anchorId: workId,
+						title: '新会话',
+						origin: 'user',
+					})
+					return { session: toSessionSummaryDto(project, session) }
+				}),
+			)
+
 			registry.register('session.get', async (input) =>
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(input.workId)
@@ -497,9 +536,15 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 						)
 					}
 					const page = project.store.sessions.timeline(input)
-					const entries = page.entries.map((entry) =>
-						toSessionEntryDto(project, input.workId, entry),
+					const images = activityImages(
+						project,
+						input.workId,
+						ctx.copyProjectImageToCache,
 					)
+					const entries = page.entries.map((entry) =>
+						toSessionEntryDto(project, input.workId, entry, images.add),
+					)
+					await images.load()
 					const proposals = project.store
 						.listProposals(input.workId, {
 							proposalIds: page.proposalIds,
@@ -539,7 +584,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					const project = await ctx.openProjectForWork(input.workId)
 					assertScope(input)
 					const { workId, role } = input
-					const { anchorKind, anchorId } = await resolveSessionAnchor(
+					const { anchorKind, anchorId, assetId } = await resolveSessionAnchor(
 						project,
 						input,
 					)
@@ -557,11 +602,14 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 						requireSession(project, workId, input.linkedSessionId)
 					const title =
 						input.title ??
-						defaultSessionTitle(
+						(await titleForAnchor(
+							project,
+							workId,
 							role,
 							anchorKind,
-							await anchorDisplayLabel(project, workId, anchorKind, anchorId),
-						)
+							anchorId,
+							input.focus?.label,
+						))
 					const focus =
 						input.focus ??
 						(role === 'producer' &&
@@ -574,12 +622,18 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 								}
 							: undefined)
 					return project.store.runInTransaction(() => {
-						const existing = project.store.findSessionByAnchor(
-							workId,
-							role,
-							anchorKind,
-							anchorId,
-						)
+						const pair = assetId
+							? assetSessions(project, workId, assetId, anchorKind, anchorId)
+							: undefined
+						const existing =
+							pair && (role === 'painter' || role === 'art_supervisor')
+								? pair[role]
+								: project.store.findSessionByAnchor(
+										workId,
+										role,
+										anchorKind,
+										anchorId,
+									)
 						const redirect =
 							!existing &&
 							readAnchorRedirect(project, workId, anchorKind, anchorId)
@@ -614,7 +668,10 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 								anchorId,
 								title,
 								scopeRefs,
-								linkedSessionId: input.linkedSessionId,
+								linkedSessionId:
+									role === 'art_supervisor'
+										? (pair?.painter?.sessionId ?? input.linkedSessionId)
+										: input.linkedSessionId,
 								origin: input.origin ?? 'user',
 							})
 						const summary = toSessionSummaryDto(project, session)
@@ -640,6 +697,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					const { workId, sessionId } = input
 					const project = await ctx.openProjectForWork(workId)
 					signal.throwIfAborted()
+					assertParentSession(sessionId)
 					const session = requireSession(project, workId, sessionId)
 					turn.sessionId = sessionId
 					const draft = input.draft
@@ -654,6 +712,15 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					validateContext(project, workId, sessionId, content)
 					const { text, focus, attachmentPaths, replyToEntryId } = content
 					const decisionRef = content.decisionRef ?? focus?.decisionRef
+					const recordContent = () => {
+						if (draft) consumeDraft(project, draft)
+						if (!session.lastEntryId && isManualSession(sessionId))
+							project.store.sessions.nameFromFirstMessage(
+								sessionId,
+								manualSessionTitle(content),
+							)
+						return contentForStorage(content, input.mode)
+					}
 					if (input.assetAttemptId || input.imageTiming) {
 						if (!input.assetAttemptId || !input.imageTiming || decisionRef)
 							throw new DomainProjectError(
@@ -677,7 +744,6 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 							input.imageTiming,
 							text ?? '',
 							() => {
-								if (draft) consumeDraft(project, draft)
 								const saved = project.store.appendSessionEntry({
 									sessionId,
 									kind: 'sync',
@@ -687,7 +753,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 									replyToEntryId,
 									effectiveAt,
 									content: {
-										...contentForStorage(content, input.mode),
+										...recordContent(),
 										kind: 'image_instruction',
 										assetAttemptId: id,
 										summary: text ?? '单图意见',
@@ -714,8 +780,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 							decisionRef,
 							() => {
 								signal.throwIfAborted()
-								if (draft) consumeDraft(project, draft)
-								return contentForStorage(content, input.mode)
+								return recordContent()
 							},
 						)
 						if (local) return local
@@ -785,7 +850,6 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 								]
 							: undefined,
 						record() {
-							if (draft) consumeDraft(project, draft)
 							if (live) project.store.markSessionSteered(sessionId, true)
 							return project.store.appendSessionEntry({
 								entryId,
@@ -800,7 +864,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 								executionId,
 								taskId: live ? undefined : entryId,
 								content: {
-									...contentForStorage(content, input.mode),
+									...recordContent(),
 									...(input.fast ? { fast: true } : {}),
 								},
 							})
@@ -858,6 +922,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					turn.controller.signal.throwIfAborted()
 					turn.sessionId = sessionId
 					const previous = retryableTail(project, input)
+					assertParentSession(sessionId)
 					const session = requireSession(project, workId, sessionId)
 					const runtime = ctx.getRoleRuntime(workId, project)
 					const focus = project.store

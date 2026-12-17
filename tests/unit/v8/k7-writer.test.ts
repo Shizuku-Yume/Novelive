@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { assert, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import type {
 	WriterBlock,
 	WriterPreset,
 } from '../../../packages/creator/src/contract/writer'
+import { writePreferences } from '../../../packages/creator/src/domain/settings'
 import {
 	sampleDirectory,
 	sampleWorkId,
@@ -43,7 +44,6 @@ const preset: WriterPreset = {
 	writerSettings: {
 		style: '创作者专属文风',
 		constraints: '限制句长',
-		sampling: { temperature: 0.47, topP: 0.73, maxOutputTokens: 777 },
 		replacements: [
 			{ name: '正文', find: '雨', replace: '雨声' },
 			{ find: '雨声', replace: '雨音', flags: 'g', scope: 'body' },
@@ -69,7 +69,7 @@ const preset: WriterPreset = {
 }
 const transformed = 'scene 月夜\nsource p0001-p0001\n\n: 雨音中，雨音声。 #aaaa'
 
-it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试写；按最终上下文定位，真实采样，不改稿', () =>
+it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试写；按最终上下文定位，不改稿', () =>
 	recorded(async ({ call, project, requests }) => {
 		const scene = projectFiles.scene(ref, sceneId)
 		const before = await project.readFile(scene)
@@ -160,6 +160,7 @@ it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试
 		const tools = prep.tools?.map((t) => t.function.name) ?? []
 		expect(tools).toContain('source_read')
 		expect(tools).toContain('rules_list')
+		expect(tools).toContain('crew_delegate')
 		expect(
 			tools.every((name) =>
 				[
@@ -171,14 +172,15 @@ it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试
 					'script_read_context',
 					'rules_list',
 					'writer_config_read',
+					'crew_delegate',
 				].includes(name),
 			),
 		).toBe(true)
-		expect(prep.temperature).not.toBe(0.47)
 		expect(pen).not.toHaveProperty('tools')
-		expect(pen.temperature).toBe(0.47)
-		expect(pen.top_p).toBe(0.73)
-		expect(pen.max_tokens ?? pen.max_completion_tokens).toBe(777)
+		for (const body of [prep, pen]) {
+			expect(body.temperature).toBeUndefined()
+			expect(body.top_p).toBeUndefined()
+		}
 		const messages = pen.messages.map((m) =>
 			typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
 		)
@@ -617,7 +619,55 @@ it('C37 · 试写校验问题保留位置，选场改写验证出处和角色，
 				: textSse('scene 雨夜\nsource p0002-p0003\n\nghost: 雨。'),
 	))
 
-it('C37 · 不指定作品的片段试写独立记账，未设采样沿用供应商默认', () =>
+it('F21 · 旧默认、预设、作品覆盖和导入文件的采样不进入试写与生产，保留模型输出能力', () =>
+	recorded(async ({ call, dataDir, project, requests, configure, start }) => {
+		const writer = {
+			...preset.writerSettings,
+			sampling: { temperature: 0.47, topP: 0.73, maxOutputTokens: 1 },
+		}
+		const legacy = { ...preset, writerSettings: writer }
+		const file = join(dataDir, 'config.json')
+		const config = JSON.parse(await readFile(file, 'utf8'))
+		config.models.writing.maxOutputTokens = 4321
+		config.production = {
+			roleModels: {},
+			writer,
+			writerCatalog: { defaultId: preset.id, presets: [legacy] },
+		}
+		await writeFile(file, JSON.stringify(config))
+		const opened = await call('config.get', {})
+		assert('production' in opened)
+		expect(opened.production.writer).toEqual(preset.writerSettings)
+		expect(opened.production.writerCatalog?.presets).toEqual([preset])
+		writePreferences(project, workId, { writerOverride: writer })
+		const role = await call('crew.roleSettings.get', { workId, role: 'writer' })
+		expect(role.overrides.writer).toEqual(preset.writerSettings)
+		const imported = await call('writer.presets.import', {
+			json: JSON.stringify(legacy),
+		})
+		expect(imported).toEqual(preset)
+		const exported = await call('writer.presets.export', { id: preset.id })
+		expect(JSON.parse(exported.json)).toEqual(preset)
+		const trial = await call('writer.presets.test', {
+			workId,
+			chapterId,
+			preset: imported,
+		})
+		expect(trial.afterText).toBe(transformed)
+		await configure()
+		expect(await start()).toMatchObject({ state: 'done' })
+		const pens = requests.filter((r) =>
+			JSON.stringify(r.body.messages[0]).includes('# 编剧（Writer）'),
+		)
+		expect(pens).toHaveLength(2)
+		for (const { body } of pens) {
+			expect(body.temperature).toBeUndefined()
+			expect(body.top_p).toBeUndefined()
+			expect(body.max_tokens ?? body.max_completion_tokens).toBe(4321)
+		}
+	}))
+
+it('C37 · 不指定作品的片段试写独立记账，沿用供应商默认', () =>
 	recorded(async ({ call, requests }) => {
 		const result = await call('writer.presets.test', {
 			preset: {
@@ -681,7 +731,7 @@ it('编辑器选场改写走备料和相同预设落笔，生成差异供确认�
 		expect(requests).toHaveLength(2)
 		expect(requests[0].body.tools?.length).toBeGreaterThan(0)
 		expect(requests[1].body).not.toHaveProperty('tools')
-		expect(requests[1].body.temperature).toBe(0.47)
+		expect(requests[1].body.temperature).toBeUndefined()
 		expect(JSON.stringify(requests[1].body.messages)).toContain(
 			'把这场改成夜雨。',
 		)
@@ -704,7 +754,9 @@ it('审校要求返修时使用同一编剧会话和无工具落笔，按新剧�
 			expect(pens).toHaveLength(2)
 			expect(JSON.stringify(pens[1].body.messages)).toContain('请补石桥')
 			expect(
-				pens.every((r) => !('tools' in r.body) && r.body.temperature === 0.47),
+				pens.every(
+					(r) => !('tools' in r.body) && r.body.temperature === undefined,
+				),
 			).toBe(true)
 			const records = (await call('usage.list', { workId })).records.filter(
 				(r) => r.usage.role === 'writer',

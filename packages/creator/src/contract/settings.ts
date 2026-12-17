@@ -51,17 +51,9 @@ export const writerReplacement = obj({
 	enabled: opt(bool()),
 	scope: opt(oneOf(['body', 'full_script'])),
 })
-export const writerSampling = obj({
-	temperature: opt(nullable(num({ minimum: 0, maximum: 2 }))),
-	topP: opt(nullable(num({ minimum: 0, maximum: 1 }))),
-	maxOutputTokens: opt(
-		nullable(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-	),
-})
 export const writerSettings = obj({
 	style: str(),
 	constraints: str(),
-	sampling: opt(writerSampling),
 	replacements: arr(writerReplacement),
 })
 

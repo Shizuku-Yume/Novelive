@@ -191,7 +191,7 @@ export function PromptBlocks({
 									/>
 									{position === 'message_depth' && (
 										<NumberInput
-											className={s.sampleNumber}
+											className={s.depthNumber}
 											ariaLabel={t('深度')}
 											value={depth}
 											min={0}

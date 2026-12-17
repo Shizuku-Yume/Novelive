@@ -20,15 +20,14 @@
 	cursor: pointer;
 }
 
-.interactive:not(.selected):hover {
+.interactive:not(.selected):is(:hover, :focus-visible) {
 	background: var(--accent-wash);
 	color: var(--color-primary);
 }
 
-.interactive:focus-visible {
-	outline: none;
-	background: var(--accent-wash);
-	box-shadow: var(--shadow-focus);
+.row.interactive:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
 .selected {

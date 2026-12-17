@@ -14,6 +14,8 @@ import { type DomainProject, DomainProjectError } from '../project'
 import { initialOutfits } from './visual'
 
 export {
+	applyArchivistScreening,
+	illustrationFiles,
 	illustrationSources,
 	importArchivistScreening,
 	screenIllustrations,
@@ -138,6 +140,34 @@ export function supersedeGate(
 			"UPDATE crew_item SET status='superseded',superseded_by=? WHERE work_id=? AND item_id=?",
 		)
 		.run(successor ?? null, workId, gateId)
+	releaseResolvedSessions(project, workId, sessions)
+}
+
+// 启动请求不是成果确认。仅回收目标版本过期或已实际开始的步骤。
+export function retireStartedProposals(project: DomainProject, workId: string) {
+	project.store.runInTransaction(() => {
+		const sessions = project.database
+			.prepare(`WITH reached(step) AS (
+ SELECT step_id FROM workflow_step_state WHERE work_id=? AND scope_id=? AND status IN ('running','waiting','completed')
+ UNION SELECT step_id FROM workflow_gate WHERE work_id=? AND scope_id=? AND status IN ('waiting','completed'))
+ UPDATE proposal SET status='expired',resolved_at=?
+ WHERE work_id=? AND status='pending' AND action_kind='start_pipeline_step'
+ AND ((target_kind='workflow' AND target_id IN reached)
+ OR (target_kind='work' AND target_id=work_id AND (
+ target_revision < (SELECT revision FROM work WHERE work_id=proposal.work_id)
+ OR (json_array_length(summary_json,'$.payload.affectedTargets')=1
+ AND json_extract(summary_json,'$.payload.affectedTargets[0]') IN reached))))
+ RETURNING session_id`)
+			.all(workId, workId, workId, workId, Date.now(), workId)
+		releaseResolvedSessions(project, workId, sessions)
+	})
+}
+
+function releaseResolvedSessions(
+	project: DomainProject,
+	workId: string,
+	sessions: Record<string, unknown>[],
+) {
 	for (const row of sessions) {
 		const sessionId = String(row.session_id)
 		if (
@@ -203,6 +233,7 @@ export type ReviewResult = {
 	characterId?: string
 	outfitId?: string
 	publicationId?: string
+	resubmits?: string
 	styleRef?: ContentRef
 	candidates?: string[]
 	ready: boolean
@@ -234,6 +265,7 @@ export function offerResult(
 	)
 	const sameStyle = isDeepStrictEqual(previous?.styleRef, styleRef)
 	if (previous && sameStyle) {
+		if (previous.status === 'returned' && !result.ready) return previous
 		if (
 			previous.status === 'accepted' &&
 			isDeepStrictEqual(previous.resultRef, target)
@@ -246,8 +278,9 @@ export function offerResult(
 				result.candidates ?? [],
 			) &&
 			previous.inspection === result.inspection &&
-			((previous.status === 'ready' && result.manual) ||
-				previous.status === 'returned' ||
+			((((previous.status === 'ready' && result.manual) ||
+				previous.status === 'returned') &&
+				previous.proposalId !== result.resubmits) ||
 				(previous.status === 'preparing' && !result.ready))
 		)
 			return previous

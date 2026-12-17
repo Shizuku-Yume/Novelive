@@ -6,7 +6,11 @@ import {
 	RoleSessionRuntime,
 } from '../agent-runtime'
 import type { CommandOutput } from '../contract'
-import { CrewWorkflowScheduler, recoverProduction } from '../crew'
+import {
+	ConcurrentAssetPool,
+	CrewWorkflowScheduler,
+	recoverProduction,
+} from '../crew'
 import { type DomainProject, DomainProjectError } from '../domain'
 import { boardDelta, projectionSeq } from '../domain/board'
 import { intent } from '../domain/execution'
@@ -297,6 +301,10 @@ export class CrewAppRuntime {
 			})
 		}
 		this.scheduler = new CrewWorkflowScheduler({
+			assetPool: new ConcurrentAssetPool({
+				readConcurrency: async () =>
+					(await this.deps.readCrewConfig?.())?.models?.image?.concurrency,
+			}),
 			readWriterCatalog: this.deps.writerCatalog?.readWriterCatalog,
 			project,
 			resolveProject: (targetWorkId) => this.resolveProject(targetWorkId),
@@ -492,6 +500,9 @@ export class CrewAppRuntime {
 		const runtime = this.runtimes.get(workId)
 		if (runtime) {
 			runtime.abortWork(workId)
+			await Promise.allSettled(
+				runtime.registry.listActive(workId).map((entry) => entry.runPromise),
+			)
 			this.runtimes.delete(workId)
 		}
 		try {
@@ -526,6 +537,12 @@ export class CrewAppRuntime {
 		for (const [workId, runtime] of this.runtimes) {
 			runtime.abortWork(workId)
 		}
+		// 直聊与子助手的中止也要写回会话和计量，不能先释放项目数据库。
+		await Promise.allSettled(
+			[...this.runtimes.values()].flatMap((runtime) =>
+				runtime.registry.listActive().map((entry) => entry.runPromise),
+			),
+		)
 		this.streamBus.flushNow()
 		this.unsubSummary?.()
 		this.unsubSummary = null

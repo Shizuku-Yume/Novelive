@@ -27,22 +27,13 @@ export const defaultProduction: ProductionSettings = {
 	},
 }
 
+// 只在旧配置、作品和预设文件的读取边界移除退役字段。新写入仍由严格 schema 校验。
+export function dropLegacyWriterSampling(writer: unknown) {
+	if (writer && typeof writer === 'object' && 'sampling' in writer)
+		delete writer.sampling
+}
+
 export function validWriter({ writer }: ProductionSettings) {
-	const { sampling } = writer
-	if (sampling) {
-		if (
-			sampling.temperature !== undefined &&
-			sampling.temperature !== null &&
-			!Number.isFinite(sampling.temperature)
-		)
-			return false
-		if (
-			sampling.topP !== undefined &&
-			sampling.topP !== null &&
-			!Number.isFinite(sampling.topP)
-		)
-			return false
-	}
 	for (const rule of writer.replacements) {
 		if (validateReplacementRegex(rule.find, rule.flags) !== null) return false
 	}

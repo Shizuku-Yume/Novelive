@@ -20,16 +20,17 @@ import {
 	type AssetRecord,
 	type AssetStatus,
 } from '../../../domain/project'
+import { artError } from './errors'
 import { workScope } from './helpers'
 import {
 	ASSET_KIND_LABELS,
 	ASSET_STATUS_LABELS,
 	SCOPE_LEVEL_LABELS,
 } from './labels'
-import type { ArtToolsContext } from './types'
+import type { ArtToolsContext, CrewStyleSummary } from './types'
 
 const assetsReadSchema = obj({
-	action: oneOf(['list', 'search', 'list_candidates'] as const),
+	action: oneOf(['list', 'search', 'list_candidates', 'list_styles'] as const),
 	assetId: opt(str({ minLength: 1 })),
 	kind: opt(oneOf(ASSET_KINDS)),
 	status: opt(oneOf(ASSET_STATUSES)),
@@ -42,6 +43,7 @@ type AssetsReadArgs = Static<typeof assetsReadSchema>
 interface AssetsReadDetails {
 	action: AssetsReadArgs['action']
 	assets: AssetRecord[]
+	styles?: CrewStyleSummary[]
 	candidates?: AssetCandidate[]
 	registryMatches: Array<{
 		id: string
@@ -58,12 +60,37 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			name: 'assets_read',
 			label: '查询美术资产',
 			description:
-				'查询当前作品及继承资产库中的立绘、背景、CG 清单与当前状态。',
+				'查询当前作品及继承资产库中的立绘、背景、CG 清单与当前状态。用 list_styles 查看应用画风库，可按名称搜索。',
 			parameters: assetsReadSchema,
 			executionMode: 'parallel',
 			replay: 'safe',
 			async execute(_toolCallId, params: AssetsReadArgs) {
 				const limit = params.limit ?? 30
+				if (params.action === 'list_styles') {
+					const base = {
+						action: params.action,
+						assets: [],
+						registryMatches: [],
+					}
+					if (!ctx.listStyles)
+						return artError<AssetsReadDetails>('当前无法访问画风库。', base)
+					const styles = await ctx.listStyles(params.query?.trim() ?? '', limit)
+					const text = styles
+						.map(
+							(s) =>
+								s.name +
+								' · ' +
+								s.status +
+								' · ' +
+								s.confirmed +
+								' 张已确认样本',
+						)
+						.join('\n')
+					return {
+						content: [{ type: 'text', text: text || '没有匹配的画风。' }],
+						details: { ...base, styles },
+					}
+				}
 				if (params.action === 'list_candidates') {
 					const candidates = params.assetId
 						? listAssetCandidates(
@@ -203,8 +230,24 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 					return {
 						kind: 'tool_result',
 						status: 'running',
-						title: '正在查询美术资产',
-						summary: '正在检索资产登记表…',
+						title:
+							_args.action === 'list_styles'
+								? '正在查询画风库'
+								: '正在查询美术资产',
+						summary:
+							_args.action === 'list_styles'
+								? '正在读取画风目录…'
+								: '正在检索资产登记表…',
+					}
+				}
+				if (result.details.action === 'list_styles') {
+					const styles = result.details.styles ?? []
+					return {
+						kind: 'tool_result',
+						status: 'success',
+						title: '画风库',
+						summary: `找到 ${styles.length} 种画风。`,
+						fields: styles.map((s) => ({ label: s.name, value: s.status })),
 					}
 				}
 				if (result.details.action === 'list_candidates') {

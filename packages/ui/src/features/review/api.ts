@@ -147,13 +147,25 @@ export async function readReview(
 			section === 'import' ? call('library.list', {}) : undefined,
 		])
 	const stage = flow.stages.find((x) => x.stepId === section)
-	const item = items.find((x) =>
+	// 一张待办可能包含多套待定造型，取该卡的实际子项，而非待办当前第一套。
+	const part = canvas.activePart
+	const current = items.find((x) =>
 		review
-			? x.itemId === review.itemId &&
-				canvas.activePart?.status === 'ready' &&
-				canvas.activePart.proposalId === review.proposalId
+			? x.itemId === review.itemId
 			: x.gateId && decisionSection(x.decisionRef?.decisionKind) === section,
 	)
+	const item = review?.gateId
+		? current &&
+			part?.status === 'ready' &&
+			part.proposalId === review.proposalId
+			? {
+					...current,
+					partId: part.partId,
+					proposalId: part.proposalId,
+					decisionRef: part.decisionRef,
+				}
+			: undefined
+		: current
 	const revisit =
 		!!(review && !item) ||
 		stage?.status === 'completed' ||

@@ -134,7 +134,10 @@ export const draftCommands = {
 		output: obj({ draft: draftRecordSchema }),
 	},
 	'crew.draft.discard': {
-		input: draftKeySchema,
+		input: obj({
+			...draftKey,
+			expected: opt(obj({ draftId: nonEmptyId, updatedAt: offset })),
+		}),
 		output: obj({ discarded: bool() }),
 	},
 }

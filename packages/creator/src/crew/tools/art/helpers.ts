@@ -1,5 +1,6 @@
 import type { ProjectScope } from '@novelive/format/model'
 import type { DomainProject } from '../../../domain/project'
+import { assetPrefixOf } from './directives'
 import type { ArtToolsContext } from './types'
 
 export function workScope(
@@ -50,4 +51,27 @@ export function defaultAssetFilePath(
 	assetId: string,
 ): string {
 	return `volumes/${volumeId}/works/${workId}/assets/${assetId}.webp`
+}
+
+// 工具参数不能覆盖登记过的派生关系。省略基准时与实际参考图解析使用相同规则。
+export function manualPaintBase(
+	ctx: ArtToolsContext,
+	params: { assetId: string; kind: string; baseAssetId?: string },
+) {
+	const { project, workId } = ctx
+	const { assetId } = params
+	const existing = project.store.getAsset(workId, assetId)
+	const kind =
+		existing?.kind === 'variant' || existing?.kind === 'expression'
+			? existing.kind
+			: params.kind
+	return (
+		existing?.baseAssetId ??
+		params.baseAssetId ??
+		(kind === 'expression'
+			? `${assetPrefixOf(assetId)}/neutral`
+			: kind === 'variant'
+				? resolveLocationBaseAssetId(project, workId, assetId.split('/')[0])
+				: undefined)
+	)
 }

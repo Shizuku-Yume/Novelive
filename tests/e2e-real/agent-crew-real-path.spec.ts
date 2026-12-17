@@ -879,7 +879,7 @@ test('W5/W6 · 解包应用从真实原文制作到首卷首章试玩', async ()
 						readOnlyPreparation: true,
 						writingWithoutTools: true,
 						presetFirst: true,
-						sampling: true,
+						modelDefaults: true,
 					}
 				}
 			} catch (error) {

@@ -3,8 +3,16 @@ import type {
 	CrewQueueSnapshotDto,
 } from '@novelive/creator/contract'
 import { ChevronRight, CircleStop, ListOrdered, Moon, Play } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import {
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation } from 'react-router-dom'
 import { display } from '../../format/display'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import {
@@ -36,9 +44,16 @@ export const queueRoute = {
 	Component: QueuePage,
 } as const
 type Row = CrewQueueSnapshotDto['entries'][number]
+type QueueTarget = {
+	workId: string | null
+	requestKey: string | null
+	button: RefObject<HTMLButtonElement | null>
+	work: RefObject<HTMLDivElement | null>
+}
 
 function QueueRow({
 	row,
+	target,
 	active,
 	canMoveNext,
 	handle,
@@ -47,6 +62,7 @@ function QueueRow({
 	busy,
 }: {
 	row: Row
+	target: QueueTarget
 	active?: boolean
 	canMoveNext?: boolean
 	handle?: ReactNode
@@ -60,6 +76,7 @@ function QueueRow({
 	const [confirm, setConfirm] = useState<string>()
 	const [error, setError] = useState<HumanizedError>()
 	const { workId, state, reason } = row
+	const requestId = useId()
 	useEffect(() => {
 		let current = true
 		queueCommand('crew.overview', { workId: row.workId }).then(
@@ -81,11 +98,15 @@ function QueueRow({
 		({ status, detail }) => status === 'running' && detail,
 	)
 	const unknown = row.resumeRefs.flatMap(
-		({ resultUnknown, executionId, requestKey, requestLabel }) =>
+		({ resultUnknown, executionId, requestKey, requestLabel, reason }) =>
 			resultUnknown && requestKey
-				? [{ executionId, requestKey, requestLabel }]
+				? [{ executionId, requestKey, requestLabel, reason }]
 				: [],
 	)
+	const selected = target.workId === workId
+	const reviewKey = target.requestKey ?? unknown[0]?.requestKey
+	const locateWork =
+		selected && !reviewKey ? { ref: target.work, tabIndex: -1 } : undefined
 	const label = {
 		queued: t('排队中'),
 		running: t('制作中'),
@@ -144,60 +165,84 @@ function QueueRow({
 	)
 	const details = (
 		<>
-			{unknown.map(({ executionId, requestKey, requestLabel }, index) => {
-				const subject = [
-					title,
-					display(requestLabel),
-					unknown.length > 1 &&
-						t('第 {{number}} 次请求', { number: index + 1 }),
-				]
-					.filter(Boolean)
-					.join(' · ')
-				return (
-					<div
-						key={requestKey}
-						className={styles.request}
-						data-testid="queue-unknown"
-					>
-						<span className={styles.warn}>
-							{t('请求结果不明')} · {subject}
-						</span>
-						<Button disabled={busy} onClick={() => setConfirm(requestKey)}>
-							{t('核对并重试')}
-						</Button>
-						<ConfirmDialog
-							open={confirm === requestKey}
-							title={t('确认重试这次请求？')}
-							message={
-								<>
-									{subject}
-									<br />
-									{t('将先核对交付凭据。若仍无法确认，重发请求可能重复计费。')}
-									{stopped && (
-										<>
-											<br />
-											{t('继续制作后执行')}
-										</>
-									)}
-								</>
-							}
-							confirmLabel={t('确认重试')}
-							busy={busy}
-							onCancel={() => setConfirm(undefined)}
-							onConfirm={() => {
-								setConfirm(undefined)
-								run(() =>
-									queueCommand('crew.request.retry', {
-										workId,
-										executionId,
-										requestKey,
-									}),
-								)
-							}}
-						/>
-					</div>
-				)
-			})}
+			{unknown.map(
+				({ executionId, requestKey, requestLabel, reason }, index) => {
+					const unbound = reason === 'unbound_image'
+					const warning = unbound
+						? t(
+								'未找到原制作任务。确认后只解除这张图的重试限制，不会自动重发。再次绘制可能重复计费。',
+							)
+						: reason === 'no_receipt'
+							? t('没有可查询的供应方凭据。重发请求可能重复计费。')
+							: t('将先核对交付凭据。若仍无法确认，重发请求可能重复计费。')
+					const descriptionId = `${requestId}-${index}`
+					const subject = [
+						title,
+						display(requestLabel),
+						unknown.length > 1 &&
+							t('第 {{number}} 次请求', { number: index + 1 }),
+					]
+						.filter(Boolean)
+						.join(' · ')
+					return (
+						<div
+							key={requestKey}
+							className={styles.request}
+							data-testid="queue-unknown"
+						>
+							<span className={styles.warn} id={descriptionId}>
+								{t('请求结果不明')} · {subject}
+							</span>
+							<Button
+								ref={
+									selected && reviewKey === requestKey
+										? target.button
+										: undefined
+								}
+								aria-describedby={descriptionId}
+								disabled={busy}
+								onClick={() => setConfirm(requestKey)}
+							>
+								{unbound ? t('核对并解锁') : t('核对并重试')}
+							</Button>
+							<ConfirmDialog
+								open={confirm === requestKey}
+								title={
+									unbound
+										? t('确认解除这张图的重试限制？')
+										: t('确认重试这次请求？')
+								}
+								message={
+									<>
+										{subject}
+										<br />
+										{warning}
+										{stopped && !unbound && (
+											<>
+												<br />
+												{t('继续制作后执行')}
+											</>
+										)}
+									</>
+								}
+								confirmLabel={unbound ? t('确认解锁') : t('确认重试')}
+								busy={busy}
+								onCancel={() => setConfirm(undefined)}
+								onConfirm={() => {
+									setConfirm(undefined)
+									run(() =>
+										queueCommand('crew.request.retry', {
+											workId,
+											executionId,
+											requestKey,
+										}),
+									)
+								}}
+							/>
+						</div>
+					)
+				},
+			)}
 			{chapters && info && (
 				<QueueChapters
 					row={row}
@@ -214,7 +259,7 @@ function QueueRow({
 				<div className={styles.activeCover}>
 					<WorkCover seed={workId} title={title} compact size="fill" />
 				</div>
-				<div className={styles.activeBody}>
+				<div className={styles.activeBody} {...locateWork}>
 					<div className={styles.activeHead}>
 						<Button
 							variant="unstyled"
@@ -269,7 +314,7 @@ function QueueRow({
 	}
 	return (
 		<Card className={styles.entry} padding="none" data-testid="queue-work">
-			<div className={styles.entryLead}>
+			<div className={styles.entryLead} {...locateWork}>
 				{handle}
 				<WorkCover seed={workId} title={title} size="sm" />
 				<div className={styles.identity}>
@@ -380,6 +425,20 @@ export function QueuePage({
 	const queue = snapshot?.queue
 	const [error, setError] = useState<HumanizedError>()
 	const [busy, setBusy] = useState(false)
+	const location = useLocation()
+	const params = new URLSearchParams(location.search)
+	const button = useRef<HTMLButtonElement>(null)
+	const work = useRef<HTMLDivElement>(null)
+	const focused = useRef<typeof location | null>(null)
+	// 深链只定位。等真实队列到达再聚焦一次，刷新与取消都不能重新触发操作。
+	useEffect(() => {
+		if (!queue || busy || focused.current === location) return
+		const target = button.current ?? work.current
+		if (!target) return
+		focused.current = location
+		target.scrollIntoView({ block: 'center' })
+		target.focus({ preventScroll: true })
+	}, [busy, location, queue])
 	async function run(command: () => Promise<unknown>) {
 		setBusy(true)
 		setError(undefined)
@@ -417,6 +476,12 @@ export function QueuePage({
 		},
 	]
 	const common = {
+		target: {
+			workId: params.get('workId'),
+			requestKey: params.get('requestKey'),
+			button,
+			work,
+		},
 		busy,
 		run,
 		open: (work: CurrentWork) => {

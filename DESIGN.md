@@ -4,7 +4,7 @@
 
 界面外观和操作层级以 [v8 交互原型](.workflow/research/prototype-v8/index.html) 和 [同尺寸参考图](.workflow/evidence/agent-crew/direction-2026-12-12/shots-v8/) 为准。真实数据决定哪些操作可用，不照搬演示数据。核对时先匹配操作状态，再比对分栏、标题、首屏可见内容和主操作位置。额外能力放在对应对象旁，不占据待办之前的独立一行。
 
-**窗口尺度**：下文尺寸为常规窗口基准。宽度至少 1680px 且高度至少 960px 时，整窗通过同一组 Token 切换宽屏排版，路由与面板不能单独缩放。各级字号增加 1px；常规控件 36→38px、小控件 30→32px、导航行 40→42px、列表行 52→56px、表单行 56→60px。图片、虚拟目录行和用户指定的游戏文字大小不跟随控件放大。窄窗优先换行、折列和区内滚动，不另起小字号。
+**窗口尺度**：下文尺寸为常规窗口基准。宽度至少 1680px 且高度至少 960px 时，整窗通过同一组 Token 切换宽屏排版，路由与面板不能单独缩放。字号档名不等于实际像素：常规比档名小 1px，宽屏取档名，两档均不低于 12px。正文 13→14px；常规控件和页头图标按钮 34→36px、小控件 28→30px、分段项 26→28px、导航行 40→42px、列表行 52→56px、表单行 56→60px。图片、虚拟目录行和用户指定的游戏文字大小不跟随控件放大。窄窗优先换行、折列和区内滚动，不另起小字号。
 
 ## 视觉方向
 
@@ -37,7 +37,7 @@
   - 底部固定全局制作槽状态卡（显示槽状态与占用作品，整卡直达制作队列）与亮色 / 暗色 / 跟随系统三等分图标切换，保留可访问名称和悬停提示。小窗收缩时仅成员列表使用 `ScrollArea` 滚动，字标、导航、当前作品卡与底部固定。
   - 对外壳子页面，父级随 Route 登记。返回按钮与 Esc 都走该父级，并恢复对应内容区滚动位置；已打开的覆盖层优先处理 Esc。
 - **取消导航下拉**：导航对象一律使用列表或目录，禁止在导航中使用下拉菜单；制作台看板、剧本、目录审阅与回看、播放器章节选择共用统一目录组件 `ChapterNav`（卷标题、章序号/章名/状态词、当前章展开场次，不另算章序）。
-- **右侧会话面板**：宽 392px（`--chat-width`）、距边缘 12px（`--chat-gap`）、内容最大宽 820px（`--chat-max-content`）、圆角 20px（`--radius-shell`），使用不透明实底（材质同侧栏）。面板覆盖在主区域或舞台上方，不挤压内容、不缩小舞台，圆角外无遮罩；最大化后铺满主区域，底色保持一致。
+- **右侧会话面板**：默认宽 392px（`--chat-width`），左缘可拖动或用方向键调宽。常规范围为 320–820px，窄窗不超过可用宽度。距边缘 12px（`--chat-gap`），圆角 20px（`--radius-shell`），与侧栏同底色。面板覆盖在主区域或舞台上方，不挤压内容、不缩小舞台，圆角外无遮罩；最大化后内容限宽居中，恢复时沿用调整过的宽度。
 - **窗口顶栏**：Windows / Linux 由应用自绘 36px（`--titlebar-height`）透明可拖动标题栏，右侧窗口按钮宽 46px（`--window-btn-w`），macOS 保留系统红绿灯；弹窗、抽屉与通知从顶栏下方开始，全屏时顶栏隐藏。
 
 ## 播放器（T3 舞台）
@@ -57,8 +57,8 @@
 
 全产品所有页面只能使用以下三种版面模板，尺寸必须取自设计 Token：
 
-- **T1 标准页（`StandardPage`）**：适用书库、画风库、用量、制作队列、系列总览、导出与分享、新建作品。外壳从标题栏下缘开始，左、下各留 12px，侧栏和主区间隔 32px，右留 32px。标准页在主区两侧再留 16px，内容最大宽度 1280px（`--container-max`）居中；主标题 32px / 700（`--text-32`），二级页标题上方一行放 13px 单箭头「‹ 父级名」（`BackLink`），右上角至多一个主按钮与一个次按钮；卡片网格采用 `auto-fill` + 最小列宽（如书库横卡 `--library-card-min-w: 360px`、重画候选 `--compare-card-min-w: 440px`）。
-- **T2 工作台页（`WorkbenchPage`）**：适用制作台、设定集、剧本、画风与审阅、素材出错、重画与候选、设置、作品设置、编剧预设、原文阅读器、回看。顶部为 64px（`--compact-head-h`）紧凑页头（`CompactHeader`）：二级页左侧「‹」图标按钮（36×36）紧邻 20px / 700 标题（`--text-20`）、13px 上下文辅助字、页内分段标签与右侧操作。下方是一整块悬浮工作台面板（`Panel`，圆角 20px `--radius-shell`、`--surface-sunken`、`--hairline` 边框、`--shadow-glass`），铺满剩余高度、底部留 12px。面板内部分列（`Pane`），列间以 1px `--hairline` 分隔、各自独立滚动：
+- **T1 标准页（`StandardPage`）**：适用书库、画风库、用量、制作队列、系列总览、导出与分享、新建作品。外壳从标题栏下缘开始，左、下各留 12px，侧栏和主区间隔 32px，右留 32px。标准页在主区两侧再留 16px，内容最大宽度 1280px（`--container-max`）居中；主标题 31px / 700（`--text-32`），二级页标题上方一行放 12px 单箭头「‹ 父级名」（`BackLink`），右上角至多一个主按钮与一个次按钮；卡片网格采用 `auto-fill` + 最小列宽（如书库横卡 `--library-card-min-w: 360px`、重画候选 `--compare-card-min-w: 440px`）。
+- **T2 工作台页（`WorkbenchPage`）**：适用制作台、设定集、剧本、画风与审阅、素材出错、重画与候选、设置、作品设置、编剧预设、原文阅读器、回看。顶部为 64px（`--compact-head-h`）紧凑页头（`CompactHeader`）：二级页左侧「‹」图标按钮（34×34）紧邻 19px / 700 标题（`--text-20`）、12px 上下文辅助字、页内分段标签与右侧操作。下方是一整块悬浮工作台面板（`Panel`，圆角 20px `--radius-shell`、`--surface-sunken`、`--hairline` 边框、`--shadow-glass`），铺满剩余高度、底部留 12px。面板内部分列（`Pane`），列间以 1px `--hairline` 分隔、各自独立滚动：
   - 固定列宽取 Token：**240 / 260 / 280 / 300 / 320 / 340 / 420**（`--pane-w-240` 至 `--pane-w-420` 及其语义别名）。
   - 主列阅读宽度（`ReadingColumn`）取 Token：原文阅读器 720、剧本编辑器 820、画风审阅 880、看板 `--board-w: 1120px`。
   - 设置和作品设置共用 `form` 列，从导航右侧分隔线开始，四周留 24px，最大宽度 1280px；供应商列表与详情在同一边界内分列。标题到首组 16px，组间 24px，组内 8px，行左右 16px。单行使用 `--form-row-h`，多行、提示词和展开编辑按实际内容增高。换页不改变同级标题和行的起点。
@@ -70,13 +70,13 @@
 - **唯一选择型模态**：二级页通过换页展示而非弹窗，「加入已有系列」选择对话框是全产品唯一的选择型模态。
 - **返回写法**：二级页返回仅有两种写法——T1 用「‹ 父级名」，T2 用「‹」图标按钮；无面包屑链与第二个箭头，Esc 与返回同效并恢复父页滚动位置。
 - **页头搜索**：不设常驻大搜索框；条目超过 20 条的列表在页头提供 32px 搜索图标，点击或按 `Ctrl+F` / `Ctrl+K` 在原位展开为 240px（`--search-open-w`）无边框输入框；20 条及以下不放搜索。
-- **分段与下拉**：2–5 个选项使用分段控件（`SegmentedTabs`，外高 36px `--control-h`，内部选项高 28px `--control-h-tab`）；下拉选择（`Select`，使用 `appearance: base-select` 玻璃浮层）仅用于模型、目标语言等长枚举表单；导航中禁止使用下拉。
+- **分段与下拉**：2–5 个选项使用分段控件（`SegmentedTabs`，外高 34px `--control-h`，内部选项高 26px `--control-h-tab`）；下拉选择（`Select`，使用 `appearance: base-select` 玻璃浮层）仅用于模型、目标语言等长枚举表单；导航中禁止使用下拉。
 - **固定图格与主图上限**：网格列数随窗口宽度增加，图格本身尺寸固定不放大；三种主图均使用 `object-fit: contain`：
   - 固定图格：表情 `120×120`（`--tile-expression`）、立绘 `180×240`（`--tile-portrait-w/h`）、场景/画风样张/插图画廊 `240×135`（`--tile-scene-w/h`）、造型 `90×120`（`--tile-look-w/h`）、画风选择格 `120×90`（`--tile-style-w/h`）、重画选择格 `160×120`（`--tile-redraw-w/h`）、本场画面条高 `64px`（`--tile-strip-h`）、小封面宽 `32px` / 通知 `28px`（`--tile-cover-w` / `--tile-cover-notice-w`）、头像 `24px / 32px`（`--tile-avatar-sm/md`）、比较卡图片高 `220px`（`--compare-image-h`）。
   - 三种主图上限：常规主图与对话预览大图最高 `min(420px, 45vh)`（`--image-max-h`），地点主图最高 `min(360px, 40vh)`（`--image-location-max-h`），素材出错大图按中列剩余空间容纳，最高 `calc(100vh - 360px)`（`--image-error-max-h`）。
 - **系列分组**：书库「我的工程」按系列分组并按卷排列，卡片显示作品自身名称；「导入的作品」按独立安装身份平铺展示，只标版本号。
 - **单控件覆盖**：作品设置中具有全局来源的字段统一使用 `FollowGlobalField` 单控件（三列固定栅格：标签、`[跟随全局 / 本作自定]` 与右侧当前全局值），选自定时展开具体控件，不并排放两个开关。
-- **对话输入条**：常态为单行（36px），随输入增高至 `--composer-max-h`（168px）后内部滚动；点击展开按钮在会话面板内向上增长，最多占面板高度的 50%，不越界、不推移面板。
+- **对话输入条**：常态为单行（34px），随输入增高至 `--composer-max-h`（168px）后内部滚动；点击展开按钮在会话面板内向上增长，最多占面板高度的 50%，不越界、不推移面板。
 - **信息克制与悬停操作**：每页只放一个主操作按钮；默认不写说明副标题或字段下解释，必要背景放 ⓘ 提示；行内操作与图块操作（`TileActions`）平时隐藏，悬停或键盘聚焦时浮现。
 - **「查看原文」入口范围**：「查看原文」入口仅保留在目录审阅与章节相关页面；主要角色、插图、画风等审阅与回看页不设该入口。
 
@@ -96,12 +96,12 @@
 ## 排版与滚动
 
 - **字号阶梯**：仅使用 `--text-10`、`--text-11`、`--text-12`、`--text-13`、`--text-14`、`--text-16`、`--text-18`、`--text-20`、`--text-22`、`--text-24`、`--text-28`、`--text-32` 整数步进。
-- **固定标题层级**：T1 页面主标题 32px / 700（`--text-32`）、`.headline` 24px（`--text-24`）、T2 工作台标题与卡片标题 20px / 700（`--text-20`）、区块标题 18px（`--text-18`）。
-- **正文、控件与长文**：正文、行标题与输入框 14px（`--text-14`），按钮、说明和操作标签 13px（`--text-13`），12px 留给元数据，表格注脚与角标 10–11px；长文阅读 `.prose` 使用 14px / 1.75 倍行高 / 68ch。
+- **固定标题层级**：T1 页面主标题 31px / 700（`--text-32`）、`.headline` 23px（`--text-24`）、T2 工作台标题与卡片标题 19px / 700（`--text-20`）、区块标题 17px（`--text-18`）。
+- **正文、控件与长文**：正文、行标题与输入框 13px（`--text-14`），按钮、说明和操作标签 12px（`--text-13`），元数据、表格注脚与角标均为 12px；长文阅读 `.prose` 使用 13px / 1.75 倍行高 / 68ch。
 - **同级文字同色**：表单字段名、开关名称、列表主名称使用主文字色 `--color-on-surface`、`--text-14`、500；当前值和正文同色、400。辅助说明使用 `--color-on-surface-variant`、`--text-13`、400。不要因行组件、表单范围或所在面板不同，把主标签降为灰字。未选项、禁用态、占位符与警示保留各自语义。
 - **字体族与 CJK 真实字重**：展示标题用 `--font-display`（Manrope + Noto Sans SC/TC/JP），正文用 `--font-body`（Hanken Grotesk + Noto Sans SC/TC/JP），代码与原始数据用 `--font-mono`（文学台词与旁白禁用等宽字体）。中日文加载 400 / 500 / 700 三个真实字重，全局设置 `font-synthesis-weight: none`：**禁止浏览器合成假粗体，禁止使用 `font-weight: 600`**，中文不使用斜体。
 - **小标签与数字**：分区小标题用 `SectionLabel`（12px、500 字重、0.02em 微距）。计数、进度、指标数字统一加 `.tabular-nums` 等宽对齐。
-- **分区独立滚动与禁止系统滚动条**：全项目禁止出现系统默认滚动条。根窗口、侧栏、标题栏、页头固定，**仅内容分区独立滚动**（`<ScrollArea>` / `<Pane>`），通过 `overscroll-behavior: contain` 保证**滚轮不串区**；滚动容器上下边缘带 **16px 滚动渐隐**（`--scroll-fade-size: 16px`，动态计算 `--fade-top` / `--fade-bottom`）。多行输入框使用 `.nl-scroll-hidden` + `<OverlayScrollbar>`，播放器覆盖层同样屏蔽原生滚动条。
+- **分区独立滚动与禁止系统滚动条**：全项目禁止出现系统默认滚动条。根窗口、侧栏、标题栏、页头固定，**仅内容分区独立滚动**（`<ScrollArea>` / `<Pane>`），通过 `overscroll-behavior: contain` 保证**滚轮不串区**；滚动容器上下边缘带 **16px 滚动渐隐**（`--scroll-fade-size: 16px`，动态计算 `--fade-top` / `--fade-bottom`）。键盘移焦避开渐隐区，列表行与图格的焦点环画在边界内，图格选框与焦点分层显示。多行输入框使用 `.nl-scroll-hidden` + `<OverlayScrollbar>`，播放器覆盖层同样屏蔽原生滚动条。
 
 ## 文案原则
 
@@ -126,7 +126,7 @@
 | 分组 | 原语 | 关键规格 |
 | --- | --- | --- |
 | `layout` | `StandardPage`（T1）、`WorkbenchPage`（T2）、`CompactHeader`、`BackLink`、`Panel`、`Pane`、`ReadingColumn`、`StageShell`（T3）、`StageSurface`、`ScrollArea`、`OverlayScrollbar` | T1 居中限宽 1280px；T2 页头 64px + 单块圆角 20px 面板分列（240–420px）独立滚动，阅读宽 720–880px，1440/1600 两断点收起右列；滚轮不串区 + 16px 上下渐隐 |
-| `controls` | `Button`、`buttonClasses`、`IconButton`、`Spinner`、`SegmentedTabs`、`SlidingIndicator`、`ExpandableSearch`、`Field`、`TextInput`、`Textarea`、`NumberInput`、`Slider`、`ColorInput`、`Select`、`CompactSelect`、`Toggle`、`Checkbox`、`FileDrop`（需要真实路径时传 onPick 调宿主选择器，拖入仍走 onFiles）、`Stepper`、`FlowRail`、`FollowGlobalField` | `Button` `md` 36px / `sm` 30px；`IconButton` `md` 32px / `header` 36px / `sm` 28px；`SegmentedTabs` 容器 36px / 选项 28px；`Slider` 支持 `showReadout={false}`（与 `NumberInput` 组合时隐藏自带读数避免重复）；`Checkbox` 16px 方角（`calc(var(--radius-tag) / 2)` = 3px）；`Stepper` 24px 圆形编号（`--stepper-dot-size`）+ 纯文字，无灰底外框；`ExpandableSearch` >20 条出现，展开 240px 无边框；`FollowGlobalField` 单控件切换跟随/自定；`FlowRail` 步骤间以 `flex:1` `--hairline-strong` 横线连接，已完成步灰色 `circle-check`，当前步仅 700 字重无底色 |
+| `controls` | `Button`、`buttonClasses`、`IconButton`、`Spinner`、`SegmentedTabs`、`SlidingIndicator`、`ExpandableSearch`、`Field`、`TextInput`、`Textarea`、`NumberInput`、`Slider`、`ColorInput`、`Select`、`CompactSelect`、`Toggle`、`Checkbox`、`FileDrop`（需要真实路径时传 onPick 调宿主选择器，拖入仍走 onFiles）、`Stepper`、`FlowRail`、`FollowGlobalField` | `Button` `md` 34px / `sm` 28px；`IconButton` `md` 32px / `header` 34px / `sm` 28px；`SegmentedTabs` 容器 34px / 选项 26px；`Slider` 支持 `showReadout={false}`（与 `NumberInput` 组合时隐藏自带读数避免重复）；`Checkbox` 16px 方角（`calc(var(--radius-tag) / 2)` = 3px）；`Stepper` 24px 圆形编号（`--stepper-dot-size`）+ 纯文字，无灰底外框；`ExpandableSearch` >20 条出现，展开 240px 无边框；`FollowGlobalField` 单控件切换跟随/自定；`FlowRail` 步骤间以 `flex:1` `--hairline-strong` 横线连接，已完成步灰色 `circle-check`，当前步仅 700 字重无底色 |
 | `content` | `Card`、`ListRow`、`KvRow`、`SectionLabel`、`StatusWord`、`StatusTag`、`Chip`、`ProgressMeter`、`EmptyState`、`MetaLine`、`Collapse` | `Card` 默认内边距 24px；`ListRow` 最小高 52px；`KvRow` 默认标签宽 88px（`wide` 140px）、最小高 44px；`ProgressMeter` 6px / 4px；`StatusWord` 与 `StatusTag` 分级使用（见下） |
 | `media` | `Tile`（`expression / portrait / scene / look / style / redraw / strip / thumb / cover / avatar`）、`TileGrid`、`TileActions`、`ZoomImage`、`ImageLightbox`、`RoleAvatar`、`WorkCover`、`GradientCover` | 固定图格不随窗口放大；`TileActions` 仅悬停或键盘聚焦出现；`ZoomImage` 与 `ImageLightbox` 支持三种主图上限（420px/45vh、360px/40vh、剩余空间）与 `contain` |
 | `data` | `ChapterNav`、`VolumeList`、`NeedGrid`、`KpiGrid`、`SeriesChart`、`DataTable`、`SortableList`（含 `SortableDragHandle`）、`SelectionToolbar`、`Citation` | `ChapterNav` 全产品唯一卷章场目录（看板/剧本/回看/播放器共用，支持 `divided` 行间 hairline 分隔）；`SortableList` 统一拖动让位；`SelectionToolbar` 选区/批量操作栏；`NeedGrid` 卡片网格单卡限宽 `--pane-w-420`；`SeriesChart` 系列仅用 `--c1…--c6`、图例为 2–3px 圆角方块 |
@@ -139,8 +139,8 @@
   - `StatusTag`：带容器底色与 `--radius-tag` 圆角的标签。仅用于需要明确强调或引起注意的位置（如「待确认」「需要处理」「冲突」「过期」「已停止」或阻断性异常标记）。
 
 - **`layout` 版面原语规格**：
-  - `StandardPage`（T1）：居中限宽 `--container-max`（1280px），页顶 `--space-6`、页头下方 `--space-5`，页头含可选 `BackLink`（单左箭头 + 13px 父级名）、32px / 700 主标题与右侧操作，内容默认由 `ScrollArea` 承载独立滚动（`scroll={false}` 可交由子布局控制）。标题与首个分组、网格左边对齐，不在页面内再套一层边距。
-  - `WorkbenchPage`（T2）：固定 64px `CompactHeader`（可选 36×36 返回图标按钮、20px / 700 标题、单行截断 `context`、分段 `tabs` 与右侧 `actions`）+ 可选流程轨 `rail` + 悬浮 `Panel`（`--radius-shell`、`--surface-sunken`、`--hairline`、`--shadow-glass`，底部默认留 `--space-3` 12px，`barePanel` 可跳过默认面板壳）。
+  - `StandardPage`（T1）：居中限宽 `--container-max`（1280px），页顶 `--space-6`、页头下方 `--space-5`，页头含可选 `BackLink`（单左箭头 + 12px 父级名）、31px / 700 主标题与右侧操作，内容默认由 `ScrollArea` 承载独立滚动（`scroll={false}` 可交由子布局控制）。标题与首个分组、网格左边对齐，不在页面内再套一层边距。
+  - `WorkbenchPage`（T2）：固定 64px `CompactHeader`（可选 34×34 返回图标按钮、19px / 700 标题、单行截断 `context`、分段 `tabs` 与右侧 `actions`）+ 可选流程轨 `rail` + 悬浮 `Panel`（`--radius-shell`、`--surface-sunken`、`--hairline`、`--shadow-glass`，底部默认留 `--space-3` 12px，`barePanel` 可跳过默认面板壳）。
   - `Pane`：支持主列 `'main'`（`flex: 1`，默认 `--surface-raised`，`tone="sunken"` 切换 `--surface-sunken`——重画候选等卡网格主列用它衬出卡片）及 7 档固定宽（`240 / 260 / 280 / 300 / 320 / 340 / 420` 与语义别名 `index / error-actions / nav / aside / inspector / export / form`，均映射到 `--pane-w-*`）；相邻列以 1px `--hairline` 分隔；内边距分 `default`（`--space-5`）/ `compact`（`--space-3`）/ `none`（`0`）；默认内置独立 `ScrollArea`（`scroll={false}` 用于调用方自组合内滚动与固定底栏）；支持 `collapseBelow={1440 | 1600}` 收起与 `collapsedAside` + `collapsedAsideBelow`（默认 `1600`）回流到主列顶部。
   - `ReadingColumn`：居中限宽 `720 / 760 / 820 / 880 / 'board'`，设置 `'form'` 从左侧起排、限宽 `--container-max`，整列空态使用全部可用区域；`fillHeight` 启用满高弹性列。
   - `StageShell`（T3）：默认全屏 `position: fixed; inset: 0`（`--stage-frame` / `--stage-text`），`contained` 切换为容器内相对定位 `100% × 100%`。
@@ -170,9 +170,10 @@
   - `NoticeGroup` 与 `NoticeRow`：铃铛通知浮层内按作品分组的通知列表——`NoticeGroup` 组头放 28px 封面、作品名与 `--color-error` 待处理数，组间以 1px `--hairline` 分隔，`resolvedLabel` + `resolvedChildren` 以 `<details>` 渲染「已处理」折叠区；`NoticeRow` 每行最小高 `--kv-row-h`（44px）透明底、悬停 `--accent-wash`，前置 24px `RoleAvatar` 或自定义 `leading`，标题最多两行且保留完整可访问名称，时间独立显示；`unread` 仅微调字重 500（无状态圆点），`resolved` 弱化。
   - `ConfirmBar`：页内横条确认控件（左 `message` / `detail`，右 `extra` + 取消/确认按钮，支持 `busy` 加载态与 `danger` 危险变体）。
 - **`chat` 会话原语规格**：
-  - `ChatPanel`：右侧 392px（`--chat-width`）不透明实底覆盖面板、圆角外无遮罩；支持 `maximized` 同底色全屏铺满（内容限宽 `--chat-max-content` 居中）、`contained` 内联容器预览与 `overStage` 舞台顶距适配，边缘 `translateX` 进出且 `Esc` 关闭。
-  - `MessageList`：会话消息流，区分 `sender="user | assistant | system"`（system 支持 `kind="tool"` 左对齐带勾选图标的进度行），支持 `role` 头像、诚实来源标注 `originLabel`、引文 `quote`、附件、悬停/聚焦行内操作 `actions`、流式/中断/失败重试尾行（`.tail` / `.tailSpread`）及结构化卡片插槽 `slot`（用户消息 `slot` 自动贴右对齐）；滚动区右内边距预留 `--space-3` 避让悬浮滚动条；用户气泡内引文文字用 `--color-on-primary` 75%（亮/暗均 ≥4.5:1）。
-  - `SessionListItem`：会话切换列表项，左侧独立 `leading` 头像列 + 右侧 `.body` 纵排标题/状态/当前动作/副标题；`[data-active="true"]` 默认提供 `--color-surface-container-highest` 高亮底色、1px `--hairline` 内描边与 700 字重标题。
+  - `ChatPanel`：右侧不透明实底覆盖面板，支持左缘调宽、同底色最大化（正文限宽 `--chat-max-content` 居中，滚动条靠面板右缘）、内联预览和舞台顶距适配。左上头像悬停轻微放大，点击切换成员。右侧「切换会话」顶部提供「＋ 新建会话」，下面只列当前成员在本作中的独立会话，不混入单条发言。Esc 先关闭最上层菜单。
+  - `MessageList`：模型回复为左侧纸面气泡，用户消息为右侧主色气泡。两侧均可选择和复制文字，流式与完成态使用同一套 Markdown 排版。表格、代码块独立横向滚动。连续思考、工具和常规进展合为无底色折叠组，组内按项查看；有公开思考摘要才可展开阅读，仅有用时不重复展示毫秒。交接行显示双方头像、动作和概述。仅决定、成果和需要处理的异常使用卡片。上翻时新消息不抢位置。
+  - 工具详情：收起时只显示操作、对象和数量或状态，不摘录思考正文。分卷大纲以短概述和可展开的章名列表呈现；制作流程先列状态和确认要求，完整步骤与设置按需查看。长文在标题下方单栏通读，不塞进键值表。
+  - `SessionListItem`：成员列表以头像、职务辨认成员；制作会话以任务和对象为标题，手动新建的会话按首次发言命名。按更新时间倒序，已完成会话仍可打开。`[data-active="true"]` 使用 `--color-surface-container-highest` 高亮底色、1px `--hairline` 内描边与 700 字重标题。
   - `Composer`：会话输入条，支持 `variant="default"`（面板卡片）与 `variant="dock"`（工作台底部一体式单行 `--surface-sunken` 输入条，可配 `leading` / `extraActions` / `showAttach`）；单行起自增长至 `--composer-max-h`（168px），`expanded` 在面板内向上展开 ≤ 50% 高且不推移面板边界；内置 `ContextChips`、`AttachmentStrip`、图片粘贴/选文件与 `OverlayScrollbar`，支持 `Enter` 发送、`Shift+Enter` 换行及输入法组合态保护。
   - `ContextChips` 与 `AttachmentStrip`：`ContextChips` 用 `FocusChip` 逐项渲染输入条上方可移除的定位标签（`--radius-tag`，可选 `kind` 分类前缀）；`AttachmentStrip` 为固定 64px（`--tile-strip-h`）方格缩略图条，悬停/键盘聚焦浮出移除按钮，支持 `onPreview` 点击预览。
   - `DecisionCard` 与 `ActionCard`：`DecisionCard` 为门禁/提案决策卡（`StatusTag` 按状态传 `statusTone` 区分着色 + 回执 `receipt` + 外部操作 `actions`）；`ActionCard` 为纯展示交付动作卡（`originLabel` + 文字前后差异 `beforeText / afterText` 或预览图 `beforeImage / afterImage`，单图模式自适应高度贴合 `--radius-media-tile` 圆角且上限 `--compare-image-h`），不含撤销/还原控件。
@@ -218,7 +219,7 @@
 | 工作台列宽 | `--pane-w-240` / `260` / `280` / `300` / `320` / `340` / `420` | `240px`–`420px` | 对应别名 `--pane-w-index` / `error-actions` / `nav` / `aside` / `inspector` / `export` / `form` |
 | 阅读与看板 | `--reading-w-720` / `760` / `820` / `880`、`--board-w` | `720px` / `760px` / `820px` / `880px`、`1120px` | 原文、表单、剧本、画风阅读宽与看板宽 |
 | 行高与控件 | `--row-h` / `--kv-row-h` / `--kv-label-w` / `--kv-label-w-wide` / `--chapter-row-h` / `--chapter-num-w` / `--compact-head-h` | `52px` / `44px` / `88px` / `140px` / `52px` / `22px` / `64px` | 列表行、标签值行、章节行、紧凑页头 |
-| 控件尺寸 | `--control-h` / `--control-h-sm` / `--control-h-tab` / `--icon-btn-size` / `--icon-btn-header-size` / `--nav-row-h` | `36px` / `30px` / `28px` / `32px` / `36px` / `40px` | 按钮、分段项、图标按钮、导航行 |
+| 控件尺寸 | `--control-h` / `--control-h-sm` / `--control-h-tab` / `--icon-btn-size` / `--icon-btn-header-size` / `--nav-row-h` | `34px` / `28px` / `26px` / `32px` / `34px` / `40px` | 按钮、分段项、图标按钮、导航行 |
 | 表单与状态 | `--empty-icon-size` / `--progress-h` / `--progress-h-sm` / `--toggle-w` / `--toggle-h` / `--toggle-knob` / `--checkbox-size` / `--radio-size` / `--color-swatch-size` / `--slider-track-h` / `--stepper-dot-size` / `--stepper-line-h` / `--file-drop-min-h` | `56px` / `6px` / `4px` / `38px` / `22px` / `16px` / `16px` / `16px` / `20px` / `4px` / `24px` / `1px` / `120px` | 空态、进度条、开关、选框、滑杆、步骤条、流程轨、拖放区 |
 | 剧本讨论 | `--script-discussion-directory-h` | `35%` | 小于 1440px 且讨论面板已打开时，目录改排到编辑区上方，占工作台可用高度的 35% |
 | 图表与输入 | `--composer-max-h` / `--chart-h` / `--window-btn-w` | `168px` / `300px` / `46px` | 输入框自增长上限、用量图表高、窗口按钮宽 |

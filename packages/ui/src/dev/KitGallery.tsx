@@ -665,7 +665,10 @@ export function KitGallery() {
 													/>
 												</div>
 											</KvRow>
-											<KvRow label={copy.proofread}>
+											<KvRow
+												label={copy.proofread}
+												className={styles.fieldWide}
+											>
 												<div data-testid="kit-field-proofread">
 													<SegmentedTabs
 														ariaLabel={copy.proofread}

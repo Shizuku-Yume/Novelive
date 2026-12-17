@@ -315,6 +315,46 @@ it('C08 / C21 / R:608：录制回放完成出图和监修，再启动从门禁�
 	)
 })
 
+it('同章并行绘制的两张插图分别定位各自的画师与监修', async () => {
+	await replayScenario(
+		async (h, p) => {
+			for (const id of ['cg-left', 'cg-right']) pending(p, id)
+			await scene(p, '@cg cg-left\n: 雪。 #aaaa\n@cg cg-right\n: 雨。 #bbbb')
+			await plan(h, p)
+			await start(h)
+			const painting = h.events.flatMap((e) =>
+				e.type === 'workflow.assetChanged' && e.payload.status === 'painting'
+					? [e.payload]
+					: [],
+			)
+			const { assets } = await h.call('workflow.chapter.chain', target)
+			expect(assets.map((a) => a.assetId)).toEqual(['cg-left', 'cg-right'])
+			expect(new Set(painting.map((e) => e.sessionId)).size).toBe(2)
+			for (const { assetId, painter, artSupervisor } of assets) {
+				const id = painting.find((e) => e.assetId === assetId)?.sessionId
+				assert(id)
+				expect(painter?.sessionId).toBe(id)
+				expect(artSupervisor?.linkedSessionId).toBe(id)
+				for (const role of ['painter', 'art_supervisor'] as const) {
+					const { session } = await h.call('session.open', {
+						workId,
+						role,
+						anchorKind: 'cg',
+						anchorId: assetId,
+					})
+					expect(session.sessionId).toBe(
+						role === 'painter' ? id : artSupervisor?.sessionId,
+					)
+				}
+			}
+		},
+		(p, _b, mode) => ({
+			...artTransport(p, mode, () => 'draw'),
+			offlineTurn: assistant,
+		}),
+	)
+})
+
 it('K3：会话摘要和时间线按索引翻页，跨会话游标或锚点不能串读', async () => {
 	await replayScenario(async (h, p) => {
 		const producer = await h.call('session.open', {

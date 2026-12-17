@@ -56,6 +56,10 @@ export interface BibleSearchDetails {
 }
 
 export interface BibleWriteDetails {
+	items?: Pick<
+		BibleWriteDetails,
+		'entryId' | 'ok' | 'changed' | 'workRevision' | 'errorMessage'
+	>[]
 	ok: boolean
 	collection: BibleReadCollection
 	entryId?: string

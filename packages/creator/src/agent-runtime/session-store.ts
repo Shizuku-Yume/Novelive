@@ -547,7 +547,10 @@ export async function recoverInterruptedSessions(
 	workId: string,
 	now?: number,
 ): Promise<RecoveredSessionInfo[]> {
-	const running = project.store.listSessions(workId, { status: 'running' })
+	const running = project.store.sessions.listSessions(workId, {
+		status: 'running',
+		includeChildren: true,
+	})
 	const recovered: RecoveredSessionInfo[] = []
 	for (const session of running) {
 		const info = await recoverInterruptedSession(

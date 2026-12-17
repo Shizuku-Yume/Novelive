@@ -29,7 +29,7 @@ export const BIBLE_WRITE_FIELDS: Record<
 	string
 > = {
 	character:
-		'name、major（主要角色 true，配角 false）、firstSeenChapter（首次登场章节编号）；外貌填 appearance.description，视觉锚点和主色填在 appearance 内；造型填 costumes 数组，每项含 id、description、fromChapter',
+		'name、major（主要角色 true，配角 false）、firstSeenChapter（首次登场章节编号）；外貌填 appearance.description，视觉锚点和主色填在 appearance 内；造型填 costumes 数组，每项含 id、description、fromChapter；voice.samples 仅有 2–3 条真实引文时填写，每项如 {"paragraphId":"p0001","quote":"下雨了。"}，段号必须用原文返回的字符串，不是数字',
 	location: 'name、description',
 	relation: 'from、to（已保存的角色编号）、description',
 	timeline: 'chapterId（目录中的章节编号）、event（单个事件的文本）',
@@ -41,7 +41,8 @@ export const BIBLE_WRITE_FIELDS: Record<
 }
 
 export const BIBLE_WRITE_DESCRIPTION = [
-	'写入或更新设定集，每次 entry 只提交一条记录（大纲章节按章节列表填写），不把多条设定记录嵌套成列表。除分卷大纲外，entry 必须包含稳定的 id（小写字母、数字、下划线或连字符），以及下列类别对应的字段。更新已有条目可只提交 id 和修改的字段。',
+	'写入或更新设定集，单条用 entry，同一 collection 的多条记录优先放在顶层 entries 数组，二选一。分卷大纲只用 entry。每条设定必须包含稳定的 id（小写字母或数字开头，可含下划线或连字符），更新已有条目只需 id 和改动字段。按顺序逐条保存，只修正失败项，不要重发整批。',
+	'示例：{"collection":"timeline","entries":[{"id":"rain","chapterId":"ch0001","event":"骤雨"},{"id":"sail","chapterId":"ch0001","event":"启航"}]}',
 	...Object.entries(BIBLE_WRITE_FIELDS).map(
 		([collection, fields]) => `${collection}：${fields}。`,
 	),

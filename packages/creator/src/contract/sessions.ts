@@ -25,6 +25,7 @@ import {
 	uiCardSchema,
 } from './refs'
 import { messageFocusSchema } from './routes'
+import { sourceCitationSchema } from './source'
 
 export const sessionStatuses = [
 	'idle',
@@ -84,6 +85,7 @@ export const sessionSummarySchema = obj({
 	anchorKind: anchorKindSchema,
 	anchorId: nonEmptyId,
 	linkedSessionId: nullable(str()),
+	delegation: opt(obj({ summary: str({ minLength: 1 }) })),
 	title: str(),
 	status: sessionStatusSchema,
 	origin: sessionOriginSchema,
@@ -102,7 +104,57 @@ export const sessionAttachmentDtoSchema = obj({
 	name: opt(str()),
 })
 
+const handoffEndpoint = obj({ role: crewRoleSchema, sessionId: nonEmptyId })
+export const handoffSchema = obj({
+	kind: oneOf(['dispatch', 'report', 'proposal', 'workflow']),
+	from: handoffEndpoint,
+	to: handoffEndpoint,
+	summary: str({ minLength: 1, pattern: '\\S' }),
+})
+const toolActivitySchema = obj({
+	kind: oneOf(['read', 'write', 'sync']),
+	layout: oneOf([
+		'steps',
+		'outline',
+		'media',
+		'source',
+		'list',
+		'changes',
+		'fields',
+		'report',
+	]),
+	cardKind: opt(
+		oneOf([
+			'tool_result',
+			'sync_notice',
+			'review',
+			'asset_preview',
+			'proposal',
+		]),
+	),
+	title: str(),
+	proposalId: opt(nonEmptyId),
+	rows: arr(
+		obj({
+			label: str(),
+			value: opt(str()),
+			language: opt(str()),
+			step: opt(
+				obj({
+					index: int({ minimum: 1 }),
+					role: crewRoleSchema,
+					gate: oneOf(['manual', 'auto', 'disabled']),
+				}),
+			),
+			citation: opt(sourceCitationSchema),
+			cachePath: opt(str()),
+		}),
+	),
+})
+
 export const sessionEntrySchema = obj({
+	handoff: opt(handoffSchema),
+	activity: opt(toolActivitySchema),
 	requestedMode: opt(requestedModeSchema),
 	...messageContext,
 	...activityFields,
@@ -118,6 +170,7 @@ export const sessionEntrySchema = obj({
 	text: opt(str()),
 	displaySummary: opt(str()),
 	thinkingDurationMs: opt(int({ minimum: 0 })),
+	thinkingSummary: opt(str()),
 	attachments: opt(arr(sessionAttachmentDtoSchema)),
 	isError: opt(bool()),
 	card: opt(uiCardSchema),
@@ -191,6 +244,7 @@ export const sessionCommands = {
 	'session.list': {
 		input: obj({
 			workId,
+			linkedSessionId: opt(nonEmptyId),
 			role: opt(crewRoleSchema),
 			status: opt(sessionStatusSchema),
 			statuses: opt(arr(sessionStatusSchema)),
@@ -206,6 +260,10 @@ export const sessionCommands = {
 			groupCounts: arr(obj({ role: crewRoleSchema, count: int() })),
 			nextCursor: nullable(str()),
 		}),
+	},
+	'session.create': {
+		input: obj({ workId, role: crewRoleSchema }),
+		output: obj({ session: sessionSummarySchema }),
 	},
 	'session.get': {
 		input: obj({

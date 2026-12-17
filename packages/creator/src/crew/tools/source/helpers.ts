@@ -58,6 +58,8 @@ export function translateSourceError(error: unknown, fallback: string): string {
 	}
 	if (error instanceof DomainProjectError) {
 		switch (error.code) {
+			case 'conflict':
+				return error.message
 			case 'not_found':
 				return '找不到指定的作品或章节记录，请核对编号后重试。'
 			case 'invalid_document':

@@ -64,6 +64,15 @@
 	gap: var(--space-1);
 }
 
+/* 按图形实际占幅选择 SVG 尺寸，不让按钮内边距压缩图标或随 viewBox 缩放描边。 */
+.composer[data-variant="default"] .line > button > svg {
+	flex: none;
+}
+
+.composer[data-variant="default"] .line > button > svg > * {
+	vector-effect: non-scaling-stroke;
+}
+
 .textareaShell {
 	position: relative;
 	display: flex;
@@ -89,6 +98,11 @@
 	color: inherit;
 	font-size: var(--text-14);
 	line-height: 1.6;
+}
+
+.composer[data-variant="default"] .textarea {
+	padding-block: calc((var(--control-h) - 1lh) / 2);
+	padding-inline-end: var(--space-3);
 }
 
 .composer[data-variant="dock"] .line {

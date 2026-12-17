@@ -1,6 +1,6 @@
 import { sanitizeUserFacingError } from '../../agent-runtime'
 import type { CrewQueueSnapshotDto } from '../../contract/queue'
-import { supersedeAssetTask } from '../../domain/assets'
+import { assetCardLabel, supersedeAssetTask } from '../../domain/assets'
 import {
 	assessTasks,
 	duringProduction,
@@ -12,8 +12,10 @@ import {
 	queueEntry,
 	requestTask,
 	resumeIntent,
+	resumePoints,
 	startTask,
 	stopIntent,
+	unverifiedImageRequests,
 } from '../../domain/execution'
 import { type DomainProject, DomainProjectError } from '../../domain/project'
 import { duringChain } from '../../domain/script'
@@ -62,6 +64,8 @@ type Waiter = { workId?: string; resolve: () => void }
 
 export class ProductionSlotQueue {
 	private readonly works = new Set<string>()
+	// 没有排队意图的作品也可能在手动画图后出现孤立请求；观察不等于排队。
+	private readonly unqueued = new Set<string>()
 	private readonly listeners = new Set<
 		(snapshot: ProductionQueueSnapshot) => void
 	>()
@@ -86,12 +90,16 @@ export class ProductionSlotQueue {
 			!s.productionRequested &&
 			!s.manualStop &&
 			!s.resumeRequired
-		)
+		) {
+			this.unqueued.add(workId)
 			return
+		}
+		this.unqueued.delete(workId)
 		this.works.add(workId)
 		this.sequence = Math.max(this.sequence, s.order ?? 0)
 	}
 	private bind(workId: string) {
+		this.unqueued.delete(workId)
 		this.works.add(workId)
 		const p = this.project(workId)
 		const s = intent(p, workId)
@@ -133,7 +141,7 @@ export class ProductionSlotQueue {
 	}
 	private projectStatus(id: string) {
 		const p = this.project(id)
-		const entry = queueEntry(p, id, this.isActive(id))
+		const entry = queueEntry(p, id, this.isActive(id), assetCardLabel)
 		if (p.store.getWork(id)?.status !== entry.state)
 			p.store.updateWorkStatus(id, entry.state)
 		return entry
@@ -201,7 +209,8 @@ export class ProductionSlotQueue {
 		if (
 			!saved.productionRequested &&
 			!saved.manualStop &&
-			!saved.resumeRequired
+			!saved.resumeRequired &&
+			!resumePoints(p, workId).some((ref) => ref.resultUnknown)
 		)
 			requestTask(p, productionDemand(workId))
 		this.boost(workId)
@@ -239,7 +248,15 @@ export class ProductionSlotQueue {
 	}
 	async resume(workId: string, chapterId?: string, signal?: AbortSignal) {
 		signal?.throwIfAborted()
-		const p = this.bind(workId)
+		const p = this.project(workId)
+		const requests = resumePoints(p, workId).filter((ref) => ref.resultUnknown)
+		if (
+			requests.length &&
+			(!assessTasks(p, workId).resumable ||
+				(chapterId && requests.some((ref) => ref.chapterId === chapterId)))
+		)
+			return false
+		this.bind(workId)
 		const review = openReviewRecovery(p, workId, chapterId)
 		if (review) {
 			const waiting = { workId, controller: new AbortController() }
@@ -276,6 +293,7 @@ export class ProductionSlotQueue {
 	async remove(workId: string) {
 		if (this.active?.workId === workId)
 			await this.hardStop(workId, '作品工程已释放')
+		this.unqueued.delete(workId)
 		const removed = this.works.delete(workId)
 		this.publish()
 		return removed
@@ -302,13 +320,22 @@ export class ProductionSlotQueue {
 			: undefined
 	}
 	getEntry(workId: string) {
-		return this.works.has(workId)
-			? queueEntry(this.project(workId), workId, this.isActive(workId))
-			: undefined
+		const queued = this.works.has(workId)
+		if (!queued && !this.unqueued.has(workId)) return
+		const project = this.project(workId)
+		if (!queued && !unverifiedImageRequests(project, workId).size) return
+		const entry = queueEntry(
+			project,
+			workId,
+			this.isActive(workId),
+			assetCardLabel,
+		)
+		if (queued || entry.resumeRefs.some((ref) => ref.resultUnknown))
+			return entry
 	}
 	getSnapshot(): ProductionQueueSnapshot {
-		const entries = [...this.works]
-			.map((id) => queueEntry(this.project(id), id, this.isActive(id)))
+		const entries = [...this.works, ...this.unqueued]
+			.flatMap((id) => this.getEntry(id) ?? [])
 			.sort(
 				(a, b) =>
 					Number(a.manualStop) - Number(b.manualStop) ||

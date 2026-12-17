@@ -37,7 +37,6 @@ test('production settings extend a legacy config without changing its model slot
 		const custom = {
 			style: '短句，克制留白。',
 			constraints: '不要出现现代网络用语。',
-			sampling: { temperature: 0.7, topP: 0.9, maxOutputTokens: 2048 },
 			replacements: [
 				{
 					name: '清理思考标签',
@@ -64,15 +63,9 @@ test('production settings extend a legacy config without changing its model slot
 		})
 		expect(await reopened.resolveWriterDefaults()).toEqual(custom)
 		expect(await reopened.get()).not.toHaveProperty('models.fast.apiKey')
+		const retired = { ...custom, sampling: { maxOutputTokens: 1 } }
 		await expect(
-			reopened.update({
-				production: {
-					writer: {
-						...custom,
-						sampling: { temperature: 3 },
-					},
-				},
-			}),
+			reopened.update({ production: { writer: retired } }),
 		).rejects.toMatchObject({ code: 'invalid_config' })
 		expect(await reopened.resolveWriterDefaults()).toEqual(custom)
 		await expect(

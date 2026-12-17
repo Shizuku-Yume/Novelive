@@ -1,9 +1,7 @@
 import {
 	arr,
 	bool,
-	int,
 	nullable,
-	num,
 	obj,
 	oneOf,
 	opt,
@@ -34,16 +32,9 @@ import { roleDisplayName } from './crew-sync'
 export type WriterReplacementRule =
 	import('../../contract/config-schema').WriterReplacement
 
-export interface WriterSamplingConfig {
-	temperature?: number | null
-	topP?: number | null
-	maxOutputTokens?: number | null
-}
-
 export interface WriterConfigSnapshot {
 	style: string
 	constraints: string
-	sampling?: WriterSamplingConfig
 	replacements: WriterReplacementRule[]
 }
 
@@ -51,9 +42,6 @@ function configFields(config: WriterConfigSnapshot) {
 	return {
 		文风设定: config.style,
 		约束说明: config.constraints,
-		温度: String(config.sampling?.temperature ?? '默认'),
-		核采样: String(config.sampling?.topP ?? '默认'),
-		输出上限: String(config.sampling?.maxOutputTokens ?? '默认'),
 		后处理替换规则: config.replacements
 			.map(
 				(rule, index) =>
@@ -158,18 +146,9 @@ const writerReplacementInputSchema = obj({
 	enabled: opt(bool()),
 })
 
-const writerSamplingInputSchema = obj({
-	temperature: opt(nullable(num({ minimum: 0, maximum: 2 }))),
-	topP: opt(nullable(num({ minimum: 0, maximum: 1 }))),
-	maxOutputTokens: opt(
-		nullable(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-	),
-})
-
 const writerConfigWriteSchema = obj({
 	style: opt(str()),
 	constraints: opt(str()),
-	sampling: opt(writerSamplingInputSchema),
 	replacements: opt(arr(writerReplacementInputSchema)),
 })
 
@@ -184,46 +163,7 @@ interface WriterConfigWriteDetails {
 const DEFAULT_WRITER_CONFIG: WriterConfigSnapshot = {
 	style: '',
 	constraints: '',
-	sampling: {},
 	replacements: [],
-}
-
-function validateSampling(
-	sampling: WriterSamplingConfig | undefined,
-): string | null {
-	if (!sampling) {
-		return null
-	}
-	if (sampling.temperature !== undefined && sampling.temperature !== null) {
-		if (
-			!Number.isFinite(sampling.temperature) ||
-			sampling.temperature < 0 ||
-			sampling.temperature > 2
-		) {
-			return '采样温度必须在 0 到 2 之间。'
-		}
-	}
-	if (sampling.topP !== undefined && sampling.topP !== null) {
-		if (
-			!Number.isFinite(sampling.topP) ||
-			sampling.topP < 0 ||
-			sampling.topP > 1
-		) {
-			return '核采样阈值必须在 0 到 1 之间。'
-		}
-	}
-	if (
-		sampling.maxOutputTokens !== undefined &&
-		sampling.maxOutputTokens !== null
-	) {
-		if (
-			!Number.isInteger(sampling.maxOutputTokens) ||
-			sampling.maxOutputTokens < 1
-		) {
-			return '最大输出 Token 数（maxOutputTokens）必须为正整数。'
-		}
-	}
-	return null
 }
 
 function errorToolResult<T>(message: string, details: T) {
@@ -699,8 +639,7 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 	>({
 		name: 'writer_config_read',
 		label: '读取编剧配置',
-		description:
-			'读取总编剧的文风设定、创作约束、采样参数及后处理正则替换规则。',
+		description: '读取总编剧的文风设定、创作约束及后处理正则替换规则。',
 		parameters: writerConfigReadSchema,
 		executionMode: 'parallel',
 		replay: 'safe',
@@ -743,29 +682,10 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 					kind: 'tool_result',
 					status: 'running',
 					title: '正在读取编剧配置',
-					summary: '正在加载文风、采样参数与替换规则…',
+					summary: '正在加载文风与替换规则…',
 				}
 			}
 			const { config } = result.details
-			const samplingParts: string[] = []
-			if (
-				config.sampling?.temperature !== undefined &&
-				config.sampling.temperature !== null
-			) {
-				samplingParts.push(`温度 ${config.sampling.temperature}`)
-			}
-			if (
-				config.sampling?.topP !== undefined &&
-				config.sampling.topP !== null
-			) {
-				samplingParts.push(`核采样 ${config.sampling.topP}`)
-			}
-			if (
-				config.sampling?.maxOutputTokens !== undefined &&
-				config.sampling.maxOutputTokens !== null
-			) {
-				samplingParts.push(`最大输出 ${config.sampling.maxOutputTokens}`)
-			}
 			return {
 				kind: 'tool_result',
 				status: 'success',
@@ -779,13 +699,6 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 					{
 						label: '约束说明',
 						value: sanitizeCardText(config.constraints || '无额外约束'),
-					},
-					{
-						label: '采样参数',
-						value:
-							samplingParts.length > 0
-								? samplingParts.join('，')
-								: '使用模型默认值',
 					},
 					{
 						label: '后处理替换',
@@ -802,8 +715,7 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 	>({
 		name: 'writer_config_write',
 		label: '更新编剧配置',
-		description:
-			'更新总编剧的文风设定、约束条件、采样参数（temperature/topP/maxOutputTokens）以及后处理正则替换规则。',
+		description: '更新总编剧的文风设定、约束条件以及后处理正则替换规则。',
 		parameters: writerConfigWriteSchema,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -819,15 +731,6 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 					'当前会话未挂载编剧配置存储，无法保存文风或正则替换配置。',
 					{ config: DEFAULT_WRITER_CONFIG, proposalId: '', changedFields: [] },
 				)
-			}
-
-			const samplingError = validateSampling(params.sampling)
-			if (samplingError) {
-				return errorToolResult(samplingError, {
-					config: DEFAULT_WRITER_CONFIG,
-					proposalId: '',
-					changedFields: [],
-				})
 			}
 
 			if (params.replacements) {
@@ -854,10 +757,6 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 				patch.constraints = params.constraints
 				changedFields.push('约束说明')
 			}
-			if (params.sampling !== undefined) {
-				patch.sampling = params.sampling
-				changedFields.push('采样参数')
-			}
 			if (params.replacements !== undefined) {
 				patch.replacements = params.replacements
 				changedFields.push('后处理替换规则')
@@ -870,9 +769,6 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 			): WriterConfigSnapshot => ({
 				...before,
 				...patch,
-				...(patch.sampling && {
-					sampling: { ...before.sampling, ...patch.sampling },
-				}),
 			})
 			const updated = await ctx.writerConfigStore.update(applyConfig, {
 				signal,
@@ -937,7 +833,7 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 					kind: 'tool_result',
 					status: 'running',
 					title: '正在更新编剧配置',
-					summary: '正在校验正则规则与采样参数…',
+					summary: '正在校验正则规则…',
 				}
 			}
 			const { details } = result

@@ -1,13 +1,14 @@
 import type { RoleSessionRuntime } from '../../../agent-runtime'
-import { approveImageRetry } from '../../../domain/assets'
+import { approveImageRetry, assetCardLabel } from '../../../domain/assets'
 import {
 	ExecutionStore,
 	type ModelRequest,
-	productionOwnerJoin,
+	pendingRequests,
 	readModelRequest,
+	recoveryEntries,
 	resolveModelRequest,
 } from '../../../domain/execution'
-import { upsertItem } from '../../../domain/items'
+import { finishItem, upsertItem } from '../../../domain/items'
 import { type DomainProject, DomainProjectError } from '../../../domain/project'
 import { reviewRecoveryKind } from '../review-recovery'
 
@@ -106,66 +107,73 @@ export function indexInterruptions(
 	running: ReadonlySet<string> = new Set(),
 ) {
 	const db = project.database
-	const interrupted = db
-		.prepare(`SELECT e.execution_id,e.task_id,e.session_id,e.task_kind,e.input_ref,owner.task_id AS production_task,r.request_key,r.verification_unavailable
-    FROM task_execution e ${productionOwnerJoin}
-    LEFT JOIN model_request r ON r.execution_id=e.execution_id AND r.state='unknown' AND r.retry_approved_at IS NULL
-    WHERE e.work_id=? AND e.status='interrupted'`)
-		.all(workId)
-	for (const row of interrupted) {
-		const knownTask = row.production_task !== null
-		const unknown = row.request_key !== null
-		if (knownTask && running.has(String(row.execution_id)))
-			db.prepare(
-				"UPDATE work SET resume_required=1,status=CASE WHEN manual_stop THEN 'paused' ELSE 'needs_attention' END WHERE work_id=?",
-			).run(workId)
-		if (!knownTask && !unknown) continue
-		if (
-			!unknown &&
+	for (const id of running) {
+		db.prepare(`UPDATE work SET resume_required=1,status=CASE WHEN manual_stop THEN 'paused' ELSE 'needs_attention' END
+		WHERE work_id=? AND EXISTS(SELECT 1 FROM task_execution WHERE work_id=? AND execution_id=? AND status='interrupted' AND task_kind IS NOT NULL)`).run(
+			workId,
+			workId,
+			id,
+		)
+	}
+	for (const { ref, ownerTask, request } of recoveryEntries(
+		project,
+		workId,
+		pendingRequests(project, workId, assetCardLabel),
+	)) {
+		const { executionId, chapterId } = ref
+		const sessionId = ref.sessionId ?? undefined
+		if (request) {
+			db.prepare(`UPDATE crew_item SET status='resolved' WHERE work_id=? AND source_kind='interruption'
+			AND source_id IN (?,?) AND status='open'`).run(
+				workId,
+				executionId,
+				request.owner?.id ?? null,
+			)
+		} else if (
 			db
 				.prepare(
 					"SELECT 1 FROM crew_item JOIN json_each(blocked_ids) WHERE work_id=? AND source_kind=? AND status IN ('open','in_progress') AND value=?",
 				)
-				.get(workId, reviewRecoveryKind, row.task_id)
+				.get(workId, reviewRecoveryKind, ref.taskId)
 		)
 			continue
-		const id = String(unknown ? row.request_key : row.execution_id)
-		const sessionId = row.session_id ? String(row.session_id) : undefined
-		const chapterId = (
-			JSON.parse(String(row.input_ref)) as { chapterId?: string }
-		).chapterId
-		const reason = unknown
-			? row.verification_unavailable
-				? '暂时无法核实供应方凭据，模型结果不明'
-				: '模型结果不明'
+		const id = ref.requestKey ?? executionId
+		const reason = request
+			? [
+					ref.requestLabel,
+					request.row.unavailable
+						? '暂时无法核实供应方凭据，模型结果不明'
+						: '模型结果不明',
+				]
+					.filter(Boolean)
+					.join(' · ')
 			: '制作中断'
-		const existing = db
-			.prepare(
-				'SELECT reason,status FROM crew_item WHERE work_id=? AND item_id=?',
-			)
-			.get(workId, id)
-		if (existing?.reason === reason && existing.status === 'open') continue
+		const impact = !request
+			? '从本次执行继续。'
+			: ref.reason === 'unbound_image'
+				? '未找到原制作任务，确认后只解除这张图的重试限制。'
+				: '未核实交付前不会自动重发。'
 		upsertItem(project, {
 			workId,
 			itemId: id,
-			sourceKind: unknown ? 'request' : 'interruption',
+			sourceKind: request ? 'request' : 'interruption',
 			sourceId: id,
 			status: 'open',
 			priority: 2,
 			createdAt: Date.now(),
-			blockingScope: unknown && knownTask ? 'task' : 'none',
-			blockedIds: [String(row.production_task ?? row.task_id)],
-			target: { kind: 'execution', id: String(row.execution_id), revision: 1 },
+			blockingScope: request && ownerTask ? 'task' : 'none',
+			blockedIds: [ownerTask ?? ref.taskId],
+			target: { kind: 'execution', id: executionId, revision: 1 },
 			reason,
-			impact: unknown ? '未核实交付前不会自动重发。' : '从本次执行继续。',
+			impact,
 			ownerRoute: {
 				workId,
 				itemId: id,
-				view: sessionId ? 'session' : 'queue',
+				view: request?.retryable || !sessionId ? 'queue' : 'session',
 				sessionId,
 				chapterId,
 			},
-			actions: [unknown ? (knownTask ? 'retry' : 'review') : 'resume'],
+			actions: [request ? (request.retryable ? 'retry' : 'review') : 'resume'],
 			sessionId,
 			chapterId,
 		})
@@ -190,7 +198,7 @@ export async function recoverProduction(
 	)
 	const requests = db
 		.prepare(`SELECT r.request_key FROM model_request r JOIN task_execution e USING(execution_id)
- WHERE e.work_id=? AND r.state!='rejected' AND r.retry_approved_at IS NULL AND e.status IN ('running','interrupted') ORDER BY r.rowid`)
+ WHERE e.work_id=? AND r.state!='rejected' AND r.retry_approved_at IS NULL AND (e.status IN ('running','interrupted') OR r.state IN ('unknown','requested','accepted')) ORDER BY r.rowid`)
 		.all(workId)
 	const deliveries: ModelRequest[] = []
 	for (const row of requests) {
@@ -219,13 +227,16 @@ export async function requestExplicitRetry(
 	const db = project.database
 	return project.locks.withLock(`request:${requestKey}`, async () => {
 		const valid = () =>
-			db
-				.prepare(`SELECT owner.execution_id AS owner_id FROM model_request r JOIN task_execution e USING(execution_id)
-   ${productionOwnerJoin} WHERE e.work_id=? AND e.execution_id=? AND r.request_key=? AND r.state='unknown'
-  AND e.status='interrupted' AND r.retry_approved_at IS NULL AND owner.execution_id IS NOT NULL`)
-				.get(workId, executionId, requestKey)
+			pendingRequests(project, workId).find(
+				({ row, retryable }) =>
+					retryable &&
+					row.requestKey === requestKey &&
+					row.executionId === executionId &&
+					row.state === 'unknown',
+			)
 		const request = readModelRequest(project, requestKey)
-		if (!request || !valid())
+		const original = valid()
+		if (!request || !original)
 			throw new DomainProjectError(
 				'conflict',
 				'本次请求已处理或不属于该制作执行。',
@@ -234,24 +245,69 @@ export async function requestExplicitRetry(
 		return project.store.runInTransaction(() => {
 			if (checked.state === 'delivered') {
 				applyDelivery(project, workId, checked)
+				indexInterruptions(project, workId)
 				return 'delivered'
 			}
-			const owner = valid()
-			if (!owner)
+			const current = valid()
+			if (
+				!current ||
+				current.owner?.id !== original.owner?.id ||
+				current.row.attemptOwner !== original.row.attemptOwner
+			)
 				throw new DomainProjectError('conflict', '此请求已核实或已提交重试。')
-			// 只授权这个原请求的后继执行，不把旧请求的结果改写成已知拒绝。
-			db.prepare(
-				'UPDATE model_request SET retry_approved_at=? WHERE execution_id=? AND request_key=?',
-			).run(Date.now(), executionId, requestKey)
-			db.prepare(
-				"UPDATE crew_item SET status='resolved' WHERE work_id=? AND source_kind='request' AND source_id=?",
-			).run(workId, requestKey)
-			approveImageRetry(
+			const { row, owner } = current
+			if (
+				!db
+					.prepare(
+						"SELECT 1 FROM crew_item WHERE work_id=? AND source_kind='request' AND source_id=?",
+					)
+					.get(workId, requestKey)
+			)
+				indexInterruptions(project, workId)
+			// 批次已经结束时，只排回原尝试；没有尝试的主视觉接续原制作，孤图不新开整作。
+			if (row.attemptOwner)
+				approveImageRetry(
+					project,
+					workId,
+					requestKey,
+					row.targetId,
+					row.attemptOwner,
+				)
+			const next = row.attemptOwner
+				? db
+						.prepare(
+							`SELECT e.execution_id FROM asset_attempt a JOIN task_execution e USING(work_id,execution_id)
+							WHERE a.work_id=? AND a.asset_id=? AND a.request_key=? AND e.task_kind='asset'
+							AND e.target_id=a.asset_id AND e.status IN ('queued','held','interrupted')`,
+						)
+						.get(workId, row.targetId, requestKey)?.execution_id
+				: owner?.id
+			if (row.attemptOwner && !next)
+				throw new DomainProjectError('conflict', '这张图的原制作任务已变化。')
+			const { changes } = db
+				.prepare(`UPDATE model_request SET retry_approved_at=? WHERE execution_id=? AND request_key=?
+				AND state='unknown' AND retry_approved_at IS NULL`)
+				.run(Date.now(), executionId, requestKey)
+			if (!changes)
+				throw new DomainProjectError('conflict', '此请求已核实或已提交重试。')
+			finishItem(
 				project,
 				workId,
 				requestKey,
-				request.targetId,
-				String(owner.owner_id),
+				'resolved',
+				next
+					? {
+							workId,
+							view: 'queue',
+							resultRef: { kind: 'execution', id: String(next), revision: 1 },
+						}
+					: undefined,
+			)
+			if (!next) return 'unbound'
+			if (!row.attemptOwner && row.assetId === row.targetId && row.sessionId)
+				project.store.setSessionInputHash(row.sessionId, null)
+			db.prepare('UPDATE work SET production_requested=1 WHERE work_id=?').run(
+				workId,
 			)
 			return 'retry'
 		})

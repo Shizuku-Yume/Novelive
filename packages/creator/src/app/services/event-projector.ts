@@ -74,6 +74,8 @@ export function stripRawErrorFromCard(
 	const unknown =
 		execution?.resultUnknown &&
 		(card.error?.code === 'network_error' ||
+			card.error?.code === 'request_timeout' ||
+			card.error?.code === 'invalid_output' ||
 			card.error?.code === 'service_unavailable' ||
 			card.error?.code === 'rate_limited')
 	const actions = card.actions?.map((action) => {
@@ -100,6 +102,10 @@ export function stripRawErrorFromCard(
 	const sanitizedError: StructuredRuntimeErrorDto | undefined = card.error
 		? {
 				code: card.error.code,
+				...(card.error.statusCode ? { statusCode: card.error.statusCode } : {}),
+				...(card.error.operation ? { operation: card.error.operation } : {}),
+				...(card.error.target ? { target: card.error.target } : {}),
+				...(card.error.step ? { step: card.error.step } : {}),
 				title: card.error.title,
 				message: card.error.message,
 				suggestion: card.error.suggestion,
@@ -138,6 +144,9 @@ export function resolveCardDisplayText(
 			? {
 					fields: card.fields.map((field) => ({
 						...field,
+						...(card.kind === 'member_card'
+							? { label: resolve(field.label) }
+							: {}),
 						value: resolve(field.value),
 					})),
 				}
@@ -146,6 +155,13 @@ export function resolveCardDisplayText(
 			? {
 					error: {
 						...card.error,
+						...(card.error.operation
+							? { operation: resolve(card.error.operation) }
+							: {}),
+						...(card.error.target
+							? { target: resolve(card.error.target) }
+							: {}),
+						...(card.error.step ? { step: resolve(card.error.step) } : {}),
 						title: resolve(card.error.title),
 						message: resolve(card.error.message),
 						suggestion: resolve(card.error.suggestion),

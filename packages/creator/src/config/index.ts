@@ -47,7 +47,6 @@ export {
 	type TextSlot,
 	textCatalogSchema,
 	type WriterReplacement,
-	type WriterSampling,
 	type WriterSettings,
 } from '../contract/config-schema'
 export {
@@ -69,6 +68,7 @@ export {
 	toolProblems,
 } from './preflight-compute'
 export {
+	dropLegacyWriterSampling,
 	imageModel,
 	type ResolvedRoleBinding,
 	type ResolvedTextModel,

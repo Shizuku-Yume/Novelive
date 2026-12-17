@@ -4,6 +4,20 @@ import { ExecutionStore } from '../execution'
 import { type DomainProject, DomainProjectError } from '../project'
 import { readAnchorRedirect, successorChapterId } from './anchors'
 
+// 普通关联讨论也有 linkedSessionId；仅委派专用的会话命名空间不可续写。
+export function isChildSession(sessionId: string) {
+	return sessionId.startsWith('child:')
+}
+
+export function isManualSession(sessionId: string) {
+	return sessionId.startsWith('manual:')
+}
+
+export function assertParentSession(sessionId: string) {
+	if (isChildSession(sessionId))
+		throw new DomainProjectError('conflict', '子助手会话只读。请在原会话继续。')
+}
+
 export function requireSession(
 	project: DomainProject,
 	workId: string,
@@ -89,6 +103,7 @@ export function retryableTail(
 		interruptedExecutionId?: string
 	},
 ) {
+	assertParentSession(input.sessionId)
 	const session = requireSession(project, input.workId, input.sessionId)
 	const execution = sessionExecution(project, input.sessionId)
 	if (

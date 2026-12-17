@@ -37,28 +37,24 @@ type Choice = Pick<
 	IllustratedSource,
 	'keep' | 'illustrationId' | 'category' | 'note'
 >
+type SourceLocation = { path: string; chapterTitle: string }
 function useIllustrations(data: ReviewData, workId: string) {
 	const { t } = useTranslation('review')
-	const [sources, set] = useState(new Map<string, string>())
-	const [orientations, setOrientations] = useState(
-		new Map<string, 'portrait' | 'landscape' | 'unreadable'>(),
-	)
+	const [sources, set] = useState(new Map<string, SourceLocation>())
+	const [unreadable, setUnreadable] = useState(new Set<string>())
 	const { fail } = useJob()
 	useEffect(() => {
 		let live = true
-		const measure = (url: string) => {
-			const { promise, resolve } = Promise.withResolvers<
-				'portrait' | 'landscape' | 'unreadable'
-			>()
+		const readable = (url: string) => {
+			const { promise, resolve } = Promise.withResolvers<boolean>()
 			const img = new Image()
-			img.onload = () =>
-				resolve(img.naturalHeight > img.naturalWidth ? 'portrait' : 'landscape')
-			img.onerror = () => resolve('unreadable')
+			img.onload = () => resolve(true)
+			img.onerror = () => resolve(false)
 			img.src = url
 			return promise
 		}
 		const source = async () => {
-			const paths = new Map<string, string>()
+			const paths = new Map<string, SourceLocation>()
 			const rows = data.canvas.illustrations ?? []
 			const ids = new Set(rows.map((x) => x.illustrationId))
 			let cursor: string | undefined
@@ -70,30 +66,30 @@ function useIllustrations(data: ReviewData, workId: string) {
 				})
 				for (const p of page.items)
 					for (const img of p.images)
-						if (img.cachePath) {
-							paths.set(img.contentRef.contentId, img.cachePath)
+						if (img.cachePath && ids.has(img.contentRef.contentId)) {
+							paths.set(img.contentRef.contentId, {
+								path: img.cachePath,
+								chapterTitle: p.chapterTitle,
+							})
 							ids.delete(img.contentRef.contentId)
 						}
 				if (!page.nextCursor) break
 				cursor = page.nextCursor
 			}
-			const measured = new Map<
-				string,
-				'portrait' | 'landscape' | 'unreadable'
-			>()
+			const failed = new Set<string>()
 			await Promise.all(
 				rows.map(async (row) => {
 					const path =
-						paths.get(row.illustrationId) ??
+						paths.get(row.illustrationId)?.path ??
 						data.canvas.items.find((x) => x.assetId === row.illustrationId)
 							?.cachePath
-					if (!path) return
-					measured.set(row.illustrationId, await measure(thumbnail(path)))
+					if (!path || !(await readable(thumbnail(path))))
+						failed.add(row.illustrationId)
 				}),
 			)
 			if (live) {
 				set(paths)
-				setOrientations(measured)
+				setUnreadable(failed)
 			}
 		}
 		void source().catch(fail)
@@ -104,7 +100,7 @@ function useIllustrations(data: ReviewData, workId: string) {
 	return (data.canvas.illustrations ?? []).map((row, i) => {
 		const id = row.illustrationId
 		const path =
-			sources.get(id) ??
+			sources.get(id)?.path ??
 			data.canvas.items.find((x) => x.assetId === id)?.cachePath
 		const url = path && thumbnail(path)
 		const chapter = data.shape.chapters.find(
@@ -116,9 +112,10 @@ function useIllustrations(data: ReviewData, workId: string) {
 			id,
 			url,
 			label: t('插图 {{n}}', { n: i + 1 }),
-			chapter: [volume?.title, chapter?.title].filter(Boolean).join(' · '),
-			portrait: orientations.get(id) === 'portrait',
-			unreadable: orientations.get(id) === 'unreadable',
+			chapter: [volume?.title, chapter?.title ?? sources.get(id)?.chapterTitle]
+				.filter(Boolean)
+				.join(' · '),
+			unreadable: unreadable.has(id),
 		}
 	})
 }
@@ -199,6 +196,22 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 	const focus = images.find((img) => img.id === selectedId) ?? images[0]
 	const current = choices.find((c) => c.illustrationId === focus?.id)
 	const isUnclassified = current?.category === unclassified
+	function categoryLabel(category: string) {
+		switch (category) {
+			case 'character':
+				return t('角色参考')
+			case 'location':
+				return t('地点参考')
+			case 'cg':
+				return t('CG 插画')
+			case 'style':
+				return t('画风参考')
+			case 'other':
+				return t('其他参考')
+			default:
+				return category
+		}
+	}
 	function update(list: Choice[]) {
 		draft.change({
 			illustrations: list.map(({ illustrationId, keep, category, note }) => ({
@@ -257,16 +270,14 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 								</span>
 							)}
 							<TileActions>
-								{!revisit && (
-									<IconButton
-										icon={Pencil}
-										size="sm"
-										variant="secondary"
-										disabled={!draft.content}
-										label={t('分类与说明')}
-										onClick={() => inspect(id, true)}
-									/>
-								)}
+								<IconButton
+									icon={Pencil}
+									size="sm"
+									variant="secondary"
+									disabled={!draft.content}
+									label={t('分类与说明')}
+									onClick={() => inspect(id, true)}
+								/>
 								<IconButton
 									icon={Expand}
 									size="sm"
@@ -290,9 +301,10 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 				<strong>{note}</strong>
 				<span className={s.muted}>{photo.chapter}</span>
 				<span className={s.muted}>
+					{!row.screenedBy && <>{t('待核对')} · </>}
 					{choice.keep ? t('保留') : t('排除')}
 					{choice.category && choice.category !== unclassified && (
-						<> · {display(choice.category, t('未分类'))}</>
+						<> · {display(categoryLabel(choice.category), t('未分类'))}</>
 					)}
 					{row.sceneIds.length > 0 &&
 						t(' · 使用 {{count}} 场', { count: row.sceneIds.length })}
@@ -426,8 +438,7 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 					)}
 
 					<TileGrid cell="scene" gap="lg">
-						{images.filter((photo) => !photo.portrait).map(renderEntry)}
-						{images.filter((photo) => photo.portrait).map(renderEntry)}
+						{images.map(renderEntry)}
 					</TileGrid>
 				</div>
 			</Pane>
@@ -468,13 +479,18 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 							<KvRow label={t('分类')}>
 								{editing ? (
 									<TextInput
-										value={isUnclassified ? '' : current.category}
+										value={
+											isUnclassified ? '' : categoryLabel(current.category)
+										}
 										aria-label={t('分类')}
 										placeholder={isUnclassified ? t('未分类') : t('分类')}
 										onChange={(category) => change({ ...current, category })}
 									/>
 								) : (
-									display(isUnclassified ? '' : current.category, t('未分类'))
+									display(
+										isUnclassified ? '' : categoryLabel(current.category),
+										t('未分类'),
+									)
 								)}
 							</KvRow>
 							{(editing || current.note) && (
@@ -492,25 +508,24 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 								</KvRow>
 							)}
 						</div>
-						{!revisit &&
-							(editing ? (
-								<Button
-									onClick={() => {
-										edit(false)
-										expand(false)
-									}}
-								>
-									{t('完成')}
-								</Button>
-							) : (
-								<Button
-									icon={Pencil}
-									disabled={!draft.content}
-									onClick={() => inspect(focus.id, true)}
-								>
-									{t('分类与说明')}
-								</Button>
-							))}
+						{editing ? (
+							<Button
+								onClick={() => {
+									edit(false)
+									expand(false)
+								}}
+							>
+								{t('完成')}
+							</Button>
+						) : (
+							<Button
+								icon={Pencil}
+								disabled={!draft.content}
+								onClick={() => inspect(focus.id, true)}
+							>
+								{t('分类与说明')}
+							</Button>
+						)}
 					</div>
 				</Pane>
 			)}

@@ -31,6 +31,7 @@ import {
 } from '../../project'
 import { createRegistry } from '../../registry'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
+import { createStyleLibraryStore } from '../../style-library'
 import {
 	clearUsageRecordedListener,
 	setUsageRecordedListener,
@@ -38,6 +39,7 @@ import {
 import { createCrewAppRuntime } from '../runtime'
 import {
 	createCrewModelResolver,
+	createCrewStyleReader,
 	createCrewToolContextFactory,
 } from './crew-bridge'
 import { createEditorSessionManager } from './editor'
@@ -222,6 +224,10 @@ export function createCreatorRuntime(
 		resolveModel: createCrewModelResolver(config),
 		...(replayFetch ? { fetch: replayFetch } : {}),
 		toolContextFactory: createCrewToolContextFactory({
+			listStyles: createCrewStyleReader(
+				createStyleLibraryStore(join(dataDir, 'styles')),
+				cacheDir,
+			),
 			config,
 			onPreferenceChange(workId, revision, planRevision, changedFields) {
 				publish({

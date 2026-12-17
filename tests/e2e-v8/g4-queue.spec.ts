@@ -212,8 +212,38 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 				await expect(page.getByTestId('studio-unknown')).toBeVisible()
 				await expect(button('核对并重试')).toHaveCount(0)
 				await button('去制作队列').click()
-				await unknown.getByRole('button', { name: '核对并重试' }).click()
+				const review = unknown.getByRole('button', { name: '核对并重试' })
+				await expect(unknown).toContainText('主视觉')
+				// F2/F11：从制作台的真实 HashRouter 路由定位，不激活重试，也不清除停止。
+				const locate = async (id: string, key?: string) => {
+					const params = new URLSearchParams({ workId: id })
+					if (key) params.set('requestKey', key)
+					const hash = `#/queue?${params.toString()}`
+					await page.evaluate((value) => {
+						window.location.hash = value
+					}, hash)
+					await page.waitForURL((url) => url.hash === hash)
+				}
 				const dialog = page.getByRole('dialog')
+				const before = await queue()
+				await locate(workId, itemId)
+				await expect(review).toBeFocused()
+				await expect(review).toBeInViewport()
+				await expect(dialog).toHaveCount(0)
+				await locate(secondWorkId)
+				await expect(
+					second
+						.locator('[tabindex="-1"]')
+						.filter({ has: button('第二卷 海港灯影') }),
+				).toBeFocused()
+				await locate(workId, 'no-such-request')
+				await expect(review).not.toBeFocused()
+				await locate(workId)
+				await expect(review).toBeFocused()
+				await expect(dialog).toHaveCount(0)
+				expect(await queue()).toEqual(before)
+				expect(server.requests).toHaveLength(count)
+				await review.click()
 				await expect(dialog).toContainText('重复计费')
 				await expect(dialog).toContainText('继续制作后执行')
 				await shot('g4-unknown')

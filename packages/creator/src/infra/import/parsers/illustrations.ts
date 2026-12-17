@@ -59,8 +59,7 @@ export async function extractBookIllustrations(
 		const chapterOffset = offsets.chapterOffset ?? 0
 		const previewLimit = offsets.previewRemaining ?? ILLUSTRATION_PREVIEW_LIMIT
 		let previewCount = 0
-		for (const [index, location] of book.illustrations.entries()) {
-			const id = `illustration-${idStart + index + 1}`
+		for (const location of book.illustrations) {
 			const fail = (reason: string) =>
 				findings.push({ note: `插图 ${location.archivePath} ${reason}` })
 			const entry = entries.find(
@@ -118,6 +117,8 @@ export async function extractBookIllustrations(
 			// An overlarge thumbnail never costs the illustration itself: the
 			// image is imported either way, the preview simply stays absent.
 			if (preview && preview.length > 256 * 1024) preview = undefined
+			// 下一个文件的 idStart 是已成功导入的数量；跳过坏图不能占号并覆盖后续原图。
+			const id = `illustration-${idStart + illustrations.length + 1}`
 			const cachePath = `source/imports/illustrations/${id}.png`
 			illustrations.push({
 				id,

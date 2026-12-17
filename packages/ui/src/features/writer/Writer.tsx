@@ -1,6 +1,5 @@
 import {
 	type WriterReplacement,
-	type WriterSampling,
 	writerPreparationTools,
 } from '@novelive/creator/contract'
 import {
@@ -30,10 +29,8 @@ import {
 	IconButton,
 	ListRow,
 	Modal,
-	NumberInput,
 	Popover,
 	SegmentedTabs,
-	Slider,
 	SortableDragHandle,
 	SortableList,
 	Spinner,
@@ -89,9 +86,7 @@ export function Writer({
 	const restored = useRef(pending).current
 	const draft = pending ?? selected
 	const [rules, setRules] = useState<Rule[]>([])
-	const [mode, change] = useState<
-		'blocks' | 'materials' | 'regex' | 'sampling'
-	>('blocks')
+	const [mode, change] = useState<'blocks' | 'materials' | 'regex'>('blocks')
 	const [file, open] = useState<'preset' | 'rules'>()
 	const [deleting, ask] = useState(false)
 	const [error, fail] = useState('')
@@ -188,58 +183,11 @@ export function Writer({
 		blocks: t('提示编排'),
 		materials: t('备料'),
 		regex: t('正则'),
-		sampling: t('采样'),
 	}
 	const preset = draft
-	const w = preset?.writerSettings
 	const issue = preset && validate(preset)
 	const changeRule = (item: Rule, patch: Partial<Rule>) =>
 		replace(rules.map((r) => (r === item ? { ...r, ...patch } : r)))
-	function sampleField(
-		key: keyof WriterSampling,
-		label: string,
-		min: number,
-		max: number,
-		step: number,
-		sliderDefault: number,
-		clampMax?: number,
-	) {
-		const current = w?.sampling?.[key] ?? undefined
-		const setVal = (value: number | undefined) => {
-			if (w)
-				update({
-					writerSettings: {
-						...w,
-						sampling: { ...w.sampling, [key]: value ?? null },
-					},
-				})
-		}
-		return (
-			<div className={s.sampleRow}>
-				<span className={s.sampleLabel}>{label}</span>
-				<Slider
-					className={s.sampleSlider}
-					aria-label={label}
-					value={Math.min(max, Math.max(min, current ?? sliderDefault))}
-					min={min}
-					max={max}
-					step={step}
-					showReadout={false}
-					onChange={(value) => setVal(value)}
-				/>
-				<NumberInput
-					className={s.sampleNumber}
-					ariaLabel={label}
-					value={current}
-					placeholder={t('默认')}
-					min={min}
-					max={clampMax}
-					step={step}
-					onChange={setVal}
-				/>
-			</div>
-		)
-	}
 	const toolNotes = {
 		source_read: t('按章节和段落核对原作。'),
 		source_search: t('按词句定位原作中的出处。'),
@@ -249,6 +197,7 @@ export function Writer({
 		script_read_context: t('读取上一章结尾与下一章开头。'),
 		rules_list: t('读取当前适用的创作规则。'),
 		writer_config_read: t('查看当前编剧预设与约束。'),
+		crew_delegate: t('让子助手并行查阅资料，汇总带出处的结论。'),
 	}
 	const selectedTools = preset?.preparationTools ?? writerPreparationTools
 	const addButton = (
@@ -267,9 +216,9 @@ export function Writer({
 		</Button>
 	)
 	return (
-		<div className={preset && w ? s.stack : s.blank} data-testid="writer">
+		<div className={preset ? s.stack : s.blank} data-testid="writer">
 			{error && !file && <Banner kind="error">{error}</Banner>}
-			{!preset || !w ? (
+			{!preset ? (
 				<EmptyState
 					placement="page"
 					icon={Feather}
@@ -394,13 +343,6 @@ export function Writer({
 					{issue && <Banner kind="warning">{issue}</Banner>}
 					{mode === 'blocks' && (
 						<PromptBlocks key={preset.id} preset={preset} update={update} />
-					)}
-					{mode === 'sampling' && (
-						<div className={s.fields}>
-							{sampleField('temperature', t('温度'), 0, 2, 0.05, 0.75, 2)}
-							{sampleField('topP', t('核采样'), 0, 1, 0.05, 0.9, 1)}
-							{sampleField('maxOutputTokens', t('最大输出'), 1, 65536, 1, 1)}
-						</div>
 					)}
 					{mode === 'materials' && (
 						<section className={s.group}>

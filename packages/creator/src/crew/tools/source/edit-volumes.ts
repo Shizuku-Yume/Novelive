@@ -1,4 +1,12 @@
-import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import {
+	arr,
+	int,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import {
 	defineCrewTool,
@@ -10,13 +18,18 @@ import {
 	paragraphDisplayLabel,
 	volumeDisplayLabel,
 } from '../../../domain/assets'
+import { currentGate } from '../../../domain/gates'
 import {
 	bumpOutlineRevision,
+	outlineRevision,
+	prepareOutline,
 	recordOutlineRedirects,
 } from '../../../domain/outline'
 import {
 	type ChapterRecord,
 	chapterResourceLockKey,
+	commitDomainWrite,
+	DomainProjectError,
 } from '../../../domain/project'
 import { remapChapters } from '../../../domain/source'
 import {
@@ -38,8 +51,27 @@ const VOLUME_ACTION_LABELS: Record<string, string> = {
 	move_chapter: '移动章节',
 	split_chapter: '拆分章节',
 	merge_chapters: '合并章节',
+	exclude_chapters: '排除章节',
 	reorder_chapters: '调整章节顺序',
 }
+
+const excludedChapters = arr(
+	obj({
+		volumeId: str({ minLength: 1 }),
+		chapterId: str({ minLength: 1 }),
+		title: str({ minLength: 1 }),
+	}),
+	{
+		minItems: 1,
+		description: '从 source_read 当前清单逐项复制，包含完整原标题。',
+	},
+)
+const producerParams = obj({
+	action: oneOf(['exclude_chapters']),
+	chapters: excludedChapters,
+})
+const excludeDescription =
+	'仅当用户明确要求删除或排除目录项时，先用 source_read 核对卷章和标题，用 exclude_chapters 一次传入全部指定章节（chapters）。目录确认前移除目录项，确认后只取消参与改编；保留原始出处，不向邻章拼接段落。禁止用合并代替删除。'
 
 const sourceEditVolumesParams = obj({
 	action: oneOf([
@@ -47,6 +79,7 @@ const sourceEditVolumesParams = obj({
 		'move_chapter',
 		'split_chapter',
 		'merge_chapters',
+		'exclude_chapters',
 		'reorder_chapters',
 	]),
 	chapterId: opt(str({ minLength: 1 })),
@@ -60,7 +93,99 @@ const sourceEditVolumesParams = obj({
 	secondaryChapterId: opt(str({ minLength: 1 })),
 	mergedTitle: opt(str({ minLength: 1 })),
 	chapterOrder: opt(arr(str({ minLength: 1 }))),
+	chapters: opt(excludedChapters),
 })
+
+async function excludeChapters(
+	{ project, workId, sessionId }: SourceToolsContext,
+	chapters: Static<typeof excludedChapters> | undefined,
+	signal?: AbortSignal,
+) {
+	if (!chapters?.length)
+		throw new DomainProjectError(
+			'conflict',
+			'请从章节清单中指定要排除的卷、章和标题。',
+		)
+	const chapterIds = chapters.map((c) => c.chapterId)
+	if (new Set(chapterIds).size !== chapters.length)
+		throw new DomainProjectError('conflict', '待排除的章节重复，请核对清单。')
+	for (const { volumeId, chapterId, title } of chapters) {
+		const current = project.store.getChapter(workId, chapterId)
+		if (current?.volumeId !== volumeId || current.title !== title)
+			throw new DomainProjectError(
+				'conflict',
+				'待排除章节的卷、章或标题与当前目录不符，请重新读取清单。',
+			)
+	}
+	const confirmed =
+		currentGate(project, workId, 'outline')?.status === 'completed'
+	const layout = await prepareOutline(project, workId, {
+		baseRevisions: [
+			{ workId, outlineRevision: outlineRevision(project, workId) },
+		],
+		...(confirmed
+			? {
+					participation: [
+						{ workId, chapterIds, participatesInAdaptation: false },
+					],
+				}
+			: { changes: [{ workId, kind: 'exclude', chapterIds }] }),
+	})
+	const plan = layout.plans.get(workId)
+	if (
+		!plan ||
+		(confirmed &&
+			plan.before.some(
+				(c) => chapterIds.includes(c.chapterId) && !c.participatesInAdaptation,
+			))
+	)
+		throw new DomainProjectError(
+			'conflict',
+			'所选章节中有已排除的章节，请重新核对清单。',
+		)
+	const remaining = plan.after.filter((c) => c.participatesInAdaptation).length
+	if (!remaining)
+		throw new DomainProjectError('conflict', '请至少保留一章参与改编。')
+	const titles = chapters.map((c) => `「${c.title}」`).join('、')
+	const summaryText = confirmed
+		? `目录已经确认，已取消${titles}参与改编，仍有 ${remaining} 章参与。目录和原文不变。`
+		: `已从目录移除${titles}，目录由 ${plan.before.length} 章变为 ${plan.after.length} 章。保留原始出处，未合并正文。`
+	const { proposal, workRevision } = await commitDomainWrite(project, {
+		files: layout.files,
+		record() {
+			signal?.throwIfAborted()
+			layout.record()
+			const workRevision = project.store.bumpWorkRevision(workId)
+			const { proposal } = recordExecutedAction(project, {
+				workId,
+				sessionId,
+				actionKind: 'source_edit_volumes:exclude_chapters',
+				targetKind: 'work',
+				targetId: workId,
+				targetRevision: workRevision,
+				title: '排除章节',
+				summary: summaryText,
+				change: {
+					kind: 'text',
+					before: titles,
+					after: confirmed ? '不参与改编' : '从目录移除',
+				},
+			})
+			return { proposal, workRevision }
+		},
+	})
+	return {
+		content: [{ type: 'text' as const, text: summaryText }],
+		details: {
+			ok: true,
+			action: 'exclude_chapters',
+			proposalId: proposal.proposalId,
+			workRevision,
+			affectedChapterIds: chapterIds,
+			summaryText,
+		},
+	}
+}
 
 export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 	const sourceEditVolumesTool = defineCrewTool<
@@ -70,14 +195,19 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 		name: 'source_edit_volumes',
 		label: '调整分卷与分章结构',
 		description:
-			'执行章节重命名、跨卷移动、按段落拆分章节、合并相邻章节或重排章节顺序（仅资料员或制片人可用，记录改动前后）。',
-		parameters: sourceEditVolumesParams,
+			ctx.role === 'producer'
+				? excludeDescription
+				: `${excludeDescription}资料员还可重命名、跨卷移动、按段落拆分或重排章节；merge_chapters 仅用于将相邻两章正文合为一章。`,
+		parameters:
+			ctx.role === 'producer' ? producerParams : sourceEditVolumesParams,
 		executionMode: 'sequential',
 		replay: 'never',
 		async execute(_toolCallId, params, signal) {
-			if (ctx.role !== 'archivist' && ctx.role !== 'producer') {
-				const msg =
-					'仅资料员（archivist）或制片人（producer）可执行分卷与分章调整操作，当前角色无权修改原文结构。'
+			if (
+				ctx.role !== 'archivist' &&
+				!(ctx.role === 'producer' && params.action === 'exclude_chapters')
+			) {
+				const msg = '仅资料员可调整分卷与分章结构，制片只能排除章节。'
 				return errorResult(msg, {
 					ok: false,
 					action: params.action,
@@ -95,16 +225,22 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 					params.primaryChapterId,
 					params.secondaryChapterId,
 					...(params.chapterOrder ?? []),
+					...(params.chapters?.map((c) => c.chapterId) ?? []),
 				].filter((id): id is string => id !== undefined)
 				return await ctx.project.locks.withLocks(
 					[
 						`source:${ctx.workId}`,
+						...(params.action === 'exclude_chapters'
+							? [`decision:${ctx.workId}`, `settings:${ctx.workId}`]
+							: []),
 						...affectedChapterIds.map((chapterId) =>
 							chapterResourceLockKey(ctx.workId, chapterId),
 						),
 					],
 					async () => {
 						signal?.throwIfAborted()
+						if (params.action === 'exclude_chapters')
+							return excludeChapters(ctx, params.chapters, signal)
 						const allChapters = ctx.project.store.listChapters(ctx.workId)
 						const findChapter = (id: string) =>
 							allChapters.find((item) => item.chapterId === id)
@@ -903,9 +1039,12 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 					{
 						label: '涉及章节',
 						value: sanitizeCardText(
-							(details.affectedChapterIds ?? [])
-								.map((id) => chapterDisplayLabel(ctx.project, ctx.workId, id))
-								.join('、') || '无',
+							(args.action === 'exclude_chapters'
+								? args.chapters?.map((c) => c.title)
+								: details.affectedChapterIds?.map((id) =>
+										chapterDisplayLabel(ctx.project, ctx.workId, id),
+									)
+							)?.join('、') || '无',
 						),
 					},
 					...(details.workRevision !== undefined

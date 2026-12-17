@@ -1,0 +1,152 @@
+import type { ResumeRef } from '../../contract/queue'
+import type { DomainProject } from '../project'
+import { productionOwnerJoin } from './requests'
+
+type Owner = { id: string; taskId: string; status: string }
+type RequestRow = {
+	requestKey: string
+	targetId: string
+	state: string
+	assetId: string | null
+	attemptOwner: string | null
+	hasReceipt: number
+	unavailable: number
+	title: string | null
+	chapter: string | null
+	chapterId: string | null
+	executionId: string
+	sessionId: string | null
+	taskId: string
+	tailEntryId: string | null
+	resumeRef: string | null
+	reason: string | null
+	lastResult: string | null
+}
+
+// 请求身份永远是原执行 + 请求键。可唤醒的制作却可能在已结束的子执行之外，
+// 或已沿 resumes_execution_id 接续。只沿本作的真实执行关系查找，不猜最近一单。
+function ownerOf(project: DomainProject, workId: string, row: RequestRow) {
+	const db = project.database
+	const owner = db
+		.prepare(`WITH RECURSIVE lineage(id) AS (
+		SELECT ? UNION
+		SELECT json_extract(e.input_ref,'$.productionExecutionId') FROM task_execution e
+			JOIN lineage ON e.execution_id=lineage.id WHERE e.work_id=?
+		UNION SELECT e.execution_id FROM task_execution e JOIN lineage ON e.resumes_execution_id=lineage.id
+			WHERE e.work_id=? AND e.task_kind IS NOT NULL
+	)
+	SELECT execution_id id,task_id taskId,status FROM lineage JOIN task_execution ON execution_id=id
+	WHERE work_id=? AND task_kind IS NOT NULL AND status IN ('interrupted','held','queued','running')
+	LIMIT 1`)
+		.get(row.executionId, workId, workId, workId) as Owner | undefined
+	if (
+		owner ||
+		row.assetId !== 'main_visual' ||
+		row.targetId !== row.assetId ||
+		!row.sessionId
+	)
+		return owner
+	// 旧主视觉没有 asset_attempt。仅同一画师会话实际失败的定调步骤能证明归属。
+	return db
+		.prepare(`SELECT e.execution_id id,e.task_id taskId,e.status
+	FROM workflow_step_state w JOIN task_execution e USING(work_id,execution_id)
+	WHERE w.work_id=? AND w.scope_id=w.work_id AND w.step_id='first_chapter_visual'
+	AND w.status IN ('failed','interrupted','running') AND w.session_id=? AND w.role='painter'
+	AND e.status='interrupted' AND e.task_kind IN ('production','visual')`)
+		.get(workId, row.sessionId) as Owner | undefined
+}
+
+export function pendingRequests(
+	project: DomainProject,
+	workId: string,
+	imageLabel?: (assetId: string) => string,
+) {
+	const rows = project.database
+		.prepare(`SELECT r.request_key requestKey,r.target_id targetId,r.state,
+		nullif(trim(r.provider_ref),'') IS NOT NULL hasReceipt,r.verification_unavailable unavailable,
+		e.execution_id executionId,e.task_id taskId,e.session_id sessionId,e.tail_entry_id tailEntryId,
+		e.interrupt_reason reason,e.result_ref lastResult,e.resume_ref resumeRef,
+		json_extract(e.input_ref,'$.assetId') assetId,json_extract(e.input_ref,'$.chapterId') chapterId,
+		s.title,c.title chapter,a.execution_id attemptOwner
+	FROM model_request r JOIN task_execution e USING(execution_id)
+	LEFT JOIN session s ON s.work_id=e.work_id AND s.session_id=e.session_id
+	LEFT JOIN chapter c ON c.work_id=e.work_id AND c.chapter_id=json_extract(e.input_ref,'$.chapterId')
+	LEFT JOIN asset_attempt a ON a.work_id=e.work_id AND a.asset_id=r.target_id AND a.request_key=r.request_key
+		AND a.status IN ('unknown','interrupted','painting')
+	WHERE e.work_id=? AND e.status!='running' AND r.state IN ('unknown','requested','accepted')
+	AND r.retry_approved_at IS NULL ORDER BY r.rowid`)
+		.all(workId) as unknown as RequestRow[]
+	return rows.map((row) => {
+		const owner = ownerOf(project, workId, row)
+		const image = row.assetId === row.targetId
+		const retryable =
+			owner?.status !== 'running' && Boolean(owner || row.attemptOwner || image)
+		const label = [row.chapter, row.title, image && imageLabel?.(row.targetId)]
+			.filter(Boolean)
+			.join(' · ')
+		const ref: ResumeRef = {
+			taskId: row.taskId,
+			executionId: row.executionId,
+			sessionId: row.sessionId,
+			tailEntryId: row.tailEntryId,
+			resumeRef: row.resumeRef,
+			lastResult: row.lastResult,
+			reason:
+				!owner && !row.attemptOwner && image
+					? 'unbound_image'
+					: !row.hasReceipt
+						? 'no_receipt'
+						: row.reason,
+			...(row.chapterId ? { chapterId: row.chapterId } : {}),
+			requestKey: row.requestKey,
+			resultUnknown: true,
+			...(label ? { requestLabel: label } : {}),
+		}
+		return { row, owner, retryable, ref }
+	})
+}
+
+type PendingRequest = ReturnType<typeof pendingRequests>[number]
+
+// 被子请求拦住的外层不能再出现一个相反的“继续”入口。独立对话仅在原会话核对。
+export function recoveryEntries(
+	project: DomainProject,
+	workId: string,
+	requests = pendingRequests(project, workId),
+): Array<{
+	ref: ResumeRef
+	ownerTask: string | undefined
+	request: PendingRequest | undefined
+}> {
+	const unknown = requests.filter(({ row }) => row.state === 'unknown')
+	const hidden = new Set(
+		unknown.flatMap(({ row, owner }) => [row.executionId, owner?.id]),
+	)
+	const interrupted = project.database
+		.prepare(`SELECT e.execution_id executionId,e.task_id taskId,e.session_id sessionId,
+		e.tail_entry_id tailEntryId,e.interrupt_reason reason,e.result_ref lastResult,e.resume_ref resumeRef,
+		json_extract(e.input_ref,'$.chapterId') chapterId,owner.task_id ownerTask
+	FROM task_execution e ${productionOwnerJoin}
+	WHERE e.work_id=? AND e.status='interrupted' AND owner.execution_id IS NOT NULL
+	AND (e.task_kind IS NOT NULL OR NOT EXISTS (SELECT 1 FROM model_request r
+	WHERE r.execution_id=e.execution_id AND r.retry_approved_at IS NOT NULL))
+	ORDER BY e.interrupted_at,e.rowid`)
+		.all(workId) as unknown as (Omit<ResumeRef, 'chapterId'> & {
+		chapterId: string | null
+		ownerTask: string
+	})[]
+	return [
+		...unknown.map((request) => ({
+			ref: request.ref,
+			ownerTask: request.owner?.taskId,
+			request,
+		})),
+		...interrupted
+			.filter((r) => !hidden.has(r.executionId))
+			.map(({ chapterId, ownerTask, ...ref }) => ({
+				ref: chapterId ? { ...ref, chapterId } : ref,
+				ownerTask,
+				request: undefined,
+			})),
+	]
+}

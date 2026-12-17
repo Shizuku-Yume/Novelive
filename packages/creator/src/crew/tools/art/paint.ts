@@ -21,7 +21,9 @@ import {
 	assetCardLabelNamesFromBible,
 	contentRefForBytes,
 	currentAttempt,
+	type FrozenInput,
 	getAssetCandidate,
+	getAttempt,
 	listAssetReferences,
 	primaryStyle,
 	registerPainterCandidate,
@@ -29,6 +31,7 @@ import {
 } from '../../../domain/assets'
 import { resolveInheritedBible } from '../../../domain/bible'
 import {
+	approvedPaint,
 	startModelRequest,
 	unverifiedImageRequests,
 } from '../../../domain/execution'
@@ -38,6 +41,7 @@ import { assetPrefixOf, validatePaintAssetId } from './directives'
 import { artError, translateArtError } from './errors'
 import {
 	defaultAssetFilePath,
+	manualPaintBase,
 	readOptionalProjectBytes,
 	resolveLocationBaseAssetId,
 	workScope,
@@ -256,7 +260,25 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			)
 			const session = ctx.project.store.getSession(ctx.sessionId)
 			const attempt = currentAttempt(ctx.project, ctx.workId, params.assetId)
-			const frozen = attempt?.input
+			// 同一制作尝试只发一张。显式重试会带入它获准接续的原请求键。
+			if (
+				attempt &&
+				getAttempt(ctx.project, ctx.workId, attempt.attemptId).requestKey !==
+					attempt.requestKey
+			)
+				return artError<ArtPaintDetails>(
+					'本次绘制已发过图片请求，不重复出图。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						referenceCount: 0,
+					},
+				)
+			const retry = attempt
+				? undefined
+				: approvedPaint(ctx.project, ctx.workId, ctx.sessionId, params.assetId)
+			const frozen: Partial<FrozenInput> | undefined =
+				attempt?.input ?? retry?.input
 			// 派生图的类型和基准由计划与本次冻结输入决定，不能随工具参数漂移。
 			let resolvedBaseAssetId =
 				frozen?.baseAssetId ?? existingAsset?.baseAssetId ?? params.baseAssetId
@@ -615,7 +637,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				workId: ctx.workId,
 				sessionId: ctx.sessionId,
 				targetId: params.assetId,
-				resumeImageRequestKey: attempt?.requestKey ?? undefined,
+				resumeImageRequestKey: attempt?.requestKey ?? retry?.requestKey,
 				inputRef: {
 					assetId: params.assetId,
 					assetRevision: targetRevision,
@@ -939,5 +961,22 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			}
 		},
 	})
-	return artPaint
+	const pool = ctx.manualImagePool
+	if (!pool) return artPaint
+	return {
+		...artPaint,
+		executionMode: 'parallel' as const,
+		execute(id: string, params: ArtPaintArgs, signal?: AbortSignal) {
+			const { project, workId } = ctx
+			const { assetId } = params
+			return pool.runManual(
+				project,
+				workId,
+				assetId,
+				manualPaintBase(ctx, params),
+				() => artPaint.execute(id, params, signal),
+				signal,
+			)
+		},
+	}
 }

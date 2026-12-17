@@ -1,0 +1,96 @@
+.content {
+	min-width: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.content :where(h1, h2, h3, h4, h5, h6, p, pre, blockquote, ul, ol) {
+	margin: 0;
+}
+
+.content > :not(:last-child),
+.content blockquote > :not(:last-child) {
+	margin-bottom: var(--space-2);
+}
+
+/* 最后一个流式段落与 MessageList 的竖标同行；代码、表格不继承透明扫光色。 */
+.content:has(> p:global(.ink-shimmer):last-child) {
+	display: contents;
+}
+
+.content > p:global(.ink-shimmer):last-child {
+	display: inline;
+}
+
+.content > :is(p, ul, ol, blockquote) {
+	max-width: var(--prose-max-w);
+}
+
+.content :is(h1, h2, h3, h4, h5, h6) {
+	font-size: var(--text-16);
+	font-weight: 700;
+	line-height: 1.4;
+}
+
+.content :is(h1, h2) {
+	font-size: var(--text-18);
+}
+
+.content :is(p, li, td, th) {
+	white-space: pre-wrap;
+}
+
+.content :is(ul, ol) {
+	padding-inline-start: var(--space-5);
+}
+
+.content blockquote {
+	padding-inline-start: var(--space-3);
+	border-inline-start: var(--space-px-3) solid
+		color-mix(in srgb, currentColor 35%, transparent);
+}
+
+.content a {
+	text-decoration: underline;
+	text-underline-offset: var(--space-px-3);
+}
+
+.content code {
+	font-family: var(--font-mono);
+	font-size: var(--text-13);
+}
+
+.content pre,
+.content :not(pre) > code,
+.content th {
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.content :not(pre) > code {
+	padding-inline: var(--space-1);
+	border-radius: var(--radius-tag);
+}
+
+.content pre {
+	width: max-content;
+	min-width: 100%;
+	border-radius: var(--radius-control);
+	padding: var(--space-2) var(--space-3);
+	line-height: 1.5;
+}
+
+.content table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--text-13);
+	line-height: 1.5;
+	text-align: start;
+}
+
+.content :is(th, td) {
+	min-width: var(--space-8);
+	padding: var(--space-1) var(--space-2);
+	border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+	vertical-align: top;
+}

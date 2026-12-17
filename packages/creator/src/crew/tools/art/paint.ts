@@ -164,6 +164,20 @@ async function readFrozenBytes(ctx: ArtToolsContext, ref: ContentRef) {
 	return bytes
 }
 
+// 并行绘制可能共用同一份快照。只锁定该文件的检查与写入，避免重复替换。
+function savePaintInput(
+	ctx: ArtToolsContext,
+	path: string,
+	bytes: Buffer,
+	signal?: AbortSignal,
+) {
+	return ctx.project.locks.withLock(`paint-input:${path}`, async () => {
+		signal?.throwIfAborted()
+		if (!(await ctx.project.exists(path)))
+			await ctx.project.writeFile(path, bytes, signal)
+	})
+}
+
 async function saveStyleSnapshot(
 	ctx: ArtToolsContext,
 	style: Style | undefined,
@@ -183,8 +197,7 @@ async function saveStyleSnapshot(
 	const prefix = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs/image-style`
 	const ref = contentRefForBytes(prefix, snapshot)
 	ref.path = `${prefix}/${ref.contentId}.json`
-	if (!(await ctx.project.exists(ref.path)))
-		await ctx.project.writeFile(ref.path, snapshot, signal)
+	await savePaintInput(ctx, ref.path, snapshot, signal)
 	return ref
 }
 
@@ -610,9 +623,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				: null
 			if (baseRef && baseImage?.bytes) {
 				baseRef.path = `${inputDir}/image-base/${baseRef.contentId}.webp`
-				if (!(await ctx.project.exists(baseRef.path))) {
-					await ctx.project.writeFile(baseRef.path, baseImage.bytes, signal)
-				}
+				await savePaintInput(ctx, baseRef.path, baseImage.bytes, signal)
 			}
 			const styleSnapshotRef =
 				frozen?.styleSnapshotRef ??

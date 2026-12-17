@@ -13,7 +13,7 @@ import {
 	type Work,
 } from '@novelive/format/model'
 import sharp from 'sharp'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	type ArtImageEngine,
 	checkStepExecutor,
@@ -1501,7 +1501,18 @@ describe('71 首章主要角色造型', () => {
 						formatVersion,
 						entries: [person],
 					})
-				await start(h)
+				const writes = vi.spyOn(DomainProject.prototype, 'writeFile')
+				try {
+					await start(h)
+					if (cast) {
+						const snapshots = writes.mock.calls.filter(([path]) =>
+							path.includes('/inputs/image-style/'),
+						)
+						expect(snapshots).toHaveLength(1)
+					}
+				} finally {
+					writes.mockRestore()
+				}
 				const ids = cast
 					? [
 							'bo/default/neutral',

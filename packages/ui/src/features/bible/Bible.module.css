@@ -34,6 +34,10 @@
 .index > :where(section, nav) > h3 {
 	padding-inline: var(--space-3);
 }
+/* 长段落按实际高度排版，超出面板时由 ScrollArea 滚动。 */
+.main > * {
+	flex-shrink: 0;
+}
 .main h2 {
 	font-size: var(--text-20);
 	font-weight: 700;

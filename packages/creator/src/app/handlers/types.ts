@@ -18,7 +18,7 @@ import type {
 	WorkRoleModelOverrides,
 	WriterConfigSnapshot,
 } from '../../crew'
-import type { CrewRole, DomainProject } from '../../domain'
+import type { CrewRole, DomainProject, WorkStyleLoader } from '../../domain'
 
 import type {
 	CapabilityHandlerModule,
@@ -48,6 +48,7 @@ export interface CrewAppDependencies {
 	verifyModelRequest?: VerifyRequest
 	resolveProjectDir: (workId: string) => Promise<string | null>
 	publishEvent: (envelope: EventEnvelope) => void
+	loadWorkStyle?: WorkStyleLoader
 	readCrewConfig?: () => Promise<CrewConfigLike>
 	resolveModel?: ((
 		role: CrewRole,

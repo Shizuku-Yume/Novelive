@@ -187,9 +187,10 @@ export function indexInterruptions(
 					ref.requestLabel,
 					ref.requestKind === 'text'
 						? '上次回复未完成'
-						: request.row.unavailable
-							? '暂时无法核实供应方凭据，模型结果不明'
-							: '模型结果不明',
+						: (ref.requestDetail ??
+							(request.row.unavailable
+								? '暂时无法核实供应方凭据，模型结果不明'
+								: '模型结果不明')),
 				]
 					.filter(Boolean)
 					.join(' · ')

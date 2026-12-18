@@ -6,12 +6,13 @@ it('F10：只对会话正文允许 Markdown 链接、代码和英文缩写，不
 	for (const body of [
 		'[港口](https://example.org/maps/old_quay)',
 		'[1](https://example.org)',
-		'用 CSS 标出图例',
 		'查看 `shore.name`',
 	]) {
 		expect(displayReply(body)).toBe(body)
 		expect(display(body, '查看了资料')).toBe('查看了资料')
 	}
+	const reason = '图片服务未接受这张图，请检查图像内容和格式（HTTP 400）。'
+	expect(display(reason, '需要处理')).toBe(reason)
 	for (const data of [
 		'{"key":"value"}',
 		'[{"key":"value"}]',

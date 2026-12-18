@@ -473,6 +473,69 @@ it('F22：手动与生产争用同一个槽；批内重复、跨批重复和手�
 	})
 })
 
+it('W1：立绘技术检查未过也登记为候选并保留文件，创作者仍可采用，其他候选文件不删', async () => {
+	await replayScenario(async (h, p, _, mode) => {
+		const person = firstChapterCast(true).find((c) => c.id === 'xiaoman')
+		assert(person)
+		await p.write(
+			projectFiles.character({ level: 'work', volumeId, workId }, person.id),
+			{ formatVersion, entries: [person] },
+		)
+		const { session } = await h.call('session.open', {
+			workId,
+			role: 'painter',
+			anchorKind: 'chapter',
+			anchorId: chapterId,
+		})
+		const tool = createArtPaintTool({
+			project: p,
+			workId,
+			volumeId,
+			sessionId: session.sessionId,
+			role: 'painter',
+			imageEngine: artTransport(p, mode, () => 'draw').imageEngine,
+		})
+		const args = {
+			assetId: 'xiaoman/coat/neutral',
+			kind: 'character' as const,
+			subject: '小满穿外套站立',
+			pose: '双手垂放',
+			mood: '平静',
+		}
+		const results = [
+			await tool.execute('opaque-1', args),
+			await tool.execute('opaque-2', args),
+		]
+		const ids = results.map((r) => String(r.details?.versionId))
+		for (const [i, r] of results.entries()) {
+			expect(r.isError).toBe(true)
+			const c = getAssetCandidate(p, ids[i])
+			assert(c)
+			expect(c.state).toBe('rejected')
+			expect(c.inspectionSummary).toMatch(/^技术检查：/u)
+			expect(await p.exists(c.filePath)).toBe(true)
+		}
+		await h.call('bibleAssets.adoptCandidate', {
+			workId,
+			assetId: args.assetId,
+			candidateId: ids[0],
+			targetRevision: p.store.getAsset(workId, args.assetId)?.revision ?? 0,
+		})
+		expect(p.store.getAsset(workId, args.assetId)?.currentContent).toBeTruthy()
+		const second = getAssetCandidate(p, ids[1])
+		assert(second)
+		expect(await p.exists(second.filePath)).toBe(true)
+		expect(
+			(
+				await h.call('bibleAssets.candidates', {
+					workId,
+					assetId: args.assetId,
+					groupId: second.groupId,
+				})
+			).candidates.map((c) => [c.number, c.reason?.startsWith('技术检查：')]),
+		).toContainEqual([2, true])
+	})
+})
 it('F28：手动 CG 占用唯一槽时，首章主视觉先锁定目标、等空槽再出图', async () => {
 	const release = Promise.withResolvers<void>()
 	let active = 0

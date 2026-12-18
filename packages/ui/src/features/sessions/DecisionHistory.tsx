@@ -14,14 +14,10 @@ export function DecisionHistory({
 	const { t, i18n } = useTranslation('sessions')
 	const { acceptedSelection: selection, history } = result
 	if (!history) return null
-	const { reason, asset, candidateNumber } = history
+	const { reason, asset } = history
 	const { resolvedAt } = proposal
 	const details: string[] = []
 	let choice = asset
-	if (candidateNumber)
-		choice = [asset, t('候选 {{n}}', { n: candidateNumber })]
-			.filter(Boolean)
-			.join(' · ')
 	if (selection && 'illustrations' in selection) {
 		const rows = selection.illustrations
 		const count = rows.filter((r) => r.keep).length

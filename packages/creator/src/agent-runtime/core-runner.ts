@@ -189,7 +189,7 @@ export interface CoreAgentRunResult {
 	stallNudges: number
 }
 
-function extractTextFromToolContent(
+export function extractTextFromToolContent(
 	content: readonly { type: string; text?: string }[] | undefined,
 ): string {
 	if (!content) return ''

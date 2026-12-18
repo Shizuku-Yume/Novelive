@@ -4,7 +4,7 @@ export interface ChildAssignment {
 }
 
 export interface ChildConclusion {
-	sessionId: string
+	sessionId?: string
 	linkedSessionId: string
 	summary: string
 	conclusion?: string
@@ -13,6 +13,7 @@ export interface ChildConclusion {
 
 export interface ChildRole<T> {
 	onStarted?: () => void
+	complete: () => boolean
 	systemPrompt: string
 	tools: readonly T[]
 	refreshRole: () => Promise<Pick<ChildRole<T>, 'systemPrompt' | 'tools'>>

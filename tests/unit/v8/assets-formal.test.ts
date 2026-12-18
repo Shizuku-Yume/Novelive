@@ -387,7 +387,7 @@ describe('正式素材与参考资料', () => {
 			currentContent: result.currentContent,
 		})
 		await checkFormal(result.asset, original)
-		expect(await staged()).toEqual([false, false, true])
+		expect(await staged()).toEqual([true, true, true])
 		expect(changes().filter((event) => event.assetId === night)).toEqual([
 			expect.objectContaining({
 				workId: workA,
@@ -402,7 +402,7 @@ describe('正式素材与参考资料', () => {
 				{ assetId: coat, decision: 'pending' },
 			],
 		})
-		expect((await readAsset(night)).candidateGroupIds).toEqual([])
+		expect((await readAsset(night)).candidateGroupIds).toEqual([groupId])
 		expect((await readAsset(coat)).candidateGroupIds).toEqual([groupId])
 		const closed = await call('bibleAssets.abandonCandidate', {
 			workId: workA,
@@ -446,13 +446,13 @@ describe('正式素材与参考资料', () => {
 			}),
 		).rejects.toMatchObject({ code: 'invalid_state' })
 		expect(await readGroup(groupId)).toEqual(closed)
-		expect(await staged()).toEqual([false, false, false])
+		expect(await staged()).toEqual([true, true, true])
 		expect(hash(await project.readFile(result.asset.filePath))).toBe(
 			hash(original),
 		)
 		const skipped = await readAsset(coat)
 		expect(skipped.asset.currentContent).toBeNull()
-		expect(skipped.candidateGroupIds).toEqual([])
+		expect(skipped.candidateGroupIds).toEqual([groupId])
 		expect(
 			await call('production.resolveAsset', { workId: workA, assetId: coat }),
 		).toBeNull()
@@ -529,8 +529,10 @@ describe('正式素材与参考资料', () => {
 			],
 		})
 		const active = await readAsset(coat)
-		expect(active.candidateGroupIds).toEqual([otherGroup])
-		expect(await project.exists(selected.candidate.filePath)).toBe(false)
+		expect(active.candidateGroupIds).toEqual(
+			expect.arrayContaining([otherGroup, selected.candidate.groupId]),
+		)
+		expect(await project.exists(selected.candidate.filePath)).toBe(true)
 		expect(await project.exists(late.candidate.filePath)).toBe(true)
 		expect(active.asset.currentContent).toEqual(adopted?.currentContent)
 		await checkFormal(active.asset, bytes)
@@ -661,7 +663,7 @@ describe('正式素材与参考资料', () => {
 			variants: [],
 			relations: [],
 			nextCursor: null,
-			candidateGroupIds: [groupId],
+			candidateGroupIds: expect.arrayContaining([groupId]),
 			references: [reference],
 		})
 		expect((await readAsset(day)).asset.currentContent).toEqual(

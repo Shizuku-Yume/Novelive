@@ -130,7 +130,7 @@ export function executionReturn(
  JOIN decision d ON d.work_id=e.work_id AND json_extract(d.execution_ids,'$[0]')=first.execution_id
  JOIN gate_part p ON p.proposal_id=d.proposal_id AND p.target_id=e.target_id AND p.status='returned'
  JOIN workflow_gate g ON g.gate_id=p.gate_id AND g.status!='superseded'
- WHERE e.work_id=? AND e.execution_id=? AND e.task_kind IN ('return','visual') AND d.choice='return'
+ WHERE e.work_id=? AND e.execution_id=? AND e.task_kind IN ('return','visual','repair') AND d.choice='return'
  AND p.result_revision=json_extract(d.target_ref,'$.resultRevision')`)
 		.get(workId, executionId)
 	if (!row) return

@@ -1152,11 +1152,17 @@ describe('agent-crew runtime layer', () => {
 										status === 503
 											? 'Service unavailable'
 											: status === 429
-												? 'Too many requests'
+												? 'Quota exceeded'
 												: 'Unauthorized',
 								},
 							}),
-							{ status, headers: { 'content-type': 'application/json' } },
+							{
+								status,
+								headers: {
+									'content-type': 'application/json',
+									...(status === 429 ? { 'retry-after': '1' } : {}),
+								},
+							},
 						),
 				)
 				const count = status === 401 || status === 403 ? 1 : 3
@@ -1681,12 +1687,18 @@ describe('agent-crew runtime layer', () => {
 				([, init]) => JSON.parse(String(init?.body)).messages,
 			)
 			expect(wire[2]).toEqual(wire[0])
-			const recorded = await loadSessionMessages(reopened, sessionId)
-			expect(
-				recorded.filter(
-					(m) => m.role === 'assistant' && m.stopReason === 'error',
-				),
-			).toHaveLength(2)
+			const failed = reopened.store
+				.listSessionEntries(sessionId)
+				.filter((entry) => {
+					const message = entry.content.message as
+						| { role?: string; stopReason?: string }
+						| undefined
+					return message?.role === 'assistant' && message.stopReason === 'error'
+				})
+			expect(failed).toHaveLength(2)
+			expect(await loadSessionMessages(reopened, sessionId)).not.toContainEqual(
+				expect.objectContaining({ role: 'assistant', stopReason: 'error' }),
+			)
 		})
 
 		it.each(['pending', 'retried', 'consumed', 'stopped'] as const)(

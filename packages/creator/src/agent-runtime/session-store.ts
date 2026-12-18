@@ -447,6 +447,8 @@ export async function loadSessionMessages(
 		if (entry.kind !== 'message' && entry.kind !== 'tool') continue
 		const rawMessage = entry.content.message
 		if (!isPlainRecord(rawMessage)) continue
+		if (rawMessage.role === 'assistant' && rawMessage.stopReason === 'error')
+			continue
 		const message = hydrateSessionContext(
 			await hydrateAgentMessage(project, rawMessage),
 			entry,

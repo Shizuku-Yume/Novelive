@@ -94,7 +94,7 @@ const STEP_DEPS: Record<string, readonly string[]> = {
 function inChapter(step: WorkflowStepDto) {
 	return !PREPARATION.includes(step.stepId)
 }
-function editable(
+export function editable(
 	s: ResolvedWorkflowStepDto,
 	index: number,
 	steps: ResolvedWorkflowStepDto[],
@@ -144,6 +144,23 @@ function editable(
 		confirmCharacters,
 		batchingMode,
 	}
+}
+
+export function workflowEdits(
+	plan: WorkflowPlanDto,
+	saved: WorkflowStepDto[],
+	steps: WorkflowStepDto[],
+	scopeKind: 'work' | 'chapter',
+) {
+	const structure =
+		saved.length !== steps.length ||
+		steps.some((s, i) => s.stepId !== saved[i].stepId)
+	return steps.filter(
+		(step, i) =>
+			(structure && inChapter(step)) ||
+			plan.steps[i]?.sourceScope === scopeKind ||
+			JSON.stringify(saved[i]) !== JSON.stringify(step),
+	)
 }
 
 function validOrder(steps: WorkflowStepDto[]) {
@@ -401,17 +418,10 @@ function Plan({
 			if (pending?.steps) {
 				// 作用域内替换。只有完整的逐章序列才能表达改序和移除继承的检查；
 				// 普通编辑保留本层已存项，不把上层未改的步骤钉死在本章。
-				const structure =
-					saved.length !== steps.length ||
-					steps.some((s, i) => s.stepId !== saved[i].stepId)
-				const changes = steps.filter((s, i) => {
-					if (pending?.preset) return inChapter(s) || prep.includes(s)
-					return (
-						(structure && inChapter(s)) ||
-						plan.steps[i]?.sourceScope === target ||
-						JSON.stringify(saved[i]) !== JSON.stringify(s)
-					)
-				})
+				const changes = pending.preset
+					? steps.filter((s) => inChapter(s) || prep.includes(s))
+					: workflowEdits(plan, saved, steps, target)
+
 				if (changes.length)
 					await call('workflow.update', {
 						...destination,

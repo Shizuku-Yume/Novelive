@@ -97,7 +97,12 @@ export function validateDecision(
 		if (revision !== ref.target.revision) conflict()
 	}
 	if (decision !== 'approve') {
-		if (selection || (decision === 'return' && !input.reason?.trim()))
+		if (
+			selection ||
+			(decision === 'return' &&
+				part?.kind !== 'review_verdict' &&
+				!input.reason?.trim())
+		)
 			conflict('退回时请填写具体意见，不要附带批准选项。')
 		return ref
 	}

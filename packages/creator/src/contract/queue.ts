@@ -33,6 +33,7 @@ export const resumeRefSchema = obj({
 	requestKey: opt(str()),
 	requestKind: opt(oneOf(['text', 'image'])),
 	requestLabel: opt(str()),
+	requestDetail: opt(str()),
 	resultUnknown: opt(bool()),
 })
 export type ResumeRef = Static<typeof resumeRefSchema>

@@ -3,7 +3,6 @@ import { projectFiles } from '@novelive/format/model'
 import type { ObjectRef } from '../../contract/refs'
 import {
 	adoptFormalAssetCandidate,
-	candidateFilesForTarget,
 	decideAssetCandidateTarget,
 	failureTarget,
 	getAssetCandidate,
@@ -51,6 +50,39 @@ function adjustOutline(project: DomainProject, writes: ObjectRef[]) {
 	}
 }
 
+function queueChapterRepair(
+	project: DomainProject,
+	workId: string,
+	chapterId: string,
+	writes: ObjectRef[],
+): ProductionDemand {
+	const chapter = project.store.updateChapterStatus(
+		workId,
+		chapterId,
+		'pending',
+		{
+			published: false,
+			bumpRevision: true,
+		},
+	)
+	writes.push({
+		kind: 'chapter',
+		id: chapterId,
+		chapterId,
+		revision: chapter.revision,
+	})
+	return {
+		...productionDemand(workId),
+		kind: 'repair',
+		targetId: chapterId,
+		inputRef: {
+			chapterId,
+			inputChapterRevision: chapter.revision,
+			upstreamResultRefs: [],
+		},
+	}
+}
+
 function recordOrdinary(
 	project: DomainProject,
 	row: Decision,
@@ -71,26 +103,7 @@ function recordOrdinary(
 		actionKind === 'redo_chapter' ||
 		actionKind === 'downstream_chapter_rework'
 	) {
-		const c = project.store.updateChapterStatus(workId, targetId, 'pending', {
-			published: false,
-			bumpRevision: true,
-		})
-		writes.push({
-			kind: 'chapter',
-			id: targetId,
-			chapterId: targetId,
-			revision: c.revision,
-		})
-		effect.demand = {
-			...demand,
-			kind: 'repair',
-			targetId,
-			inputRef: {
-				chapterId: targetId,
-				inputChapterRevision: c.revision,
-				upstreamResultRefs: [],
-			},
-		}
+		effect.demand = queueChapterRepair(project, workId, targetId, writes)
 	} else if (actionKind === 'resynthesize_volume') {
 		writes.push({
 			kind: 'work',
@@ -310,6 +323,12 @@ function recordGate(
 				'UPDATE work SET outline_draft=NULL,production_requested=0 WHERE work_id=?',
 			)
 			.run(workId)
+	} else if (
+		decision === 'return' &&
+		target.kind === 'chapter' &&
+		(ref.decisionKind === 'checkpoint' || ref.decisionKind === 'playtest')
+	) {
+		effect.demand = queueChapterRepair(project, workId, target.id, writes)
 	} else if (!approved) {
 		for (const groupId of groups)
 			decideAssetCandidateTarget(
@@ -455,13 +474,5 @@ export async function writeDecision(
 		...(outline?.files ?? []),
 		...markFiles,
 	])
-	for (const id of groups)
-		for (const path of candidateFilesForTarget(
-			project,
-			workId,
-			id,
-			ref.target.id,
-		))
-			files.set(path, null)
 	await commitDomainWrite(project, { files, record })
 }

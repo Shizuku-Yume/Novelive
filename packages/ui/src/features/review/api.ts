@@ -6,11 +6,8 @@ import type {
 	DraftKey,
 	OutlineSnapshot,
 } from '@novelive/creator/contract'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { display } from '../../format/display'
-import { humanizeError } from '../../format/errors'
-import { useToast } from '../../kit'
+import { useEffect, useRef, useState } from 'react'
+import { useJob } from '../../hooks/useJob'
 import { openItems } from '../sessions'
 import { call, onCreatorEvent } from '../studio'
 
@@ -21,37 +18,6 @@ export type Section =
 	| 'style'
 	| 'characters'
 export type Workspace = { workId: string; title: string; back: () => void }
-export function useJob() {
-	const [busy, setBusy] = useState(false)
-	const toast = useToast()
-	const { t } = useTranslation('review')
-	const fail = useCallback(
-		(reason: unknown) => {
-			console.error(reason)
-			toast(
-				display(
-					humanizeError(reason).message,
-					t('操作失败，请检查当前版本后重试'),
-				),
-			)
-		},
-		[t, toast],
-	)
-	const run = useCallback(
-		async (task: () => Promise<unknown>) => {
-			setBusy(true)
-			try {
-				await task()
-			} catch (e) {
-				fail(e)
-			} finally {
-				setBusy(false)
-			}
-		},
-		[fail],
-	)
-	return { run, busy, fail }
-}
 export const decisionSection = (kind?: string): Section | undefined => {
 	if (kind === 'outline') return 'outline'
 	if (kind === 'screen_illustrations') return 'illustrations'

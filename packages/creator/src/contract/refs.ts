@@ -244,6 +244,8 @@ export const uiCardSchema = obj({
 	fields: opt(arr(uiCardFieldSchema)),
 	badges: opt(arr(str())),
 	assetIds: opt(arr(str())),
+	// 卡片涉及的候选图（含审核退回、技术检查未过的），界面逐张显示并可直接处理。
+	candidateIds: opt(arr(str())),
 	actions: opt(arr(uiCardActionSchema)),
 	error: opt(structuredRuntimeErrorSchema),
 })

@@ -1,11 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { ContentRef } from '../../contract'
-import {
-	assetResourceLockKey,
-	commitDomainWrite,
-	type DomainProject,
-} from '../project'
+import { assetResourceLockKey, type DomainProject } from '../project'
 import { DomainAssetError } from './webp'
 
 const activeCandidateGroup = new AsyncLocalStorage<{
@@ -107,7 +103,7 @@ function fromRow(row: CandidateRow): AssetCandidate {
 	}
 }
 
-export function pendingCandidatePage(
+export function candidatePage(
 	project: DomainProject,
 	input: {
 		workId: string
@@ -118,7 +114,7 @@ export function pendingCandidatePage(
 	},
 ) {
 	const { workId, assetId, groupId, cursor, limit = 20 } = input
-	requireOpenCandidateTarget(project, workId, groupId, assetId)
+	requireCandidateTarget(project, workId, groupId, assetId)
 	const from = cursor ? getAssetCandidate(project, cursor) : undefined
 	if (
 		cursor &&
@@ -134,7 +130,6 @@ export function pendingCandidatePage(
 		)
 	const rows = project.database
 		.prepare(`SELECT ${candidateFields} FROM asset_candidate c WHERE work_id=? AND asset_id=? AND group_id=?
- AND (state='pending' OR EXISTS (SELECT 1 FROM asset_attempt f JOIN crew_item i ON i.work_id=f.work_id AND i.failed_attempt_id=f.attempt_id WHERE f.work_id=c.work_id AND f.candidate_id=c.candidate_id AND i.status='open'))
  AND (created_at,candidate_id)>(?,?) ORDER BY created_at,candidate_id LIMIT ?`)
 		.all(
 			workId,
@@ -150,6 +145,19 @@ export function pendingCandidatePage(
 		candidates: rows.map(fromRow),
 		nextCursor: more ? rows[limit - 1].candidateId : null,
 	}
+}
+
+export function candidateNumbers(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+): Map<string, number> {
+	const rows = project.database
+		.prepare(
+			'SELECT candidate_id AS candidateId FROM asset_candidate WHERE work_id=? AND asset_id=? ORDER BY created_at,candidate_id',
+		)
+		.all(workId, assetId) as Array<{ candidateId: string }>
+	return new Map(rows.map((row, index) => [row.candidateId, index + 1]))
 }
 export function createAssetCandidateGroup(
 	project: DomainProject,
@@ -241,6 +249,22 @@ export function getAssetCandidateGroup(
 	}
 }
 
+export function requireCandidateTarget(
+	project: DomainProject,
+	workId: string,
+	groupId: string,
+	assetId: string,
+): void {
+	const target = project.database
+		.prepare(
+			'SELECT decision FROM asset_candidate_target WHERE work_id = ? AND group_id = ? AND asset_id = ?',
+		)
+		.get(workId, groupId, assetId)
+	if (!target) {
+		throw new DomainAssetError('candidate_not_found', '候选目标不存在', assetId)
+	}
+}
+
 export function requireOpenCandidateTarget(
 	project: DomainProject,
 	workId: string,
@@ -304,12 +328,21 @@ export function decideAssetCandidateTarget(
 	decision: 'adopted' | 'abandoned',
 	candidateId?: string,
 ): void {
-	requireOpenCandidateTarget(project, workId, groupId, assetId)
+	if (decision === 'adopted')
+		requireCandidateTarget(project, workId, groupId, assetId)
+	else requireOpenCandidateTarget(project, workId, groupId, assetId)
 	project.database
 		.prepare(
 			'UPDATE asset_candidate_target SET decision = ? WHERE work_id = ? AND group_id = ? AND asset_id = ?',
 		)
 		.run(decision, workId, groupId, assetId)
+	// 改采用历史候选时，之前采用的那张回到“未采用”，文件和原因都保留。
+	if (candidateId)
+		project.database
+			.prepare(
+				`UPDATE asset_candidate SET state = 'rejected' WHERE work_id = ? AND asset_id = ? AND state = 'adopted' AND candidate_id <> ?`,
+			)
+			.run(workId, assetId, candidateId)
 	project.database
 		.prepare(
 			`UPDATE asset_candidate SET state = CASE WHEN candidate_id = ? THEN 'adopted' ELSE 'rejected' END
@@ -331,15 +364,41 @@ export function rejectAssetCandidate(
 		.run(feedback, candidateId)
 }
 
-export function candidateFilesForTarget(
+// 用户放弃单张候选：只改这一张的状态和原因，文件、同组其他候选和目标决定都不动。
+export function rejectCandidateByUser(
 	project: DomainProject,
-	workId: string,
-	groupId: string,
-	assetId: string,
-): string[] {
-	return listAssetCandidates(project, workId, assetId)
-		.filter((candidate) => candidate.groupId === groupId)
-		.map((candidate) => candidate.filePath)
+	input: {
+		workId: string
+		assetId: string
+		candidateId: string
+		reason?: string
+	},
+): AssetCandidate {
+	const candidate = getAssetCandidate(project, input.candidateId)
+	if (
+		!candidate ||
+		candidate.workId !== input.workId ||
+		candidate.assetId !== input.assetId
+	)
+		throw new DomainAssetError(
+			'candidate_not_found',
+			'找不到该资产的候选图',
+			input.candidateId,
+		)
+	if (candidate.state === 'adopted')
+		throw new DomainAssetError(
+			'candidate_closed',
+			'这张是当前采用的图，请先采用其他候选',
+			input.candidateId,
+		)
+	const reason = input.reason?.trim()
+	const summary = reason ? `用户放弃：${reason}` : '用户放弃'
+	project.database
+		.prepare(
+			`UPDATE asset_candidate SET state = 'rejected', inspection_summary = ? WHERE candidate_id = ?`,
+		)
+		.run(summary, input.candidateId)
+	return { ...candidate, state: 'rejected', inspectionSummary: summary }
 }
 
 export function abandonAssetCandidateTarget(
@@ -351,20 +410,15 @@ export function abandonAssetCandidateTarget(
 	return project.locks.withLock(
 		assetResourceLockKey(workId, assetId),
 		async () => {
-			await commitDomainWrite(project, {
-				files: candidateFilesForTarget(project, workId, groupId, assetId).map(
-					(path) => [path, null] as const,
+			project.store.runInTransaction(() =>
+				decideAssetCandidateTarget(
+					project,
+					workId,
+					groupId,
+					assetId,
+					'abandoned',
 				),
-				record() {
-					decideAssetCandidateTarget(
-						project,
-						workId,
-						groupId,
-						assetId,
-						'abandoned',
-					)
-				},
-			})
+			)
 			return getAssetCandidateGroup(project, workId, groupId)
 		},
 	)

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { DomainProject, SessionRecord } from '../domain/project'
-import type { ChildRole, RunChildren } from './children-types'
+import type { ChildConclusion, ChildRole, RunChildren } from './children-types'
 import { createConcurrencyPool } from './core-runner'
 import { type CrewTool, sanitizeUserFacingError } from './presentation'
 import { loadSessionMessages } from './session-store'
@@ -56,11 +56,24 @@ export function childRunner(
 		}
 		const pending = tasks.map(({ task, summary }, index) =>
 			pool.run(
-				AsyncLocalStorage.bind(async () => {
+				AsyncLocalStorage.bind(async (): Promise<ChildConclusion> => {
 					const sessionId = `child:${randomUUID()}`
-					const role = await prepare(sessionId, index)
-					signal.throwIfAborted()
 					const linkedSessionId = parent.sessionId
+					let role: ChildRole<CrewTool>
+					try {
+						role = await prepare(sessionId, index)
+					} catch (error) {
+						signal.throwIfAborted()
+						return {
+							linkedSessionId,
+							summary,
+							error: sanitizeUserFacingError(
+								error,
+								'子助手准备失败，未建立会话。',
+							),
+						}
+					}
+					signal.throwIfAborted()
 					const key = createHash('sha256')
 						.update(
 							JSON.stringify([
@@ -104,10 +117,6 @@ export function childRunner(
 						anchorId: sessionId,
 						title: summary,
 					})
-					if (turn?.task_id)
-						project.store.updateSessionStatus(sessionId, 'idle', {
-							progress: { delegateTaskId: turn.task_id, delegateInput: key },
-						})
 					const identity = { sessionId, linkedSessionId, summary }
 					try {
 						const result = await run({
@@ -118,6 +127,10 @@ export function childRunner(
 						})
 						const conclusion = childText(result.lastAssistantMessage)
 						if (!conclusion) return { ...identity, error: '子助手未返回结论。' }
+						if (turn?.task_id && role.complete())
+							project.store.updateSessionStatus(sessionId, 'done', {
+								progress: { delegateTaskId: turn.task_id, delegateInput: key },
+							})
 						return { ...identity, conclusion }
 					} catch (error) {
 						signal.throwIfAborted()

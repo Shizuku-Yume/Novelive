@@ -24,12 +24,31 @@ const NEGATIVE_CLAUSE_RE =
 
 const ENGLISH_NEGATIVE_CLAUSE_RE =
 	/\b(?:no|without|avoid|never|do not|don't)\s+[^.;,\n]*/gi
-export function stripNegativePhrasing(text: string): string {
-	return text
-		.replace(NEGATIVE_CLAUSE_RE, '')
-		.replace(ENGLISH_NEGATIVE_CLAUSE_RE, '')
+
+const NEGATIVE_HEADER_SEGMENT_RE =
+	/(?:negative\s*prompt\s*[:：]|负面提示词\s*[:：]|反向提示词\s*[:：]|--no\s+)[^\n。；;.!！?？]*(?:[。；;.!！?？]|$)/gi
+
+export function stripNegativePhrasingDetailed(text: string): {
+	text: string
+	removed: string[]
+} {
+	const removed: string[] = []
+	const collect = (match: string) => {
+		const fragment = match.trim()
+		if (fragment) removed.push(fragment)
+		return ''
+	}
+	const stripped = text
+		.replace(NEGATIVE_HEADER_SEGMENT_RE, collect)
+		.replace(NEGATIVE_CLAUSE_RE, collect)
+		.replace(ENGLISH_NEGATIVE_CLAUSE_RE, collect)
 		.replace(/\s{2,}/g, ' ')
 		.trim()
+	return { text: stripped, removed }
+}
+
+export function stripNegativePhrasing(text: string): string {
+	return stripNegativePhrasingDetailed(text).text
 }
 
 export function buildAppearanceLock(character: Character): string {

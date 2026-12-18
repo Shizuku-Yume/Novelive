@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { CommandInput } from '../../contract'
 import type { InputRef } from '../../contract/refs'
 import {
@@ -180,10 +182,9 @@ export function preview(
 			if (
 				!c ||
 				c.workId !== workId ||
-				c.state !== 'pending' ||
 				rows.length !== 1 ||
 				c.assetId !== rows[0].targetId ||
-				c.targetRevision !== rows[0].inputRef.assetRevision
+				!existsSync(join(p.root, c.filePath))
 			)
 				invalid('所选候选已过期或不属于这张图。')
 			rows[0].candidateId = candidateId
@@ -369,6 +370,9 @@ export function stillCurrent(
 	)
 		return false
 	const a = p.store.getAsset(workId, assetId)
+	const candidate = t.candidateId
+		? getAssetCandidate(p, t.candidateId)
+		: undefined
 	return (
 		a?.revision === assetRevision &&
 		(!baseAssetId ||
@@ -377,7 +381,11 @@ export function stillCurrent(
 		(a?.kind === 'style' ||
 			primaryStyle(p, workId)?.currentContent?.contentId ===
 				styleRef?.contentId) &&
-		(!t.candidateId || getAssetCandidate(p, t.candidateId)?.state === 'pending')
+		(!t.candidateId ||
+			(candidate !== undefined &&
+				candidate.workId === workId &&
+				candidate.assetId === assetId &&
+				existsSync(join(p.root, candidate.filePath))))
 	)
 }
 export function queueTargets(

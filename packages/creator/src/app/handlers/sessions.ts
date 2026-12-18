@@ -62,6 +62,7 @@ import {
 	isPlainRecord,
 	toProposalDto,
 	toSessionEntryDto,
+	toSessionPageEntryDto,
 	toSessionSummaryDto,
 } from './dto'
 import { activityImages } from './tool-activity'
@@ -601,8 +602,10 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 						input.workId,
 						ctx.copyProjectImageToCache,
 					)
-					const entries = page.entries.map((entry) =>
-						toSessionEntryDto(project, input.workId, entry, images.add),
+					const entries = await Promise.all(
+						page.entries.map((entry) =>
+							toSessionPageEntryDto(project, input.workId, entry, images.add),
+						),
 					)
 					await images.load()
 					const proposals = project.store

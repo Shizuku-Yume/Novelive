@@ -3,23 +3,31 @@ import { Check, Images } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { display } from '../../format/display'
+import { humanizeError } from '../../format/errors'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	CandidateCompare,
 	type CandidateCompareItem,
+	Details,
 	EmptyState,
+	ErrorNotice,
 	Pane,
 	ProgressMeter,
 	StatusWord,
 	WorkbenchPage,
 } from '../../kit'
+import { type PictureData, useLabels } from '../assets'
 import {
 	type Candidate,
+	CandidateActions,
+	CandidateList,
+	candidateLabel,
 	candidates,
-	type PictureData,
-	useLabels,
-} from '../assets'
-import { reviewStyles as s, useJob, type Workspace } from '../review'
+	labelCandidate,
+	refreshAssetCandidates,
+} from '../candidates'
+import { reviewStyles as s, type Workspace } from '../review'
 import { call, onCreatorEvent, thumbnail } from '../studio'
 import layout from './Rework.module.css'
 
@@ -31,9 +39,14 @@ export function Compare({
 	back,
 	data,
 	batchId,
-}: Workspace & { data: PictureData; batchId: string }) {
+	redraw,
+}: Workspace & {
+	data: PictureData
+	batchId: string
+	redraw: (assetId: string, candidateId: string) => void
+}) {
 	const { t } = useTranslation('rework')
-	const { run, busy, fail } = useJob()
+	const { run, busy } = useJob()
 	const { label, uses } = useLabels(data)
 	const [snapshot, set] = useState<{
 		batch: Batch
@@ -42,6 +55,7 @@ export function Compare({
 	const [selected, select] = useState<Record<string, string>>({})
 	const [detail, inspect] = useState<string>()
 	const [version, refresh] = useState(0)
+	const [error, fail] = useState<unknown>()
 	useEffect(() => {
 		let live = true
 		let seq = version
@@ -52,16 +66,6 @@ export function Compare({
 			await Promise.all(
 				batch.targets.map(async (row) => {
 					if (!row.groupId || !row.candidateIds.length) return
-					const state = await call('bibleAssets.candidateGroup', {
-						workId,
-						groupId: row.groupId,
-					})
-					if (
-						!state.targets.some(
-							(t) => t.assetId === row.targetId && t.decision === 'pending',
-						)
-					)
-						return
 					const list = await candidates(workId, row.targetId, row.groupId)
 					options.set(
 						row.targetId,
@@ -69,9 +73,15 @@ export function Compare({
 					)
 				}),
 			)
-			if (live && seq === token) set({ batch, options })
+			if (live && seq === token) {
+				set({ batch, options })
+				fail(undefined)
+			}
 		}
-		const update = () => void read().catch(fail)
+		const update = () =>
+			void read().catch((reason) => {
+				if (live) fail(reason)
+			})
 		const stop = onCreatorEvent(({ event: { type, payload } }) => {
 			if (
 				type === 'crew.reworkChanged' &&
@@ -85,7 +95,7 @@ export function Compare({
 			live = false
 			stop()
 		}
-	}, [workId, batchId, fail, version])
+	}, [workId, batchId, version])
 	const batch = snapshot?.batch
 	const rows = batch?.targets ?? []
 	const errors = rows.filter((x) => x.status === 'failed')
@@ -104,13 +114,19 @@ export function Compare({
 			})
 			refresh((n) => n + 1)
 		})
+	// Closing a target removes it from the pending queue, not from its batch history.
+	const completed = [...(snapshot?.options ?? [])].filter(([, options]) =>
+		options.some((c) => c.decision !== 'pending'),
+	)
+	const closedIds = new Set(completed.map(([id]) => id))
 	const items: CandidateCompareItem[] = rows.flatMap(
 		(row): CandidateCompareItem[] => {
 			const id = row.targetId
 			const target = data.targets.find((x) => x.targetId === id)
 			const asset = data.book.assets.find((a) => a.assetId === id)
 			const options = snapshot?.options.get(id) ?? []
-			if (row.status === 'success' && !options.length) return []
+			if (closedIds.has(id) || (row.status === 'success' && !options.length))
+				return []
 			const current = asset?.cachePath
 			const failed = row.status === 'failed'
 			const pending = row.status === 'success'
@@ -163,11 +179,17 @@ export function Compare({
 									},
 								]
 							: []),
-						...options.map((c, i) => ({
-							id: c.candidateId,
-							src: thumbnail(c.cachePath ?? ''),
-							label: t('候选 {{n}}', { n: i + 1 }),
-						})),
+						...options.flatMap((c) =>
+							c.cachePath
+								? [
+										{
+											id: c.candidateId,
+											src: thumbnail(c.cachePath),
+											label: [labelCandidate(c), candidateLabel(c)].join(' · '),
+										},
+									]
+								: [],
+						),
 					],
 					selectedOptionId: selected[id],
 				},
@@ -189,6 +211,11 @@ export function Compare({
 		}
 	})
 	const active = items.find((x) => x.id === detail)
+	const source =
+		active &&
+		snapshot?.options
+			.get(active.id)
+			?.find((c) => c.candidateId === selected[active.id])
 	const keepable = items.filter(
 		(x) => x.status === 'pending' && x.options.some((o) => o.id === 'current'),
 	)
@@ -201,6 +228,26 @@ export function Compare({
 		onOpenDetail: undefined,
 		footer: (
 			<div className={s.stack}>
+				{source?.reason && <p>{source.reason}</p>}
+				{source && (
+					<CandidateActions
+						workId={workId}
+						assetId={active.id}
+						candidate={source}
+						afterWrite={async () => {
+							select((old) => {
+								const next = { ...old }
+								if (next[active.id] === source.candidateId)
+									delete next[active.id]
+								return next
+							})
+							refresh((n) => n + 1)
+							await refreshAssetCandidates(workId, active.id)
+						}}
+						redraw={(c) => redraw(active.id, c.candidateId)}
+					/>
+				)}
+
 				<h3>{t('使用位置')}</h3>
 				{activeUses.length > 0 ? (
 					<div className={layout.usageGrid}>
@@ -320,7 +367,30 @@ export function Compare({
 			}
 		>
 			<Pane tone="sunken">
-				{!batch ? (
+				{!active && !!completed.length && (
+					<Details summary={t('已处理', { ns: 'assets' })}>
+						<div className={s.stack}>
+							{completed.map(([id, options]) => (
+								<div key={id} className={s.list}>
+									<h3>{label(id)}</h3>
+									<CandidateList
+										workId={workId}
+										assetId={id}
+										rows={options}
+										afterWrite={async () => {
+											refresh((n) => n + 1)
+											await refreshAssetCandidates(workId, id)
+										}}
+										redraw={(c) => redraw(id, c.candidateId)}
+									/>
+								</div>
+							))}
+						</div>
+					</Details>
+				)}
+				{error ? (
+					<ErrorNotice error={{ message: humanizeError(error).message }} />
+				) : !batch ? (
 					<ProgressMeter />
 				) : !items.length ? (
 					<EmptyState

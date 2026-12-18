@@ -17,8 +17,10 @@ import type { InputRef } from '../contract/refs'
 import { runningAction } from '../domain/board'
 import {
 	type ActiveModelRequest,
+	currentProductionExecutionId,
 	ExecutionStore,
 	startModelRequest,
+	terminalPaintInputs,
 } from '../domain/execution'
 import {
 	type ApproveProposalResult,
@@ -38,7 +40,11 @@ import {
 	continuationExecutionIds,
 	loadContinuationTranscript,
 } from './continuation-transcript'
-import { createCoreStreamFn, sumUsage } from './core-runner'
+import {
+	createCoreStreamFn,
+	extractTextFromToolContent,
+	sumUsage,
+} from './core-runner'
 import {
 	AgentRuntimeError,
 	classifyLengthLimit,
@@ -299,17 +305,16 @@ function buildUserMessageFromInput(
 	}
 }
 
-function extractTextFromToolContent(
-	content: readonly { type: string; text?: string }[] | undefined,
-): string {
-	if (!content) return ''
-	const parts: string[] = []
-	for (const block of content) {
-		if (block.type === 'text' && typeof block.text === 'string') {
-			parts.push(block.text)
-		}
-	}
-	return parts.join('\n')
+function terminalPaintResult(toolName: string, details: unknown) {
+	if (toolName !== 'art_paint' || !details || typeof details !== 'object')
+		return false
+	const result = details as Record<string, unknown>
+	return (
+		result.requestUncertain === true ||
+		result.retryExhausted === true ||
+		result.localDeliveryPending === true ||
+		result.desensitizationRequired === true
+	)
 }
 
 function hasProposalDetails(result: unknown): boolean {
@@ -504,23 +509,27 @@ export class RoleSessionRuntime {
 			)
 		}
 
+		const paintOwner =
+			existingSession.role === 'painter'
+				? currentProductionExecutionId(this.project, existingSession.workId)
+				: undefined
 		const executions = new ExecutionStore(this.project)
-		const previous = options.resumeExecutionId
-			? executions.get(options.resumeExecutionId)
-			: undefined
+		const resumeId = options.resumeExecutionId
+		const previous = resumeId ? executions.get(resumeId) : undefined
+		const priorPaint =
+			paintOwner && executions.interruptedTurn(options.sessionId)
+		const inputScope = resumeId
+			? continuationExecutionIds(this.project, options.sessionId, resumeId)
+			: paintOwner && priorPaint
+				? terminalPaintInputs(this.project, priorPaint, paintOwner)
+				: undefined
 		const transcript =
 			options.initialMessages === undefined
 				? await loadContinuationTranscript(
 						this.project,
 						this.project.store.listSessionEntries(options.sessionId),
-						previous
-							? continuationExecutionIds(
-									this.project,
-									options.sessionId,
-									previous.executionId,
-								)
-							: undefined,
-						previous?.executionId,
+						inputScope,
+						resumeId,
 					)
 				: undefined
 		const historyMessages =
@@ -735,6 +744,7 @@ export class RoleSessionRuntime {
 				else agent.steer(message)
 			}
 		}
+		let paintEnded = false
 		const agent: Agent = new Agent({
 			initialState: {
 				systemPrompt: options.systemPrompt,
@@ -792,6 +802,11 @@ export class RoleSessionRuntime {
 			afterToolCall: toolLoopGuard
 				? async (context) => {
 						if (abortController.signal.aborted) return { terminate: true }
+						if (
+							paintOwner &&
+							terminalPaintResult(context.toolCall.name, context.result.details)
+						)
+							return undefined
 						const resultText = extractTextFromToolContent(
 							context.result.content,
 						)
@@ -822,8 +837,17 @@ export class RoleSessionRuntime {
 					}
 				: undefined,
 			// 截断的正文即使能通过剧本校验也不能落稿，工具参数截断也不能触发续轮。
-			finishTurn: (turn, signal) =>
-				modelFailure ? { action: 'end' } : options.finishTurn?.(turn, signal),
+			finishTurn: (turn, signal) => {
+				paintEnded =
+					!!paintOwner &&
+					!signal?.aborted &&
+					turn.toolResults.some((result) =>
+						terminalPaintResult(result.toolName, result.details),
+					)
+				return modelFailure || paintEnded
+					? { action: 'end' }
+					: options.finishTurn?.(turn, signal)
+			},
 		})
 
 		let thinkingMs = 0
@@ -928,7 +952,9 @@ export class RoleSessionRuntime {
 							? {
 									...event.message,
 									stopReason: 'error',
-									content: [],
+									content: event.message.content.filter(
+										(block) => block.type !== 'toolCall',
+									),
 									errorMessage: modelFailure.message,
 									diagnostics: undefined,
 									rawStopReason: undefined,
@@ -1136,27 +1162,6 @@ export class RoleSessionRuntime {
 				})
 			}
 
-			if (stallAbortError) {
-				this.handleFailedRun(
-					existingSession.workId,
-					options.sessionId,
-					existingSession.role,
-					'error',
-					stallAbortError,
-				)
-				throw stallAbortError
-			}
-
-			if (streamStallError) {
-				this.handleFailedRun(
-					existingSession.workId,
-					options.sessionId,
-					existingSession.role,
-					'error',
-					streamStallError,
-				)
-				throw streamStallError
-			}
 			if (isUserAborted) {
 				this.project.store.updateSessionStatus(options.sessionId, 'interrupted')
 				this.streamBus.publishSessionDelta({
@@ -1177,6 +1182,20 @@ export class RoleSessionRuntime {
 				)
 			}
 
+			caughtError =
+				stallAbortError ?? streamStallError ?? caughtError ?? modelFailure
+			const latestSession = this.project.store.getSession(options.sessionId)
+			let point: SessionCheckpoint | undefined
+			if (options.checkpoint && caughtError === undefined) {
+				try {
+					point = await options.checkpoint(
+						latestSession ?? existingSession,
+						lastAssistantMessage,
+					)
+				} catch (error) {
+					caughtError = error
+				}
+			}
 			if (caughtError !== undefined) {
 				const runtimeError =
 					caughtError instanceof AgentRuntimeError
@@ -1195,29 +1214,17 @@ export class RoleSessionRuntime {
 				throw runtimeError
 			}
 
-			if (modelFailure) {
-				this.handleFailedRun(
-					existingSession.workId,
-					options.sessionId,
-					existingSession.role,
-					'error',
-					modelFailure,
-				)
-				throw modelFailure
-			}
-
-			const latestSession = this.project.store.getSession(options.sessionId)
-			const point = await options.checkpoint?.(
-				latestSession ?? existingSession,
-				lastAssistantMessage,
-			)
-			const finalStatus =
-				point?.status ??
-				(latestSession?.status === 'waiting_confirm'
-					? 'waiting_confirm'
-					: 'done')
+			const finalStatus = paintEnded
+				? 'error'
+				: (point?.status ??
+					(latestSession?.status === 'waiting_confirm'
+						? 'waiting_confirm'
+						: 'done'))
 			this.project.store.runInTransaction(() => {
-				executions.deliver(execution.executionId)
+				if (paintEnded) {
+					this.project.store.setSessionInputHash(options.sessionId, null)
+					executions.interrupt(execution.executionId, 'art_paint_terminal')
+				} else executions.deliver(execution.executionId)
 				if (point) {
 					this.project.store.setSessionInputHash(
 						options.sessionId,

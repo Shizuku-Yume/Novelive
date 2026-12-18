@@ -147,8 +147,7 @@ async function prepare(p: DomainProject, key: Key) {
 				!c ||
 				c.workId !== workId ||
 				c.assetId !== assetId ||
-				c.state !== 'pending' ||
-				c.targetRevision !== a.revision
+				!(await p.exists(c.filePath))
 			)
 				invalid('候选或画面基版已更新。')
 			add(

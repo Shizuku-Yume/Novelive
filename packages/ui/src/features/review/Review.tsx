@@ -2,15 +2,10 @@ import type { DecisionRef } from '@novelive/creator/contract'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation } from 'react-router-dom'
+import { useJob } from '../../hooks/useJob'
 import { Button, ErrorNotice, Pane, Skeleton, WorkbenchPage } from '../../kit'
 import type { LibrarySelection } from '../library'
-import {
-	type ReviewData,
-	readReview,
-	type Section,
-	useJob,
-	watchReview,
-} from './api'
+import { type ReviewData, readReview, type Section, watchReview } from './api'
 import { Illustrations } from './Illustrations'
 import { Outline } from './Outline'
 import { Visual } from './Visual'

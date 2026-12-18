@@ -1,5 +1,6 @@
 import { projectFiles } from '@novelive/format/model'
 import {
+	isContentPolicyMessage,
 	type RecoveredSessionInfo,
 	RoleSessionRuntime,
 	type RunRoleSessionResult,
@@ -87,7 +88,7 @@ import {
 	type StepRunRoleTurnInput,
 } from './steps'
 import { customCheckExecutor } from './steps/check/custom'
-import { getLatestEntrySeq } from './steps/helpers'
+import { getLatestEntrySeq, isPlainRecord } from './steps/helpers'
 import { previewWriting, type WriterRequest } from './steps/write'
 
 export type {
@@ -937,6 +938,53 @@ export class CrewWorkflowScheduler {
 							...input.inputRef,
 							workflowRecoveryKey: recoveryKey,
 						}
+			// 口头宣布完成不算交付。先在原会话补交，不重新派发整章。
+			let finishTurn = input.finishTurn
+			const chapterId = input.chapterId
+			if (
+				chapterId &&
+				(stepId === 'chapter_direct' || stepId === 'chapter_review')
+			) {
+				const directing = stepId === 'chapter_direct'
+				const tool = directing ? 'art_direct' : 'review_submit'
+				let reminded = false
+				finishTurn = ({ message, toolResults, newMessages }) => {
+					if (reminded || message.stopReason !== 'stop' || toolResults.length)
+						return
+					const submitted = (messages: typeof newMessages) =>
+						directing
+							? retainedDirectReceipt(messages, chapterId)
+							: messages.some(
+									(m) =>
+										m.role === 'toolResult' &&
+										!m.isError &&
+										(m.toolName === tool ||
+											m.toolName === 'review_return_to_writer') &&
+										isPlainRecord(m.details) &&
+										m.details.chapterId === chapterId &&
+										m.details.ok === true,
+								)
+					if (
+						submitted(newMessages) ||
+						(continuation && submitted(continuation.messages))
+					)
+						return
+					if (
+						message.content.some(
+							(part) =>
+								part.type === 'text' && isContentPolicyMessage(part.text),
+						)
+					)
+						return
+					reminded = true
+					runtime.registry.steer(session.sessionId, {
+						role: 'user',
+						content: `还没收到本章（${chapterId}）的提交结果。请调用 ${tool} 补交，不要重复已完成的操作。`,
+						timestamp: Date.now(),
+					})
+					return { action: 'continue' }
+				}
+			}
 			const result = await runtime.runSession({
 				onStarted: continuation
 					? () => {
@@ -974,7 +1022,7 @@ export class CrewWorkflowScheduler {
 				fetch: this.options.fetch,
 				stallGuard: this.options.stallGuard,
 				chapterId: input.chapterId,
-				finishTurn: input.finishTurn,
+				finishTurn,
 				inputRef,
 				inputHash: input.inputHash,
 				signal,

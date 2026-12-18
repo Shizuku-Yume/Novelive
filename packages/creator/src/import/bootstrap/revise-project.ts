@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import { ImportFailureError, importFailure } from '../../app/import-errors'
 import { createPresetWorkflowSteps } from '../../crew'
-import { auditedTransaction } from '../../domain/project'
+import { contentRefForBytes } from '../../domain/assets'
+import { auditedTransaction, DomainProjectError } from '../../domain/project'
 import { Project, seedImportedWorkInDomainDb } from '../../project'
 import { type WrittenVolumeLayout, writeTxtLayout } from '../txt'
 
@@ -125,6 +126,9 @@ async function reviseProject(
 	// CON-2 顺序：卷合并丢弃的作品必须在 volumes/source/chapters 搬动
 	// 之前就完成释放（blocked + invalidated + 在途加载 settle）。
 	await release?.(ids.slice(volumes.length))
+	const oldVolume = project.database.prepare(
+		'SELECT volume_id FROM work WHERE work_id=?',
+	)
 	let swapped = false
 	let writtenWorks: WrittenVolumeLayout[]
 	try {
@@ -141,6 +145,38 @@ async function reviseProject(
 			settings,
 			signal,
 		})
+		// 核对重写会替换整棵 volumes；沿用作品自己的已选快照，不重新查库。
+		for (const { workId, volumeId } of writtenWorks) {
+			const previousVolumeId = oldVolume.get(workId)?.volume_id
+			if (typeof previousVolumeId !== 'string') continue
+			const previous = projectFiles.work(previousVolumeId, workId)
+			const styleReference = (
+				await project.read({
+					...previous,
+					path: previous.path.replace(/^volumes\//, 'volumes.previous/'),
+				})
+			).styleReference
+			if (!styleReference) continue
+			for (const sample of styleReference.samples) {
+				checkAborted()
+				const { path, contentId } = sample.contentRef
+				const bytes = await project.readFile(
+					path.replace(/^volumes\//, 'volumes.previous/'),
+				)
+				if (contentRefForBytes(path, bytes).contentId !== contentId)
+					throw new DomainProjectError(
+						'conflict',
+						'作品画风样本已变化，请重新选择画风。',
+					)
+				sample.contentRef.path = `volumes/${volumeId}/works/${workId}/assets/style/samples/${contentId}.webp`
+				await project.writeFile(sample.contentRef.path, bytes)
+			}
+			const file = projectFiles.work(volumeId, workId)
+			await project.write(file, {
+				...(await project.read(file)),
+				styleReference,
+			})
+		}
 		checkAborted()
 		auditedTransaction(project.database, () => {
 			remapLayout(project.database, report.structure, layout, ids, writtenWorks)

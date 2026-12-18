@@ -394,5 +394,10 @@
 	"展示卡片": "Show cards",
 	"展示重要成果，查找或重显已有待办卡。": "Show key results or find and reopen a pending card.",
 	"让同职务的子助手并行查阅资料，只返回结论。": "Let subagents in this role check sources in parallel and return only their findings.",
-	"已刷新作品设置，并保留你的输入。核对后再保存。": "Work settings refreshed. Your input was kept. Review the settings and save again."
+	"已刷新作品设置，并保留你的输入。核对后再保存。": "Work settings refreshed. Your input was kept. Review the settings and save again.",
+	"生图后自动审核": "Review images automatically after generation",
+	"关闭自动审核": "Turn off automatic review",
+	"已关闭自动审核": "Automatic review is off",
+	"未找到美术验收步骤": "The art review step was not found.",
+	"已关闭作品层自动审核，当前卷覆盖保持不变": "Automatic review is off at work level. The volume override is unchanged."
 }

@@ -51,7 +51,6 @@ const CONTENT_POLICY_PATTERNS: readonly RegExp[] = [
 const INSUFFICIENT_BALANCE_PATTERNS: readonly RegExp[] = [
 	/insufficient[_ -]?(?:balance|quota|funds|credit|credits)/i,
 	/exceeded your current quota/i,
-	/quota[_ -]?exceeded/i,
 	/out of credits/i,
 	/payment required/i,
 	/billing[_ -]?(?:hard_limit|limit|error|required)/i,
@@ -340,7 +339,8 @@ export function classifyRuntimeError(
 
 	if (
 		primaryStatus === 402 ||
-		INSUFFICIENT_BALANCE_PATTERNS.some((pattern) => pattern.test(combined))
+		INSUFFICIENT_BALANCE_PATTERNS.some((pattern) => pattern.test(combined)) ||
+		(primaryStatus !== 429 && /quota[_ -]?exceeded/i.test(combined))
 	) {
 		return {
 			code: 'insufficient_balance',

@@ -69,6 +69,7 @@ export interface UiCard {
 	fields?: UiCardField[]
 	badges?: string[]
 	assetIds?: string[]
+	candidateIds?: string[]
 	actions?: UiCardAction[]
 	error?: StructuredRuntimeError
 }

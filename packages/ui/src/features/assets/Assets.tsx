@@ -15,15 +15,19 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Navigate, useLocation } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
+import { humanizeError } from '../../format/errors'
+import { useJob } from '../../hooks/useJob'
 import {
 	Banner,
 	Button,
 	Card,
 	EmptyState,
+	ErrorNotice,
 	Pane,
 	Skeleton,
+	Spinner,
 	StatusWord,
 	Textarea,
 	Tile,
@@ -31,14 +35,20 @@ import {
 	ZoomImage,
 	ZoomTile,
 } from '../../kit'
+import {
+	CandidateActions,
+	CandidateList,
+	candidateLabel,
+	labelCandidate,
+	useCandidates,
+} from '../candidates'
 import type { LibrarySelection } from '../library'
-import { resolve, reviewStyles as s, useJob } from '../review'
+import { resolve, reviewStyles as s } from '../review'
 import { useSessions } from '../sessions'
 import { call, onCreatorEvent, thumbnail } from '../studio'
 import a from './Assets.module.css'
 import {
 	type PictureData,
-	useCandidates,
 	useIssueLocations,
 	useLabels,
 	usePictures,
@@ -157,6 +167,7 @@ function Detail({
 }) {
 	const { t } = useTranslation('assets')
 	const { open } = useSessions()
+	const navigate = useNavigate()
 	const { run, busy } = useJob()
 	const { label, uses } = useLabels(data)
 	const locate = useIssueLocations(data, item.workId)
@@ -164,11 +175,12 @@ function Detail({
 	const assetId = target.id
 	const asset = data.book.assets.find((a) => a.assetId === assetId)
 	const picture = data.targets.find((a) => a.targetId === assetId)
-	const candidates = useCandidates(
-		workId,
-		groupId && item.actions.includes('choose_asset') ? assetId : undefined,
-		groupId,
-	)
+	const {
+		rows: candidates,
+		error: candidateError,
+		isLoading: candidatesLoading,
+		refresh: refreshCandidates,
+	} = useCandidates(workId, asset?.assetId)
 	const [chosen, pick] = useState<string | null>()
 	const [mode, change] = useState<Action>()
 	const [text, edit] = useState('')
@@ -184,7 +196,12 @@ function Detail({
 	const candidate =
 		chosen === null
 			? undefined
-			: (candidates.find((c) => c.candidateId === chosen) ?? candidates[0])
+			: (candidates.find((c) => c.candidateId === chosen) ??
+				candidates.findLast(
+					(c) => c.groupId === groupId && c.state !== 'adopted',
+				) ??
+				candidates.findLast((c) => c.state !== 'adopted') ??
+				candidates[0])
 	const choices = mode === 'candidate'
 	const { location, sceneIds, chapterId } = locate(item)
 	const strip =
@@ -297,14 +314,6 @@ function Detail({
 				finish(await call('workflow.asset.skip', binding))
 			else if (action === 'usePlaceholder')
 				finish(await call('workflow.asset.usePlaceholder', binding))
-			else if (groupId && candidate)
-				finish(
-					await call('workflow.asset.adoptCandidate', {
-						...binding,
-						groupId,
-						candidateId: candidate.candidateId,
-					}),
-				)
 			change(undefined)
 			refresh()
 		})
@@ -391,7 +400,10 @@ function Detail({
 			onBack={back}
 			backLabel={t('返回制作台')}
 			actions={
-				!terminal && candidate && !choices ? (
+				!terminal &&
+				asset &&
+				(candidates.length || candidateError || candidatesLoading) &&
+				!choices ? (
 					<Button icon={Images} onClick={() => change('candidate')}>
 						{t('挑选候选 · {{count}}', { count: candidates.length })}
 					</Button>
@@ -466,18 +478,24 @@ function Detail({
 										onClick={() => pick(null)}
 									/>
 								)}
-								{candidates.map((c, i) => (
-									<Tile
-										variant="strip"
-										stripAspect={assetAspect}
-										key={c.candidateId}
-										src={c.cachePath && thumbnail(c.cachePath)}
-										selected={c === candidate}
-										onClick={() => pick(c.candidateId)}
-										ariaLabel={t('候选 {{n}}', { n: i + 1 })}
-										caption={t('候选 {{n}}', { n: i + 1 })}
+								{candidateError ? (
+									<ErrorNotice
+										error={{ message: humanizeError(candidateError).message }}
 									/>
-								))}
+								) : candidatesLoading ? (
+									<Spinner />
+								) : (
+									<CandidateList
+										workId={workId}
+										assetId={assetId}
+										rows={candidates}
+										stripAspect={assetAspect}
+										selectedId={candidate?.candidateId}
+										onPick={pick}
+										afterWrite={refreshCandidates}
+										showActions={false}
+									/>
+								)}
 							</>
 						) : (
 							<>
@@ -528,10 +546,11 @@ function Detail({
 							cap="remaining"
 							className={a.mainPreview}
 							src={thumbnail(candidate.cachePath)}
-							alt={t('候选 {{n}}', { n: candidates.indexOf(candidate) + 1 })}
-							caption={t('候选 {{n}}', {
-								n: candidates.indexOf(candidate) + 1,
-							})}
+							alt={labelCandidate(candidate)}
+							caption={[
+								labelCandidate(candidate),
+								candidateLabel(candidate),
+							].join(' · ')}
 						/>
 					) : (
 						preview
@@ -632,27 +651,63 @@ function Detail({
 									aria-label={t('修改意见')}
 								/>
 							)}
-							<Button
-								variant="primary"
-								disabled={
-									busy ||
-									(choices
-										? !candidate
-										: plan
-											? !display(plan.proposedVisual)
-											: !text.trim())
-								}
-								icon={Check}
-								onClick={() => start(mode)}
-							>
-								{choices
-									? t('采用这张')
-									: plan
+							{choices ? (
+								candidate &&
+								!candidateError && (
+									<CandidateActions
+										workId={workId}
+										assetId={assetId}
+										candidate={candidate}
+										disabled={busy}
+										afterWrite={async () => {
+											await refreshCandidates()
+											refresh()
+										}}
+										adopt={
+											failedAttemptId && typeof target.revision === 'number'
+												? async (c) => {
+														select(item)
+														finish(
+															await call('workflow.asset.adoptCandidate', {
+																workId,
+																itemId,
+																failedAttemptId,
+																assetId,
+																expectedRevision: target.revision as number,
+																groupId: c.groupId,
+																candidateId: c.candidateId,
+															}),
+														)
+														change(undefined)
+														await refreshCandidates()
+													}
+												: undefined
+										}
+										redraw={(c) =>
+											navigate('/redraw', {
+												state: { assetId, candidateId: c.candidateId },
+											})
+										}
+									/>
+								)
+							) : (
+								<Button
+									variant="primary"
+									disabled={
+										busy ||
+										(plan ? !display(plan.proposedVisual) : !text.trim())
+									}
+									icon={Check}
+									onClick={() => start(mode)}
+								>
+									{plan
 										? t('采用新方案')
 										: mode === 'rephrase'
 											? t('提交重试')
 											: t('比较方案')}
-							</Button>
+								</Button>
+							)}
+
 							<Button
 								icon={ChevronLeft}
 								onClick={() => {

@@ -56,5 +56,19 @@
 	"占位图": "Placeholder",
 	"第 {{n}} 场": "Scene {{n}}",
 	"本场画面": "In this scene",
-	"查看最新失败": "View latest failure"
+	"查看最新失败": "View latest failure",
+	"待选": "Pending",
+	"已采用": "Adopted",
+	"未采用": "Not adopted",
+	"已放弃": "Abandoned",
+	"按我的意见重画": "Redraw with my feedback",
+	"已有其他处理，请核对最新结果": "Another action was recorded. Check the latest result.",
+
+	"部分候选未能读取": "Some candidates could not be loaded.",
+	"技术检查未过": "Technical check failed",
+	"审核退回": "Returned by reviewer",
+	"放弃": "Discard",
+	"放弃这张候选图": "Discard this candidate",
+	"放弃原因（选填）": "Reason for discarding (optional)",
+	"确认放弃": "Confirm discard"
 }

@@ -137,6 +137,7 @@ export function createToolLoopGuard(
 	let nudged = false
 	let nudgedTurnKey: unknown
 	let stalledCallSignature: string | undefined
+	let stalledCallResult: string | undefined
 	let stalledErrorSignature: string | undefined
 
 	const reset = () => {
@@ -148,6 +149,7 @@ export function createToolLoopGuard(
 		nudged = false
 		nudgedTurnKey = undefined
 		stalledCallSignature = undefined
+		stalledCallResult = undefined
 		stalledErrorSignature = undefined
 	}
 
@@ -161,10 +163,10 @@ export function createToolLoopGuard(
 		const callSignature = `${toolName}:${canonicalArgsKey(args)}`
 		const normalizedText = normalizeOutcomeText(resultText)
 		const errorSignature = `${toolName}:${normalizedText}`
+		const callResult = `${isError}:${normalizedText}`
 
 		const sameCallWithNoProgress =
-			callSignature === lastCallSignature &&
-			(normalizedText === lastCallResult || isError)
+			callSignature === lastCallSignature && callResult === lastCallResult
 
 		if (sameCallWithNoProgress) {
 			callStreak += 1
@@ -190,28 +192,28 @@ export function createToolLoopGuard(
 			callSignature !== stalledCallSignature
 
 		const changedOutcomeProgress =
-			!isError &&
-			callSignature === lastCallSignature &&
-			normalizedText !== lastCallResult
+			(callSignature === lastCallSignature && callResult !== lastCallResult) ||
+			(callSignature === stalledCallSignature &&
+				callResult !== stalledCallResult)
 
 		lastCallSignature = callSignature
-		lastCallResult = normalizedText
+		lastCallResult = callResult
 
 		if (madeGenuineProgress || changedOutcomeProgress) {
 			nudged = false
-			nudgedTurnKey = undefined
 			stalledCallSignature = undefined
+			stalledCallResult = undefined
 			stalledErrorSignature = undefined
 		}
 
+		if (nudgedTurnKey !== undefined && turnKey === nudgedTurnKey) {
+			return { action: 'ok' }
+		}
 		if (nudged) {
-			if (nudgedTurnKey !== undefined && turnKey === nudgedTurnKey) {
-				return { action: 'ok' }
-			}
 			if (
 				(stalledCallSignature !== undefined &&
 					callSignature === stalledCallSignature &&
-					(sameCallWithNoProgress || isError)) ||
+					callResult === stalledCallResult) ||
 				(isError &&
 					stalledErrorSignature !== undefined &&
 					errorSignature === stalledErrorSignature) ||
@@ -232,6 +234,7 @@ export function createToolLoopGuard(
 			nudgedTurnKey = turnKey
 			stalledErrorSignature = errorSignature
 			stalledCallSignature = callSignature
+			stalledCallResult = callResult
 			const reason = 'repeated_tool_error'
 			const message = `工具 ${toolName} 已连续 ${errorStreak} 次返回相同错误。请停止重复相同调用，检查参数或更换其他工具与思路推进任务。`
 			return { action: 'nudge', reason, message }
@@ -241,6 +244,7 @@ export function createToolLoopGuard(
 			nudged = true
 			nudgedTurnKey = turnKey
 			stalledCallSignature = callSignature
+			stalledCallResult = callResult
 			const reason = 'repeated_tool_call'
 			const message = `你已连续 ${callStreak} 次重复调用工具 ${toolName} 且结果未产生新进展。请不要再重复相同调用，直接基于已有信息继续，或更换其他方法推进任务。`
 			return { action: 'nudge', reason, message }

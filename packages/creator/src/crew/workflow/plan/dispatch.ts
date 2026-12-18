@@ -110,9 +110,11 @@ export function verifyDirect(
 			Array.isArray(m.details.plannedAssetIds)
 		)
 	})
-	if (!receipt)
+	if (!receipt) {
+		project.store.setSessionInputHash(sessionId, null)
 		throw new DomainProjectError(
 			'invalid_document',
 			'分镜导演没有提交本章演出和资产清单。',
 		)
+	}
 }

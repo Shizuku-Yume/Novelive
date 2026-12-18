@@ -34,15 +34,16 @@ export interface ArtPromptInput {
 	firstReference?: number
 }
 
-export interface ArtTechnicalCheckResult {
-	ok: boolean
-	png?: Buffer
-	width?: number
-	height?: number
-	issue?: string
-	unsupported?: boolean
-	crownRestored?: boolean
-}
+// 未通过的图只要能解码就带回 png：成果先登记为候选，检查只决定状态和原因。
+export type ArtTechnicalCheckResult =
+	| {
+			ok: true
+			png: Buffer
+			width: number
+			height: number
+			crownRestored: boolean
+	  }
+	| { ok: false; issue: string; png?: Buffer; unsupported?: boolean }
 
 export interface VisualAuditScores {
 	identity: number
@@ -63,7 +64,8 @@ export interface ArtImageRenderRequest {
 	requestKey: string
 	onAccepted(providerRef: string): void
 	onRefusal?(): void
-	onRefusedRetry?(): string
+	onRefusedRetry?(message: string): string
+	onUncertainRetry?(message: string): string
 	resumeImage?: never
 	checkpoint?(image: { url: string } | { bytes: Buffer }): Promise<void>
 	prompt: string
@@ -82,12 +84,17 @@ export interface ArtImageRenderRequest {
 
 type ArtImageResumeRequest = Omit<
 	ArtImageRenderRequest,
-	'resumeImage' | 'onAccepted' | 'onRefusal' | 'onRefusedRetry'
+	| 'resumeImage'
+	| 'onAccepted'
+	| 'onRefusal'
+	| 'onRefusedRetry'
+	| 'onUncertainRetry'
 > & {
 	resumeImage: { url: string } | { bytes: Buffer }
 	onAccepted?: never
 	onRefusal?: never
 	onRefusedRetry?: never
+	onUncertainRetry?: never
 }
 
 export interface ArtImageRenderResult {

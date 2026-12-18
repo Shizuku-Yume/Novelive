@@ -216,32 +216,3 @@ export function hasCheckerboardBackground({
 		)
 	)
 }
-
-export async function passesSafeAreaCheck(input: Buffer): Promise<boolean> {
-	const { data, info } = await sharp(input)
-		.resize(192, 108, { fit: 'fill' })
-		.removeAlpha()
-		.greyscale()
-		.raw()
-		.toBuffer({ resolveWithObject: true })
-	let total = 0
-	let inside = 0
-	for (let y = 1; y < info.height; y++) {
-		for (let x = 1; x < info.width; x++) {
-			const i = y * info.width + x
-			const edge =
-				Math.max(
-					Math.abs(data[i] - data[i - 1]),
-					Math.abs(data[i] - data[i - info.width]),
-				) - 12
-			if (edge <= 0) {
-				continue
-			}
-			total += edge
-			if (x >= 24 && x < 168) {
-				inside += edge
-			}
-		}
-	}
-	return total === 0 || inside / total >= 0.7
-}

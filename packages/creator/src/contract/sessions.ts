@@ -168,6 +168,8 @@ export const sessionEntrySchema = obj({
 	createdAt: int({ minimum: 0 }),
 	messageRole: opt(oneOf(['user', 'assistant', 'toolResult', 'system'])),
 	text: opt(str()),
+	// 编剧提交的剧本原文；时间线默认折叠显示，校验失败时也能看到交了什么。
+	scriptDraft: opt(str()),
 	displaySummary: opt(str()),
 	thinkingDurationMs: opt(int({ minimum: 0 })),
 	thinkingSummary: opt(str()),

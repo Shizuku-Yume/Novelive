@@ -59,6 +59,7 @@ function setup(root: string) {
 import { fileURLToPath } from 'node:url'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
+import { createStyleLibraryStore } from '../../../packages/creator/src/style-library'
 import { crewHarness, readyOutline } from '../../fixtures/crew-decisions'
 import {
 	documentXml,
@@ -66,6 +67,7 @@ import {
 	syntheticDocx,
 } from '../../fixtures/source/docx/synthetic'
 import { journeyEpub } from '../../fixtures/source/polish-journey'
+import { picture } from '../../fixtures/v8-k6'
 
 const pdf = (name: string) =>
 	fileURLToPath(
@@ -181,7 +183,21 @@ it('C05 / S11 / S12 / R:598 五格式真实解析、作者与总量；扫描 PDF
 		expect((await call('library.list', {})).works).toHaveLength(0)
 	}))
 it('R:597 / R:598 / R:601 / C03 / C06 / C07 / S11 原文排序、取消和重开续办、画风参考，加入指定顺位不改变已有身份', () =>
-	hostTest(async ({ root, call, host }) => {
+	hostTest(async ({ root, call, host, dataDir }) => {
+		const sample = await picture('steelblue')
+		const styleStore = createStyleLibraryStore(join(dataDir, 'styles'))
+		const style = await styleStore.create({
+			name: '夏日',
+			userDescription: '浅蓝光',
+			adopted: [{ bytes: sample, assetType: 'cg' }],
+		})
+		const confirmed = style.references.find(
+			(ref) => ref.sampleStatus === 'confirmed',
+		)
+		if (!confirmed) throw new Error('缺少已确认样本')
+		const expectedSample = await readFile(
+			styleStore.referenceFilePath(style.id, confirmed.file),
+		)
 		const [a, b, c] = ['冬', '夏', '秋'].map((name) =>
 			join(root, name + '.txt'),
 		)
@@ -208,7 +224,7 @@ it('R:597 / R:598 / R:601 / C03 / C06 / C07 / S11 原文排序、取消和重开
 			participatesInAdaptation: false,
 			creation: { adaptation: 'condensed', outputResolution: '4K' },
 			visualIdea: {
-				styleId: 'summer',
+				styleId: style.id,
 				extraStyleText: '清透',
 				references: [ideaPath],
 			},
@@ -258,6 +274,27 @@ it('R:597 / R:598 / R:601 / C03 / C06 / C07 / S11 原文排序、取消和重开
 					(ch) => !ch.participatesInAdaptation,
 				),
 			).toBe(true)
+			async function assertStyle(workId: string) {
+				const selected = await resumed.call('styleLibrary.workReference', {
+					workId,
+				})
+				expect(selected.description).toBe('浅蓝光')
+				expect(selected.samples.map(({ assetType }) => assetType)).toEqual([
+					'cg',
+				])
+				expect(
+					await readFile(join(projectDir, selected.samples[0].contentRef.path)),
+				).toEqual(expectedSample)
+			}
+			await assertStyle(workId)
+			const revised = await resumed.call('import.revise', {
+				projectDir,
+				layout: book.layout,
+				selectedIllustrations: book.selectedIllustrations,
+				visualIdea: book.visualIdea,
+			})
+			expect(revised.status).toBe('ready')
+			await assertStyle(workId)
 			const target = await resumed.call('import.target', { projectDir })
 			expect(target.seriesId).toBe('seasons')
 			const joined = await resumed.call('import.file', {
@@ -267,8 +304,10 @@ it('R:597 / R:598 / R:601 / C03 / C06 / C07 / S11 原文排序、取消和重开
 				encoding: 'utf-8',
 				join: { projectDir, seriesId: target.seriesId },
 				readingOrder: 2,
+				visualIdea: { styleId: style.id, references: [] },
 			})
 			if (joined.status !== 'joined') throw new Error(JSON.stringify(joined))
+			await assertStyle(joined.workId)
 			const series = await resumed.call('crew.series', { workId })
 			expect(series.volumes.map((v) => v.works.map((w) => w.workId))).toEqual([
 				[book.workIds[0]],

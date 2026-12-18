@@ -3,6 +3,7 @@ import type { CrewItem } from '../../contract/items'
 import type { ObjectRef } from '../../contract/refs'
 import type { Route } from '../../contract/routes'
 import { resumeIntent } from '../../domain/execution'
+import { currentGate, gateParts } from '../../domain/gates'
 import { finishItem, listItems, readItem, upsertItem } from '../../domain/items'
 import { adaptationChapters } from '../../domain/outline'
 import {
@@ -381,6 +382,31 @@ export function completedReview(
 	chapter: ChapterRecord,
 ) {
 	const { workId, chapterId } = chapter
+	const gate = currentGate(project, workId, 'chapter_review', chapterId)
+	const verdict =
+		gate?.status === 'completed'
+			? gateParts(project, gate).find(
+					(p) =>
+						p.kind === 'review_verdict' &&
+						p.status === 'accepted' &&
+						p.target.revision === chapter.revision,
+				)
+			: undefined
+	if (verdict?.proposalId) {
+		const p = project.store.getProposal(verdict.proposalId)
+		const receipt = p?.summary.verdict as {
+			reviewerSessionId: string
+			writerInputHash: string
+			reviewInputHash: string
+		}
+		return {
+			adjudicated: true,
+			sessionId: receipt.reviewerSessionId,
+			writerInputHash: receipt.writerInputHash,
+			reviewInputHash: receipt.reviewInputHash,
+		}
+	}
+
 	const item = recoveryItem(project, workId, 'resolved', chapterId)
 	if (!item?.sessionId) return
 	const { sessionId } = item
@@ -394,5 +420,5 @@ export function completedReview(
 		typeof writerInputHash === 'string' &&
 		typeof reviewInputHash === 'string'
 	)
-		return { sessionId, writerInputHash, reviewInputHash }
+		return { adjudicated: false, sessionId, writerInputHash, reviewInputHash }
 }

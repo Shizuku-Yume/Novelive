@@ -604,7 +604,7 @@ it('S19 自定义检查未明确给出结论则按本步重试，上限后不发
 		expect(status(p, first.stepId)).toBe('failed')
 	}))
 
-for (const verdict of ['missing', 'revise', 'pass'] as const)
+for (const verdict of ['missing', 'revise', 'pass', '补交'] as const)
 	it('C28 零次返修仍执行一次审稿，按本轮实交结论判定：' + verdict, () =>
 		replayScenario(
 			async (h, p) => {
@@ -619,25 +619,28 @@ for (const verdict of ['missing', 'revise', 'pass'] as const)
 				const input = h.requests.filter((raw) =>
 					lastText(raw).includes('第 1 轮审校'),
 				)
-				expect(input).toHaveLength(verdict === 'pass' ? 2 : 1)
+				const approved = verdict === 'pass' || verdict === '补交'
+				expect(input).toHaveLength(approved ? 2 : 1)
 				expect(lastText(input[0])).toContain('计划共 1 轮')
 				expect(status(p, 'chapter_review')).toBe(
-					verdict === 'pass' ? 'completed' : 'failed',
+					approved ? 'completed' : verdict === 'revise' ? 'waiting' : 'failed',
 				)
-				expect(p.store.getChapter(workId, chapterId)?.published).toBe(
-					verdict === 'pass',
-				)
+				expect(p.store.getChapter(workId, chapterId)?.published).toBe(approved)
 			},
 			() => ({
 				offlineTurn(_n, raw) {
 					const prompt = lastText(raw)
-					if (prompt.includes('轮审校') && verdict !== 'missing')
+					if (
+						verdict === '补交'
+							? prompt.includes('调用 review_submit 补交')
+							: prompt.includes('轮审校') && verdict !== 'missing'
+					)
 						return kernelSseTurn('核实本章。', [
 							{
 								name: 'review_submit',
 								args: {
 									chapterId: prompt.includes('ch-2') ? 'ch-2' : chapterId,
-									verdict,
+									verdict: verdict === '补交' ? 'pass' : verdict,
 									summary: '已与原文核对。',
 									issues: [],
 								},
@@ -837,3 +840,110 @@ for (const valid of [false, true] as const)
 				}),
 			),
 	)
+
+it('W3/W4 · 二审仍退回，接受现稿发布；试玩意见只返修本章并重新确认', () =>
+	replayScenario(
+		async (h, p) => {
+			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
+			await prepareVisualResult({ project: p, workId, volumeId })
+			await h.call('workflow.update', {
+				workId,
+				scopeKind: 'work',
+				steps: [
+					...handsOff.map((s) =>
+						s.stepId === 'ch1_playtest' ? { ...s, gate: 'manual' as const } : s,
+					),
+					...off.map((s) =>
+						s.stepId === 'chapter_write'
+							? writer
+							: s.stepId === 'chapter_review'
+								? { ...review, maxReviewRounds: 2 }
+								: s,
+					),
+				],
+			})
+			await start(h)
+			const adjudication = (await h.item()).decisionRef
+			expect(adjudication).toMatchObject({
+				decisionKind: 'checkpoint',
+				target: { chapterId },
+			})
+			const writes = () =>
+				h.requests.filter((raw) =>
+					String(JSON.parse(raw).messages[0].content).includes('Writer）'),
+				)
+			expect(writes()).toHaveLength(2)
+			await h.call('session.proposal.resolve', bindDecision(adjudication))
+			await h.idle()
+			expect(writes()).toHaveLength(2)
+			expect(p.store.getChapter(workId, chapterId)?.published).toBe(true)
+			const play = (await h.item()).decisionRef
+			expect(play).toMatchObject({
+				decisionKind: 'playtest',
+				target: { chapterId },
+			})
+			const reason = '试玩时结尾缺少钟声，请补上。'
+			await h.call('session.proposal.resolve', {
+				...bindDecision(play),
+				decision: 'return',
+				reason,
+			})
+			await h.idle()
+			const updated = (await h.item()).decisionRef
+			expect(updated).toMatchObject({
+				decisionKind: 'playtest',
+				target: { chapterId },
+			})
+			expect(updated.proposalId).not.toBe(play.proposalId)
+			expect(writes()).toHaveLength(3)
+			expect(writes()[2]).toContain(reason)
+			const writerSession = p.store.findSessionByAnchor(
+				workId,
+				'writer',
+				'chapter',
+				chapterId,
+			)
+			assert(writerSession)
+			const { entries } = await h.call('session.get', {
+				workId,
+				sessionId: writerSession.sessionId,
+				limit: 100,
+			})
+			expect(
+				entries.some(
+					(e) => e.messageRole === 'user' && e.text?.includes(reason),
+				),
+			).toBe(true)
+		},
+		() => {
+			let drafts = 0
+			let rounds = 0
+			return {
+				offlineTurn(_n, raw) {
+					const { messages } = JSON.parse(raw)
+					const system = String(messages[0].content)
+					if (system.includes('Writer notes'))
+						return textSse('备料：庭院只留清晰的声音。')
+					if (system.includes('Writer）'))
+						return textSse(
+							`scene 雨中庭院\nsource p0001-p0001\n\n: ${['雨落下。', '风起了。', '传来钟声。'][drafts++]} #ac01`,
+						)
+					if (lastText(raw).includes('轮审校')) {
+						const verdict = ++rounds <= 2 ? 'revise' : 'pass'
+						return kernelSseTurn('核实本章。', [
+							{
+								name: 'review_submit',
+								args: {
+									chapterId,
+									verdict,
+									summary: '核对庭院里的声音。',
+									issues: [],
+								},
+							},
+						])
+					}
+					return textSse('已完成当前处理。')
+				},
+			}
+		},
+	))

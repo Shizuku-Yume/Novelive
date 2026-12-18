@@ -243,7 +243,8 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 			proposalId: ref.proposalId,
 		})
 		await close()
-		// R608: the approved batch is held. Retry does not silently restart a stopped work.
+		// R608: the approved batch is held. Retrying while stopped neither restarts
+		// the work nor resets the published chapter; it resumes on continue.
 		await board.getByRole('button', { name: /雨中的提灯/ }).click()
 		const second = (await chapters())[1]
 		await button('批量重试').click()
@@ -252,13 +253,12 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 			.getByRole('checkbox', { name: /雨中的提灯/ })
 			.check()
 		await button('重试所选章节').click()
-		await expect
-			.poll(async () => (await chapters())[1].revision)
-			.toBe(second.revision + 1)
+		await expect(page.getByTestId('studio-detail')).toHaveCount(0)
 		await button('重试本章').click()
-		await expect
-			.poll(async () => (await chapters())[1].revision)
-			.toBe(second.revision + 2)
+		expect((await chapters())[1]).toMatchObject({
+			revision: second.revision,
+			published: second.published,
+		})
 		expect(
 			(await queue()).find((row) => row.workId === workId)?.manualStop,
 		).toBe(true)

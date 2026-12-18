@@ -333,11 +333,8 @@ it('a manual redraw does not consume an earlier local checkpoint for the same as
 				sessionId: session.sessionId,
 				text: '请调用 art_paint 手动重画 cg-bridge。',
 			})
-			await expect
-				.poll(() => listAssetCandidates(p, workId, assetId).length, {
-					timeout: 10_000,
-				})
-				.toBe(1)
+			await h.settled()
+			expect(listAssetCandidates(p, workId, assetId)).toHaveLength(1)
 			expect(images).toHaveLength(1)
 			expect(readModelRequest(p, old.requestKey)).toMatchObject({
 				state: 'unknown',

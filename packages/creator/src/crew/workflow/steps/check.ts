@@ -338,6 +338,7 @@ async function executeFirstChapterVisualStep(
 				painted.unsupported ||
 				painted.requestUncertain ||
 				painted.retryExhausted ||
+				painted.localDeliveryPending ||
 				painted.desensitizationRequired
 			) {
 				lastFailureDetail =
@@ -346,8 +347,13 @@ async function executeFirstChapterVisualStep(
 						? '当前出图模型不支持主视觉生成规格。'
 						: painted.requestUncertain
 							? '主视觉图片请求结果尚未核实，请在确认后再处理。'
-							: '主视觉绘制触发内容安全策略拦截，需要确认降敏方案。')
-				if (painted.requestUncertain) skipFailureRecord = true
+							: painted.localDeliveryPending
+								? '主视觉结果已保留，请继续本地交付。'
+								: painted.retryExhausted
+									? '主视觉请求未能完成，请核对失败原因后继续。'
+									: '主视觉绘制触发内容安全策略拦截，需要确认降敏方案。')
+				if (painted.requestUncertain || painted.localDeliveryPending)
+					skipFailureRecord = true
 				break
 			}
 

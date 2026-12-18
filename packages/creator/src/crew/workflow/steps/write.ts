@@ -15,10 +15,12 @@ import {
 	anchorDisplayLabel,
 	resolveInheritedAssetRegistry,
 } from '../../../domain/assets'
-import type {
-	ChapterRecord,
-	DomainProject,
-	SessionRecord,
+import { executionReturn } from '../../../domain/decisions'
+import {
+	type ChapterRecord,
+	type DomainProject,
+	DomainProjectError,
+	type SessionRecord,
 } from '../../../domain/project'
 import {
 	readChapterScripts,
@@ -42,6 +44,7 @@ import {
 	emitStepResult,
 	extractTextFromAssistantMessage,
 	findOrCreateAnchoredSession,
+	isPlainRecord,
 } from './helpers'
 import type {
 	StepExecutionContext,
@@ -59,6 +62,7 @@ export interface WriterRequest {
 	reviewDraft?: string
 	preview?: boolean
 	inputHash?: string
+	gateReturn?: { decisionId: string; reason?: string }
 	inputRef?: import('../../../contract/refs').InputRef
 	signal?: AbortSignal
 	onUsage?: (turn: number, input: number, output: number) => void
@@ -314,7 +318,14 @@ export async function prepareWriterExecution(
 		chapterId: chapter.chapterId,
 		signal,
 	}
-	const progress = { taskId, inputKey: key, semanticKey }
+	const progress = {
+		taskId,
+		inputKey: key,
+		semanticKey,
+		...(request.gateReturn
+			? { gateReturnDecisionId: request.gateReturn.decisionId }
+			: {}),
+	}
 	if (!prior && !prepared) {
 		signal?.throwIfAborted()
 		project.store.runInTransaction(() => {
@@ -345,7 +356,9 @@ export async function prepareWriterExecution(
 			allowedTools: preset.preparationTools ?? writerPreparationTools,
 			prompt: {
 				text: preparationPrompt,
-				displaySummary: `为第 ${chapter.seq} 章「${chapter.title}」备料`,
+				displaySummary: request.gateReturn?.reason
+					? `创作者退回意见：${request.gateReturn.reason}`
+					: `为第 ${chapter.seq} 章「${chapter.title}」备料`,
 			},
 			checkpoint: async () => {
 				const last = project.store.sessions.getEntry(sessionId)
@@ -448,15 +461,18 @@ export async function runWriterRevision(
 		chapter: ChapterRecord
 		writerSession: SessionRecord
 		revisionPrompt: string
+		gateReturn?: WriterRequest['gateReturn']
 		signal?: AbortSignal
 	},
 ): Promise<void> {
-	const { workId, chapter, writerSession, revisionPrompt, signal } = input
+	const { workId, chapter, writerSession, revisionPrompt, gateReturn, signal } =
+		input
 	const current =
 		ctx.project.store.getSession(writerSession.sessionId) ?? writerSession
 	const { scenes } = await readChapterScripts(ctx.project, chapter)
 	const result = await prepareWriterExecution(ctx, workId, chapter, current, {
 		instruction: revisionPrompt,
+		gateReturn,
 		reviewDraft: [
 			'### 本轮返修的完整现稿（返修前基准；场景与行号仅供定位）',
 			...scenes.map(
@@ -471,7 +487,7 @@ export async function runWriterRevision(
 			volumeId: chapter.volumeId,
 			role: 'writer',
 			plan: evaluateChapterPlan(ctx.project, workId, chapter),
-			extra: { revisionPrompt },
+			...(gateReturn ? {} : { extra: { revisionPrompt } }),
 		}),
 		signal,
 	})
@@ -570,14 +586,14 @@ export const writeStepExecutor: StepExecutor = {
 			return { ran: false, session: writerSession }
 		}
 
-		const finishWrite = (ran: boolean) => {
+		const finishWrite = (ran: boolean, draft = chapter) => {
 			const haltOutcome = checkStepGate(
 				ctx,
 				workId,
-				evaluateChapterPlan(ctx.project, workId, chapter),
+				evaluateChapterPlan(ctx.project, workId, draft),
 				'chapter_write',
 				`chapter_write:${chapter.chapterId}`,
-				chapter,
+				draft,
 			)
 			return { haltOutcome, ran, session: writerSession }
 		}
@@ -609,6 +625,70 @@ export const writeStepExecutor: StepExecutor = {
 				true,
 			)
 			return finishWrite(false)
+		}
+
+		const returned = executionReturn(ctx.project, workId, ctx.executionId)
+		if (
+			returned?.effect.demand?.kind === 'repair' &&
+			returned.ref.target.id === chapter.chapterId
+		) {
+			const { decisionId, reason, proposalId } = returned.input
+			const status = writerSession.progress
+			const output = status?.validatedOutputRef
+			const reused =
+				status?.gateReturnDecisionId === decisionId &&
+				isPlainRecord(output) &&
+				output.revision === chapter.revision
+			if (!reused) {
+				if (
+					chapter.revision !==
+					returned.effect.demand.inputRef.inputChapterRevision
+				)
+					throw new DomainProjectError(
+						'conflict',
+						'本章剧本已变化，请核对现稿后再继续返修。',
+					)
+				requireReviewVersion(
+					ctx.project.store.getChapter(workId, chapter.chapterId),
+					chapter.revision,
+				)
+				const verdict =
+					ctx.project.store.getProposal(proposalId)?.summary.verdict
+				const instructions = [
+					isPlainRecord(verdict) ? verdict.instruction : undefined,
+					reason ? `创作者退回意见：${reason}` : undefined,
+				].filter((value): value is string => typeof value === 'string')
+				ctx.emit({
+					type: 'step_started',
+					workId,
+					stepId: 'chapter_write',
+					role: 'writer',
+					sessionId: writerSession.sessionId,
+					chapterId: chapter.chapterId,
+					origin: writerSession.origin,
+				})
+				await runWriterRevision(ctx, {
+					workId,
+					chapter,
+					writerSession,
+					revisionPrompt: instructions.join('\n\n'),
+					gateReturn: { decisionId, reason },
+					signal,
+				})
+			}
+			emitStepResult(
+				ctx,
+				workId,
+				'chapter_write',
+				'writer',
+				writerSession.sessionId,
+				chapter.chapterId,
+				reused,
+			)
+			return finishWrite(
+				!reused,
+				ctx.project.store.getChapter(workId, chapter.chapterId),
+			)
 		}
 
 		const inputHash = await computeWorkflowStepHash(ctx, {

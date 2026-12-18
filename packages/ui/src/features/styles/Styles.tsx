@@ -3,6 +3,7 @@ import { ChevronRight, Palette, Pencil, Plus, Trash2 } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	Card,
@@ -21,7 +22,7 @@ import {
 	TextInput,
 	Tile,
 } from '../../kit'
-import { useJob } from '../review'
+
 import { Analysis, Originals, ReferenceMode, Samples } from './Analysis'
 import { call, catalogCover, type Progress, useStyleCatalog } from './api'
 import { Description, Exclusions } from './Description'

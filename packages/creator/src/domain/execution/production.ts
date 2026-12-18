@@ -345,7 +345,7 @@ export function startTask(project: DomainProject, demand: ProductionDemand) {
 }
 
 // 非资产池的绘图没有 attempt 可携带原请求。批准记录只在原任务的直接接续中生效，
-// 不借用同作品、同画师的其他批次或手动会话。
+// 不借用同作品、同画师的其他批次或手动会话。已接续过的批准不再适用，之后照常出新图。
 export function approvedPaint(
 	project: DomainProject,
 	workId: string,
@@ -355,18 +355,16 @@ export function approvedPaint(
 	const executionId = currentProductionExecutionId(project, workId)
 	if (!executionId) return
 	const row = project.database
-		.prepare(`SELECT r.request_key,e.input_ref,
-		EXISTS(SELECT 1 FROM task_execution n WHERE n.resumes_execution_id=e.execution_id) consumed
+		.prepare(`SELECT r.request_key,e.input_ref
 	FROM task_execution p JOIN crew_item i ON p.work_id=i.work_id AND p.resumes_execution_id=json_extract(i.result_route,'$.resultRef.id')
 	JOIN model_request r ON r.request_key=i.source_id JOIN task_execution e ON e.execution_id=r.execution_id AND e.work_id=p.work_id
 	WHERE p.work_id=? AND p.execution_id=? AND p.status='running' AND i.source_kind='request' AND i.status='resolved'
 	AND r.state='unknown' AND r.retry_approved_at IS NOT NULL AND r.target_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id
+	AND NOT EXISTS(SELECT 1 FROM task_execution n WHERE n.resumes_execution_id=e.execution_id)
 	AND e.task_kind IS NULL AND (e.session_id IS NULL OR e.session_id=?)
 	ORDER BY r.retry_approved_at DESC,r.rowid DESC LIMIT 1`)
 		.get(workId, executionId, assetId, sessionId)
 	if (!row) return
-	if (row.consumed)
-		throw new DomainProjectError('conflict', '这次请求已重试，请核对本次交付。')
 	return {
 		requestKey: String(row.request_key),
 		input: JSON.parse(String(row.input_ref)) as InputRef,

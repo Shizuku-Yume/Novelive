@@ -4,7 +4,8 @@ const privateData =
 	/(?:^scene |#\d{4}\b|\b(?:ch|v)\d{4}\b|cg-ch\d+|[\da-f]{8}-[\da-f-]{27,}|\b[\da-f]{24,}\b|\{"\w+":)/u
 const transportCode = /\b[a-z]+(?:_[a-z\d]+)+\b/u
 const assetPath = /\b[a-z]+\/[a-z]+\/[a-z]+/u
-const summaryToken = /(?:^\s*[[{]|\b[A-Z_]{3,}\b|\b(?:[a-z]+\.)+[a-z]+\b)/u
+const summaryToken =
+	/(?:^\s*[[{]|\b[A-Z][A-Z\d]*_[A-Z\d_]+\b|\b(?:[a-z]+\.)+[a-z]+\b)/u
 
 export function display(value?: string | null, alternative = '') {
 	if (

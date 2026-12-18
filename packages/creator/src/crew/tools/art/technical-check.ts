@@ -5,7 +5,6 @@ import {
 	hasEnoughTransparency,
 	MAX_EDGE_CONTACT_RATIO,
 	measureOpaqueBounds,
-	passesSafeAreaCheck,
 	readRgbaPixels,
 	restoreExpressionCrown,
 } from './raster'
@@ -37,11 +36,16 @@ export async function runDeterministicImageChecks(
 			ok: false,
 			issue: '透明底能力不支持（图片没有透明通道）；请换图片模型。',
 			unsupported: true,
+			png: await sharp(input).png().toBuffer(),
 		}
 	}
 
 	if (options.base && (width !== target.width || height !== target.height)) {
-		return { ok: false, issue: '差分图尺寸与基准图不一致。' }
+		return {
+			ok: false,
+			issue: '差分图尺寸与基准图不一致。',
+			png: await sharp(input).png().toBuffer(),
+		}
 	}
 
 	const fit =
@@ -56,11 +60,11 @@ export async function runDeterministicImageChecks(
 	let crownRestored = false
 	if (options.transparent) {
 		if (!(await hasEnoughTransparency(png))) {
-			return { ok: false, issue: '全透明像素不足，未能正确抠除背景。' }
+			return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
 		}
 		const raster = await readRgbaPixels(png)
 		if (hasCheckerboardBackground(raster)) {
-			return { ok: false, issue: '立绘绘制了棋盘格背景。' }
+			return { ok: false, issue: '立绘绘制了棋盘格背景。', png }
 		}
 		let frame = measureOpaqueBounds(raster)
 		const base = options.base ? await readRgbaPixels(options.base) : undefined
@@ -79,7 +83,7 @@ export async function runDeterministicImageChecks(
 				.png()
 				.toBuffer()
 			if (!(await hasEnoughTransparency(png))) {
-				return { ok: false, issue: '全透明像素不足，未能正确抠除背景。' }
+				return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
 			}
 			frame = measureOpaqueBounds(raster)
 		}
@@ -95,7 +99,7 @@ export async function runDeterministicImageChecks(
 				edgeContactCount(raster, 'right') >
 					raster.height * MAX_EDGE_CONTACT_RATIO)
 		) {
-			return { ok: false, issue: '立绘主体缺失，或头部、侧面超出画布。' }
+			return { ok: false, issue: '立绘主体缺失，或头部、侧面超出画布。', png }
 		}
 		if (base) {
 			const original = measureOpaqueBounds(base)
@@ -106,11 +110,9 @@ export async function runDeterministicImageChecks(
 						0.02,
 			)
 			if (misaligned) {
-				return { ok: false, issue: '差分图主体外框偏离基准图。' }
+				return { ok: false, issue: '差分图主体外框偏离基准图。', png }
 			}
 		}
-	} else if (!options.variant && !(await passesSafeAreaCheck(png))) {
-		return { ok: false, issue: '主体未达到中央 4:3 安全区的 70% 阈值。' }
 	}
 
 	return {

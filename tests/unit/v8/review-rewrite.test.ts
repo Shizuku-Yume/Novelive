@@ -108,7 +108,14 @@ const returnSummary = (round: number) => `第 ${round} 轮退回缘由`
 const extraFix = (round: number) => `第 ${round} 轮保留次场的入港时刻`
 const returnFix = (round: number) => `第 ${round} 轮保留首场的风向`
 const incomplete = (candidate: string, remaining: number) =>
-	candidate.replace('p0027', 'p00' + (27 - remaining))
+	candidate
+		.replace('p0027', 'p00' + (27 - remaining))
+		.replace(
+			'#ac02',
+			remaining === 2
+				? `${'海浪仍在拍打旧码头。'.repeat(1000)} #ac02`
+				: '#ac02',
+		)
 
 function reviewReplies(s: Scenario, index: number) {
 	const round = index + 1
@@ -295,6 +302,7 @@ it.each(cases)(
 					steps: [
 						...noChapterModel.map((s) => ({
 							...s,
+							...(s.stepId === 'chapter_review' ? { maxReviewRounds: 5 } : {}),
 							enabled:
 								s.stepId === 'chapter_write' || s.stepId === 'chapter_review',
 						})),
@@ -443,6 +451,21 @@ it.each(cases)(
 				)
 				expect(latest(writers[0])).toContain('编写完整 .nvs 剧本初稿')
 				expect(kernelRequestText(writers[0])).not.toContain('writer:standard')
+				const writerSession = p.store.findSessionByAnchor(
+					workId,
+					'writer',
+					'chapter',
+					chapterId,
+				)
+				assert(writerSession)
+				const { entries } = await h.call('session.get', {
+					workId,
+					sessionId: writerSession.sessionId,
+					limit: 200,
+				})
+				const drafts = entries.filter(
+					(entry) => entry.scriptDraft !== undefined,
+				)
 				for (const [i, fix] of fixes.entries()) {
 					const round = i + 1
 					const first = 1 + i * (1 + repairs)
@@ -471,6 +494,26 @@ it.each(cases)(
 						).toHaveLength(1)
 						expect(task).toContain(fix)
 						expect(candidate).toBe(incomplete(revisions[i], repairs - j))
+						expect(drafts).toContainEqual(
+							expect.objectContaining({
+								text: '剧本草稿已提交，等待校验与落盘。',
+								scriptDraft: candidate,
+							}),
+						)
+						if (repairs - j === 2) {
+							expect(candidate.length).toBeGreaterThan(8192)
+							const draft = drafts.find(
+								(entry) => entry.scriptDraft === candidate,
+							)
+							assert(draft)
+							const page = await h.call('session.get', {
+								workId,
+								sessionId: writerSession.sessionId,
+								beforeSeq: draft.seq + 1,
+								limit: 1,
+							})
+							expect(page.entries).toEqual([draft])
+						}
 						expect(reminder).toContain('章末：原文没有按顺序完整覆盖')
 						expect(reminder).toContain('保留候选稿中已经改对的内容')
 						expect(reminder).toContain(fix)

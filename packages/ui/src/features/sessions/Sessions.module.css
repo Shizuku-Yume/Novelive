@@ -135,3 +135,12 @@
 	font-size: var(--text-14);
 	cursor: pointer;
 }
+
+.scriptDraft {
+	margin: 0;
+	padding: var(--space-2);
+	font-family: var(--font-mono);
+	font-size: var(--text-13);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

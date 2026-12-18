@@ -8,6 +8,7 @@ import { CircleStop, Images, Play, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { display } from '../../format/display'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	ConfirmDialog,
@@ -20,7 +21,7 @@ import {
 	StatusWord,
 	Stepper,
 } from '../../kit'
-import { useJob } from '../review'
+
 import { call, imageFile, type Progress } from './api'
 import { Kinds, Picture } from './Media'
 import s from './Styles.module.css'

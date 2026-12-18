@@ -2,6 +2,7 @@ import { commandError, type StyleDto } from '@novelive/creator/contract'
 import { Eraser, Sparkles, Trash2, WandSparkles } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	ConfirmDialog,
@@ -10,7 +11,7 @@ import {
 	KvRow,
 	Textarea,
 } from '../../kit'
-import { useJob } from '../review'
+
 import { call, imageFile } from './api'
 import { type Kind, Kinds, Picture } from './Media'
 import s from './Styles.module.css'

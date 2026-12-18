@@ -75,6 +75,7 @@ export type AssetPoolPaintOutcome =
 			unsupported?: boolean
 			requestUncertain?: boolean
 			retryExhausted?: boolean
+			invalidImage?: boolean
 			contentPolicyRevisionRequired?: boolean
 			errorMessage?: string
 	  }

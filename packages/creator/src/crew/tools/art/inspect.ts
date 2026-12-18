@@ -612,6 +612,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 							? `版本已驳回且重试耗尽，已生成占位图并标记资产为「需要处理」。`
 							: `版本已驳回：${sanitizeCardText(details.feedback)}`,
 					assetIds: [details.assetId],
+					...(details.versionId ? { candidateIds: [details.versionId] } : {}),
 					fields: [
 						{
 							label: '资产',

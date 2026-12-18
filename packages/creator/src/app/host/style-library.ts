@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { projectFiles } from '@novelive/format/model'
 import {
 	contentRefForBytes,
@@ -7,8 +6,8 @@ import {
 	replaceAssetWithLocalUpload,
 } from '../../domain'
 import {
-	effectiveDescription,
 	registerStyleLibraryCommands,
+	selectWorkStyle,
 } from '../../style-library'
 import type { CapabilityHandlerModule, HostHandlerContext } from './types'
 
@@ -37,50 +36,13 @@ export const styleLibraryHostModule: CapabilityHandlerModule<HostHandlerContext>
 					registry.register(
 						'styleLibrary.selectForWork',
 						async ({ workId, styleId }, signal) => {
-							const style = await store.get(styleId)
-							if (style.status !== 'ready')
-								throw new DomainProjectError('conflict', '请先确认画风入库。')
-							const { project, volumeId, file } = await open(workId)
-							return project.locks.withLock(`work:${workId}`, () =>
-								project.withFileRollback(signal, async (files) => {
-									const samples = []
-									for (const ref of style.references) {
-										if (
-											ref.origin !== 'sample' ||
-											ref.sampleStatus !== 'confirmed'
-										)
-											continue
-										const bytes = await readFile(
-											store.referenceFilePath(styleId, ref.file),
-										)
-										const { contentId } = contentRefForBytes(ref.file, bytes)
-										const path = `volumes/${volumeId}/works/${workId}/assets/style/samples/${contentId}.webp`
-										await files.writeFile(path, bytes)
-										samples.push({
-											referenceId: ref.id,
-											assetType: ref.assetType,
-											contentRef: { contentId, path },
-										})
-									}
-									if (!samples.length)
-										throw new DomainProjectError(
-											'conflict',
-											'没有已确认的画风样本。',
-										)
-									const styleReference = {
-										styleId,
-										name: style.name,
-										version: style.version,
-										description: effectiveDescription(style),
-										negativePrompts: style.negativePrompts ?? [],
-										samples,
-									}
-									await files.write(file, {
-										...(await project.read(file)),
-										styleReference,
-									})
-									return styleReference
-								}),
+							const { project, volumeId } = await open(workId)
+							return selectWorkStyle(
+								project,
+								store,
+								{ workId, volumeId },
+								styleId,
+								{ signal },
 							)
 						},
 					)

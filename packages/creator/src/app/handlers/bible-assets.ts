@@ -6,6 +6,7 @@ import type {
 } from '../../contract'
 import type { DomainProject } from '../../domain'
 import {
+	type AssetCandidate,
 	type AssetCandidateGroup,
 	type AssetReference,
 	abandonAssetCandidateTarget,
@@ -13,13 +14,15 @@ import {
 	assetCardLabel,
 	assetUses,
 	biblePage,
+	candidateNumbers,
+	candidatePage,
 	claimFailure,
 	DomainProjectError,
 	type FormalAssetWriteResult,
 	getAssetCandidateGroup,
 	getAttempt,
 	listAssetReferences,
-	pendingCandidatePage,
+	rejectCandidateByUser,
 	relatedPeople,
 	replaceAssetWithLocalUpload,
 	selectedResolution,
@@ -51,6 +54,30 @@ async function referenceDto(
 	}
 }
 
+async function candidateDto(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	candidate: AssetCandidate,
+	numbers: Map<string, number>,
+) {
+	const cachePath = await ctx.copyProjectImageToCache(
+		project,
+		candidate.filePath,
+	)
+	return {
+		candidateId: candidate.candidateId,
+		targetRevision: candidate.targetRevision,
+		baseRef: candidate.baseRef,
+		styleRef: candidate.styleRef,
+		state: candidate.state,
+		number: numbers.get(candidate.candidateId) as number,
+		...(candidate.inspectionSummary
+			? { reason: candidate.inspectionSummary }
+			: {}),
+		...(cachePath ? { cachePath } : {}),
+	}
+}
+
 async function groupDto(
 	ctx: CrewHandlerContext,
 	project: DomainProject,
@@ -59,25 +86,17 @@ async function groupDto(
 	return {
 		...group,
 		targets: await Promise.all(
-			group.targets.map(async (target) => ({
-				...target,
-				candidates: await Promise.all(
-					target.candidates.map(async (candidate) => {
-						const cachePath = await ctx.copyProjectImageToCache(
-							project,
-							candidate.filePath,
-						)
-						return {
-							candidateId: candidate.candidateId,
-							targetRevision: candidate.targetRevision,
-							baseRef: candidate.baseRef,
-							styleRef: candidate.styleRef,
-							state: candidate.state,
-							...(cachePath ? { cachePath } : {}),
-						}
-					}),
-				),
-			})),
+			group.targets.map(async (target) => {
+				const numbers = candidateNumbers(project, group.workId, target.assetId)
+				return {
+					...target,
+					candidates: await Promise.all(
+						target.candidates.map((candidate) =>
+							candidateDto(ctx, project, candidate, numbers),
+						),
+					),
+				}
+			}),
 		),
 	}
 }
@@ -93,7 +112,6 @@ async function formalWrite(
 	reason: 'uploaded' | 'adopted',
 	write: (guard: {
 		beforeRecord: () => { itemId: string; attemptId: string } | undefined
-		reviewedCandidateId?: string
 	}) => Promise<FormalAssetWriteResult>,
 ) {
 	const {
@@ -116,32 +134,38 @@ async function formalWrite(
 				'请核对这次失败对应的素材和修订。',
 			)
 		binding = { workId, assetId, itemId, failedAttemptId, expectedRevision }
+	} else {
+		// 直接采用或上传就是用户对这张图开放失败事项的处理，一并结案；已在按先前选择重画时不能覆盖。
+		const open = project.database
+			.prepare(
+				`SELECT item_id, failed_attempt_id, status FROM crew_item WHERE work_id=? AND source_kind='asset_failure' AND status IN ('open','in_progress') AND json_extract(target_ref,'$.id')=?`,
+			)
+			.get(workId, assetId)
+		if (open?.status === 'in_progress')
+			throw new DomainProjectError(
+				'conflict',
+				'这张图正在按先前的选择重画，请等它完成后再处理。',
+			)
+		if (open)
+			binding = {
+				workId,
+				assetId,
+				itemId: String(open.item_id),
+				failedAttemptId: String(open.failed_attempt_id),
+				expectedRevision: targetRevision,
+			}
 	}
 	async function submit() {
 		if (binding) {
 			const selected = selectedResolution(project, binding)
 			if (selected) return { receipt: receipt(project, binding, selected) }
 		}
-		const failed = binding ? validateFailure(project, binding) : undefined
+		if (binding) validateFailure(project, binding)
 		let result: FormalAssetWriteResult
 		try {
 			result = await write({
-				reviewedCandidateId: failed?.candidateId ?? undefined,
 				beforeRecord() {
-					if (!binding) {
-						if (
-							project.database
-								.prepare(
-									`SELECT 1 FROM crew_item WHERE work_id=? AND source_kind='asset_failure' AND status IN ('open','in_progress') AND json_extract(target_ref,'$.id')=?`,
-								)
-								.get(workId, assetId)
-						)
-							throw new DomainProjectError(
-								'conflict',
-								'请从对应的失败事项处理这张图。',
-							)
-						return
-					}
+					if (!binding) return
 					if (selectedResolution(project, binding)) throw new AlreadyChosen()
 					claimFailure(
 						project,
@@ -315,27 +339,15 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(input.workId)
 					const { workId, groupId, assetId } = input
-					const { candidates, nextCursor } = pendingCandidatePage(
-						project,
-						input,
-					)
+					const { candidates, nextCursor } = candidatePage(project, input)
+					const numbers = candidateNumbers(project, workId, assetId)
 					return {
 						workId,
 						assetId,
 						groupId,
 						nextCursor,
 						candidates: await Promise.all(
-							candidates.map(async (c) => ({
-								candidateId: c.candidateId,
-								targetRevision: c.targetRevision,
-								styleRef: c.styleRef,
-								baseRef: c.baseRef,
-								state: c.state,
-								cachePath: await ctx.copyProjectImageToCache(
-									project,
-									c.filePath,
-								),
-							})),
+							candidates.map((c) => candidateDto(ctx, project, c, numbers)),
 						),
 					}
 				}),
@@ -386,7 +398,7 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 					const groups = assetId
 						? db
 								.prepare(
-									"SELECT group_id FROM asset_candidate_target WHERE work_id=? AND asset_id=? AND decision='pending' AND group_id>? ORDER BY group_id LIMIT ?",
+									'SELECT group_id FROM asset_candidate_target WHERE work_id=? AND asset_id=? AND group_id>? ORDER BY group_id LIMIT ?',
 								)
 								.all(workId, assetId, cursor ?? '', limit + 1)
 						: []
@@ -521,6 +533,19 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 							input.groupId,
 							input.assetId,
 						),
+					)
+				}),
+			)
+
+			registry.register('bibleAssets.rejectCandidate', async (input) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(input.workId)
+					const candidate = rejectCandidateByUser(project, input)
+					return candidateDto(
+						ctx,
+						project,
+						candidate,
+						candidateNumbers(project, input.workId, input.assetId),
 					)
 				}),
 			)

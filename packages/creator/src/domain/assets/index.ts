@@ -3,15 +3,16 @@ export {
 	type AssetCandidate,
 	type AssetCandidateGroup,
 	abandonAssetCandidateTarget,
-	candidateFilesForTarget,
+	candidateNumbers,
+	candidatePage,
 	createAssetCandidateGroup,
 	decideAssetCandidateTarget,
 	getAssetCandidate,
 	getAssetCandidateGroup,
 	listAssetCandidates,
 	listOpenAssetCandidateGroups,
-	pendingCandidatePage,
 	rejectAssetCandidate,
+	rejectCandidateByUser,
 	withAssetCandidateGroup,
 } from './candidates'
 export {
@@ -59,7 +60,13 @@ export {
 	replaceAssetWithLocalUpload,
 	writeAssetPlaceholder,
 } from './store'
-export { primaryStyle } from './style'
+export {
+	bindWorkStyleLoader,
+	primaryStyle,
+	resolveWorkImageStyle,
+	type WorkStyleLoader,
+	workVisualIdea,
+} from './style'
 export {
 	convertToStandardWebp,
 	DomainAssetError,

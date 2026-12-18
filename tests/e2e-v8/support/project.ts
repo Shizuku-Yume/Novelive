@@ -275,10 +275,12 @@ export async function publishV8Chapter(
 				callCreator(page, 'bibleAssets.candidateGroup', { workId, groupId }),
 			),
 		)
+		// Adopted and rejected groups stay listed, so look across all of them.
 		const candidate = groups
 			.flatMap((group) => group.targets)
-			.find((target) => target.assetId === candidateAssetId)
-			?.candidates.find((image) => image.state === 'pending')
+			.filter((target) => target.assetId === candidateAssetId)
+			.flatMap((target) => target.candidates)
+			.find((image) => image.state === 'pending')
 		if (!candidate) throw new Error('画师未生成新的候选立绘')
 		expect(candidate.cachePath).toMatch(/\.webp$/)
 		if (!asset) throw new Error('当前立绘不存在。')

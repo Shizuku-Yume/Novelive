@@ -44,7 +44,7 @@ export interface DelegateScope {
 }
 
 export interface ChildInfo {
-	sessionId: string
+	sessionId?: string
 	linkedSessionId: string
 	summary: string
 	error?: string
@@ -180,6 +180,7 @@ export function createDelegateTool(scope?: DelegateScope) {
 					return {
 						...(await prepare()),
 						refreshRole: prepare,
+						complete: () => evidence[index]?.result().complete ?? true,
 						onStarted: () =>
 							scope.onChildStarted?.(sessionId, tasks[index].summary),
 					}
@@ -188,7 +189,8 @@ export function createDelegateTool(scope?: DelegateScope) {
 			)
 			for (const [i, child] of results.entries()) {
 				const proof = evidence[i]
-				if (!proof || child.error || proof.result().read) continue
+				if (!proof || !child.sessionId || child.error || proof.result().read)
+					continue
 				const messages = await loadSessionMessages(
 					scope.project,
 					child.sessionId,

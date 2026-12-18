@@ -59,6 +59,14 @@ import type {
 	StepExecutor,
 } from './types'
 
+function paintReason(details: Record<string, unknown>) {
+	return (
+		sanitizeUserFacingError(details.errorMessage, '') ||
+		sanitizeUserFacingError(details.issue, '') ||
+		undefined
+	)
+}
+
 export async function defaultPaintAsset(
 	ctx: StepExecutionContext,
 	workId: string,
@@ -187,7 +195,7 @@ export async function defaultPaintAsset(
 				return {
 					ok: false,
 					requestUncertain: true,
-					errorMessage: '图片请求结果尚未核实。',
+					errorMessage: paintReason(details) ?? '图片请求结果尚未核实。',
 				}
 			}
 			if (
@@ -197,8 +205,8 @@ export async function defaultPaintAsset(
 				return {
 					ok: false,
 					retryExhausted: true,
-					errorMessage:
-						typeof details.issue === 'string' ? details.issue : undefined,
+					invalidImage: details.invalidImage === true,
+					errorMessage: paintReason(details),
 				}
 			if (details.unsupported === true) {
 				return {
@@ -220,9 +228,7 @@ export async function defaultPaintAsset(
 							: '画面描述触发内容合规审核，需要调整描述后重绘。',
 				}
 			}
-			if (typeof details.issue === 'string') {
-				lastIssue = details.issue
-			}
+			lastIssue ??= paintReason(details)
 		}
 
 		// Fallback check: recover the actual new candidate if the tool response is absent.
@@ -465,6 +471,7 @@ export interface StyleVisualPaintResult {
 	desensitizationRequired?: boolean
 	requestUncertain?: boolean
 	retryExhausted?: boolean
+	localDeliveryPending?: boolean
 	errorMessage?: string
 }
 
@@ -565,15 +572,16 @@ export async function runStyleVisualPaint(
 		signal,
 	})
 	signal?.throwIfAborted()
-	emitStepResult(
-		ctx,
-		workId,
-		'first_chapter_visual',
-		'painter',
-		painterSession.sessionId,
-		undefined,
-		painterResult.reused,
-	)
+	if (painterResult.session.status !== 'error')
+		emitStepResult(
+			ctx,
+			workId,
+			'first_chapter_visual',
+			'painter',
+			painterSession.sessionId,
+			undefined,
+			painterResult.reused,
+		)
 	if (signal?.aborted) {
 		return {
 			painterSessionId: painterSession.sessionId,
@@ -583,19 +591,11 @@ export async function runStyleVisualPaint(
 	}
 
 	const styleId = primaryStyle(ctx.project, workId)?.assetId ?? 'main_visual'
-	if (unverifiedImageRequests(ctx.project, workId).has(styleId)) {
-		return {
-			painterSessionId: painterSession.sessionId,
-			painterInputHash: painterHash,
-			requestUncertain: true,
-			errorMessage: '主视觉图片请求结果尚未核实，请在确认后再处理。',
-		}
-	}
-
 	let unsupported = false
 	let desensitizationRequired = false
 	let requestUncertain = false
 	let retryExhausted = false
+	let localDeliveryPending = false
 	let errorMessage: string | undefined
 	if (!painterResult.reused) {
 		const newEntries = ctx.project.store
@@ -613,34 +613,32 @@ export async function runStyleVisualPaint(
 			)
 				continue
 			const details = rawMsg.details
-			if (rawMsg.isError !== true && details.checkPassed === true) {
-				unsupported = false
-				desensitizationRequired = false
-				requestUncertain = false
-				retryExhausted = false
-				errorMessage = undefined
+			if (details.assetId !== styleId) continue
+			if (rawMsg.isError !== true && details.checkPassed === true) break
+			const uncertain = details.requestUncertain === true
+			const exhausted =
+				details.retryExhausted === true || details.localDeliveryPending === true
+			if (
+				uncertain ||
+				exhausted ||
+				details.unsupported === true ||
+				details.desensitizationRequired === true
+			) {
+				requestUncertain = uncertain
+				retryExhausted = details.retryExhausted === true
+				localDeliveryPending = details.localDeliveryPending === true
+				unsupported = details.unsupported === true
+				desensitizationRequired = details.desensitizationRequired === true
+				errorMessage = paintReason(details) ?? errorMessage
 				break
 			}
-			if (details.requestUncertain === true) requestUncertain = true
-			if (
-				details.retryExhausted === true ||
-				details.localDeliveryPending === true
-			)
-				retryExhausted = true
-			if (details.unsupported === true) unsupported = true
-			if (details.desensitizationRequired === true)
-				desensitizationRequired = true
-			if (!errorMessage) {
-				if (typeof details.issue === 'string' && details.issue.trim()) {
-					errorMessage = details.issue.trim()
-				} else if (
-					typeof details.errorMessage === 'string' &&
-					details.errorMessage.trim()
-				) {
-					errorMessage = details.errorMessage.trim()
-				}
-			}
+			errorMessage ??= paintReason(details)
 		}
+	}
+
+	if (unverifiedImageRequests(ctx.project, workId).has(styleId)) {
+		requestUncertain = true
+		errorMessage ??= '主视觉图片请求结果尚未核实，请在确认后再处理。'
 	}
 
 	return {
@@ -650,6 +648,7 @@ export async function runStyleVisualPaint(
 		...(desensitizationRequired ? { desensitizationRequired } : {}),
 		...(requestUncertain ? { requestUncertain } : {}),
 		...(retryExhausted ? { retryExhausted } : {}),
+		...(localDeliveryPending ? { localDeliveryPending } : {}),
 		...(errorMessage ? { errorMessage } : {}),
 	}
 }

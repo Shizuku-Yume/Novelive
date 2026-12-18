@@ -3,6 +3,7 @@ import { Check, CheckCheck, Expand, Pencil, RotateCcw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { display } from '../../format/display'
+import { useJob } from '../../hooks/useJob'
 import { msg } from '../../i18n'
 import {
 	Button,
@@ -23,7 +24,6 @@ import {
 	type ReviewData,
 	type ReviewProps,
 	resolve,
-	useJob,
 	useReviewDraft,
 } from './api'
 import { Impact, type ImpactChoice } from './Impact'

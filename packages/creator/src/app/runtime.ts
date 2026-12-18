@@ -11,7 +11,11 @@ import {
 	CrewWorkflowScheduler,
 	recoverProduction,
 } from '../crew'
-import { type DomainProject, DomainProjectError } from '../domain'
+import {
+	bindWorkStyleLoader,
+	type DomainProject,
+	DomainProjectError,
+} from '../domain'
 import { boardDelta, projectionSeq } from '../domain/board'
 import { intent } from '../domain/execution'
 import { itemSequence } from '../domain/items'
@@ -121,6 +125,7 @@ export class CrewAppRuntime {
 			openProjectForWork: async (workId) => {
 				await this.ensureRecovered()
 				const project = await this.projectRegistry.openForWork(workId)
+				bindWorkStyleLoader(project, this.deps.loadWorkStyle)
 				bindRoleDefaults(
 					project,
 					(await this.deps.readCrewConfig?.())?.production?.roleSettings,
@@ -184,6 +189,7 @@ export class CrewAppRuntime {
 			// 先还原所有作品的全局次序，再允许任一决定回队，最后才可取槽。
 			for (const id of new Set(ids)) {
 				const project = await this.projectRegistry.openForWork(id)
+				bindWorkStyleLoader(project, this.deps.loadWorkStyle)
 				bindRoleDefaults(
 					project,
 					(await this.deps.readCrewConfig?.())?.production?.roleSettings,

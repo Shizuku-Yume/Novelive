@@ -2,6 +2,7 @@ import type { CommandOutput } from '@novelive/creator/contract'
 import { ImagePlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	FileDrop,
@@ -11,7 +12,7 @@ import {
 	Tile,
 } from '../../kit'
 import { call, thumbnail } from '../studio'
-import { useJob } from './api'
+
 import s from './Review.module.css'
 
 type Reference = CommandOutput<'bibleAssets.uploadReference'>['reference']

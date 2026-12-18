@@ -2,6 +2,7 @@ import type { StyleDto } from '@novelive/creator/contract'
 import { Plus, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useJob } from '../../hooks/useJob'
 import { msg } from '../../i18n'
 import {
 	Button,
@@ -12,7 +13,7 @@ import {
 	Textarea,
 	TextInput,
 } from '../../kit'
-import { useJob } from '../review'
+
 import { call } from './api'
 import s from './Styles.module.css'
 export function Exclusions({

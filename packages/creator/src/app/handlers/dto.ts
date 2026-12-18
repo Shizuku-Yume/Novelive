@@ -37,6 +37,7 @@ import {
 	type DomainProject,
 	type ProposalRecord,
 	type RoleRuleRecord,
+	readAttachment,
 	type SessionEntryRecord,
 	type SessionRecord,
 } from '../../domain'
@@ -198,6 +199,30 @@ function thinkingSummary(
 	return parts.join('\n\n') || undefined
 }
 
+type MessageTextPart = { text: string; attachmentPath?: string }
+
+function messageTextParts(messageContent: unknown): MessageTextPart[] {
+	if (typeof messageContent === 'string') return [{ text: messageContent }]
+	const blocks = Array.isArray(messageContent)
+		? messageContent
+		: [messageContent]
+	const parts: MessageTextPart[] = []
+	for (const block of blocks) {
+		if (!isPlainRecord(block)) continue
+		if (block.type === 'text' && typeof block.text === 'string')
+			parts.push({ text: block.text })
+		else if (block.type === 'text_ref' && typeof block.preview === 'string')
+			parts.push({
+				text: block.preview,
+				attachmentPath:
+					typeof block.attachmentPath === 'string'
+						? block.attachmentPath
+						: undefined,
+			})
+	}
+	return parts
+}
+
 function extractTextFromPiMessage(
 	workId: string,
 	rawMessage: Record<string, unknown>,
@@ -215,34 +240,13 @@ function extractTextFromPiMessage(
 			? rawMessage.role
 			: undefined
 
-	const textParts: string[] = []
+	const textParts = messageTextParts(rawMessage.content)
 	const attachments: NonNullable<SessionEntryDto['attachments']> = []
 
-	if (typeof rawMessage.content === 'string') {
-		textParts.push(rawMessage.content)
-	} else if (isPlainRecord(rawMessage.content)) {
-		if (
-			rawMessage.content.type === 'text_ref' &&
-			typeof rawMessage.content.preview === 'string'
-		) {
-			textParts.push(rawMessage.content.preview)
-		} else if (
-			rawMessage.content.type === 'text' &&
-			typeof rawMessage.content.text === 'string'
-		) {
-			textParts.push(rawMessage.content.text)
-		}
-	} else if (Array.isArray(rawMessage.content)) {
+	if (Array.isArray(rawMessage.content)) {
 		for (const block of rawMessage.content) {
-			if (!isPlainRecord(block)) continue
-			if (block.type === 'text' && typeof block.text === 'string') {
-				textParts.push(block.text)
-			} else if (
-				block.type === 'text_ref' &&
-				typeof block.preview === 'string'
-			) {
-				textParts.push(block.preview)
-			} else if (
+			if (
+				isPlainRecord(block) &&
 				block.type === 'attachment_ref' &&
 				typeof (block.attachmentPath ?? block.relativePath) === 'string'
 			) {
@@ -262,7 +266,9 @@ function extractTextFromPiMessage(
 
 	return {
 		...(role ? { messageRole: role } : {}),
-		...(textParts.length > 0 ? { text: textParts.join('\n') } : {}),
+		...(textParts.length > 0
+			? { text: textParts.map(({ text }) => text).join('\n') }
+			: {}),
 		...(attachments.length > 0 ? { attachments } : {}),
 		...(typeof rawMessage.isError === 'boolean'
 			? { isError: rawMessage.isError }
@@ -414,12 +420,13 @@ export function toSessionEntryDto(
 			dto.displaySummary = displaySummary
 			dto.text = displaySummary
 		} else if (dto.text !== undefined) {
-			const resolved = resolveDisplay(dto.text)
-			// 原始 .nvs 剧本正文只面向模型与校验管线，时间线换创作者可读摘要。
-			dto.text = looksLikeScriptText(resolved)
-				? '剧本草稿已提交，等待校验与落盘。'
-				: resolved
+			if (message.role === 'assistant' && looksLikeScriptText(dto.text)) {
+				dto.scriptDraft = dto.text
+				dto.text = '剧本草稿已提交，等待校验与落盘。'
+			} else dto.text = resolveDisplay(dto.text)
 		}
+		if (message.role === 'assistant' && message.stopReason === 'error')
+			dto.isError = true
 		const summary = thinkingSummary(message, resolveDisplay)
 		if (summary) dto.thinkingSummary = summary
 		const thinkingDurationMs = entry.content.thinkingDurationMs
@@ -430,6 +437,29 @@ export function toSessionEntryDto(
 	}
 
 	return base
+}
+
+export async function toSessionPageEntryDto(
+	project: DomainProject,
+	workId: string,
+	entry: SessionEntryRecord,
+	image: Parameters<typeof toolActivity>[5],
+): Promise<SessionEntryDto> {
+	const dto = toSessionEntryDto(project, workId, entry, image)
+	const message = entry.content.message
+	if (dto.scriptDraft === undefined || !isPlainRecord(message)) return dto
+	const parts = messageTextParts(message.content)
+	// 预览负责识别剧本；仅在会话当前页读取其完整正文。
+	dto.scriptDraft = (
+		await Promise.all(
+			parts.map(async ({ text, attachmentPath }) =>
+				attachmentPath
+					? (await readAttachment(project, attachmentPath)).toString('utf8')
+					: text,
+			),
+		)
+	).join('\n')
+	return dto
 }
 
 export function toProposalDto(

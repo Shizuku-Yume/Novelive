@@ -50,7 +50,12 @@ export function recordProposal(
 		},
 		{ actor: 'user' },
 	)
-	if (approve && !input.sourceEntryId)
+	const reason = input.reason?.trim()
+	const rejection =
+		input.decision === 'reject' && reason
+			? `提案「${label}」被拒绝：${reason}`
+			: undefined
+	if ((approve && !input.sourceEntryId) || rejection)
 		project.store.appendSessionEntry({
 			sessionId,
 			kind: 'message',
@@ -58,7 +63,7 @@ export function recordProposal(
 			origin: 'pipeline',
 			content: {
 				format: 'pi-message-v1',
-				displaySummary: summary,
+				displaySummary: rejection ?? summary,
 				message: {
 					role: 'user',
 					timestamp: Date.now(),
@@ -66,10 +71,11 @@ export function recordProposal(
 						{
 							type: 'text',
 							text:
+								rejection ??
 								'[创作者已确认执行「' +
-								sanitizeCardText(label) +
-								'」]\\n' +
-								summary,
+									sanitizeCardText(label) +
+									'」]\\n' +
+									summary,
 						},
 					],
 				},

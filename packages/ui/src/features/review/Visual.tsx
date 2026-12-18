@@ -19,6 +19,7 @@ import {
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	Chip,
@@ -38,10 +39,10 @@ import {
 	useToast,
 	WorkbenchPage,
 } from '../../kit'
+import { useCandidates } from '../candidates'
 import { useSessions } from '../sessions'
 import { call, thumbnail } from '../studio'
-import { type ReviewProps, resolve, useJob, useReviewDraft } from './api'
-import { useCandidates } from './candidates'
+import { type ReviewProps, resolve, useReviewDraft } from './api'
 import { Impact } from './Impact'
 import { ProposalLink } from './ProposalLink'
 import { References } from './References'
@@ -333,11 +334,12 @@ function VisualPart({
 	const ref =
 		!revisit && part?.status === 'ready' ? part.decisionRef : undefined
 	const revision = asset?.revision ?? 0
-	const candidates = useCandidates(
+	const { rows: assetCandidates } = useCandidates(
 		workId,
 		revisit && asset ? assetId : undefined,
-		undefined,
-		revision,
+	)
+	const candidates = assetCandidates.filter(
+		(c) => revision === undefined || c.targetRevision === revision,
 	)
 	const draft = useReviewDraft(
 		{

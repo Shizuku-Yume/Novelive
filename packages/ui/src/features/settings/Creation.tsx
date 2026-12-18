@@ -35,6 +35,7 @@ import {
 	Toggle,
 } from '../../kit'
 import type { LibrarySelection } from '../library'
+import { AutoImageReview } from './AutoImageReview'
 import { call } from './api'
 import { finishWorkSave, useSettingsDraft } from './drafts'
 import { presetName, writerPresetOptions } from './labels'
@@ -141,7 +142,7 @@ export function RequirementsField({
 		),
 	)
 }
-function Fields(props: FieldProps) {
+function Fields(props: FieldProps & { workId?: string }) {
 	const render = fieldRenderer(props)
 	const { t } = useTranslation('settings')
 	const [catalog, load] = useState<CommandOutput<'workflow.presets.list'>>()
@@ -255,6 +256,9 @@ function Fields(props: FieldProps) {
 			<Group title={t('审稿')}>
 				{bool('fidelityReview', t('忠实度检查'))}
 				{bool('styleReview', t('文风审稿'))}
+				{props.workId && (
+					<AutoImageReview key={props.workId} workId={props.workId} />
+				)}
 			</Group>
 		</>
 	)
@@ -475,7 +479,13 @@ export function WorkPreferences({
 					</KvRow>
 				)}
 			</Group>
-			<Fields config={config} work={work} draft={draft} set={set} />
+			<Fields
+				workId={entry.workId}
+				config={config}
+				work={work}
+				draft={draft}
+				set={set}
+			/>
 		</>
 	)
 }

@@ -33,3 +33,4 @@ export {
 	stepFailureDetails,
 	stepFailureSummary,
 } from './types'
+export { selectWorkStyle } from './work-reference'

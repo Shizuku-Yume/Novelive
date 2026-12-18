@@ -3,7 +3,6 @@ import type {
 	CrewProposalDto,
 	DecisionRef,
 	DecisionSelection,
-	GatePart,
 	SessionCitation,
 	SessionEntryDto,
 } from '@novelive/creator/contract'
@@ -28,7 +27,9 @@ import { offerQuote } from '../../TextMenu'
 import { Activity, type ActivityPart, cardActivity } from './Activity'
 import { activityCompanions, type LiveActivity } from './activity-model'
 import { attachmentUrl, call, imageUrl } from './api'
+import { type Approval, readApproval } from './approval'
 import { DecisionHistory } from './DecisionHistory'
+import { EntryResults, hasEntryResults } from './EntryResults'
 import { failureDisplay } from './failureDisplay'
 import { Handoff } from './Handoff'
 import type { Decisions, Target } from './host'
@@ -39,75 +40,6 @@ import s from './Sessions.module.css'
 
 type Run = (action: () => Promise<void>, conflictHint?: string) => void
 type Receipt = CommandOutput<'crew.decision'>
-
-type Approval = {
-	selection?: DecisionSelection
-	part?: GatePart
-	candidateId?: string
-}
-
-async function readApproval(
-	ref: DecisionRef,
-	keep: string,
-	skip: string,
-): Promise<Approval> {
-	const { workId, itemId, partId, decisionKind, resultRevision, target } = ref
-	if (decisionKind === 'outline') {
-		const { draft, baseRevisions } = await call('workflow.outline.get', {
-			workId,
-		})
-		return { selection: draft ?? { baseRevisions } }
-	}
-	const canvas = await call('canvas.get', { workId, itemId, partId })
-	const part = canvas.activePart
-	if (
-		part?.status !== 'ready' ||
-		part.proposalId !== ref.proposalId ||
-		part.resultRevision !== resultRevision
-	)
-		return {}
-	if (decisionKind === 'playtest')
-		return {
-			selection: part.publicationId
-				? { publicationId: part.publicationId }
-				: undefined,
-		}
-	const screening = decisionKind === 'screen_illustrations'
-	const { draft } = await call('crew.draft.get', {
-		workId,
-		kind: 'review',
-		partId,
-		ownerId: screening ? 'illustrations' : target.id,
-		baseRevision: screening ? resultRevision : target.revision,
-	})
-	if (screening && canvas.illustrations) {
-		const saved = new Map(
-			draft?.content.illustrations?.map((row) => [row.illustrationId, row]),
-		)
-		return {
-			selection: {
-				illustrations: canvas.illustrations.map((row) => {
-					const edit = saved.get(row.illustrationId)
-					const selected = edit?.selected ?? row.keep
-					return {
-						illustrationId: row.illustrationId,
-						keep: selected,
-						category: edit?.category ?? row.category,
-						note: edit?.note ?? row.note,
-						use: selected ? keep : skip,
-					}
-				}),
-			},
-		}
-	}
-	return {
-		part,
-		candidateId:
-			draft?.content.visual?.candidateId ??
-			ref.selectedCandidateId ??
-			part.candidates[0]?.candidateId,
-	}
-}
 
 function DecisionResult({
 	result,
@@ -244,7 +176,15 @@ function Proposal({
 		expired: t('已失效'),
 		conflict: t('已变化'),
 	}
-	const actions = { approve: t('同意'), reject: t('拒绝'), return: t('退回') }
+	const actions = {
+		approve: t('同意'),
+		reject: t('拒绝'),
+		return:
+			decision?.decisionKind === 'playtest' ||
+			decision?.decisionKind === 'checkpoint'
+				? t('退回并说明')
+				: t('退回'),
+	}
 	const batch =
 		decision?.decisionKind === 'execute_batch' ||
 		decision?.decisionKind === 'downstream_chapter_rework'
@@ -695,7 +635,7 @@ export function Timeline({
 		for (const entry of entries) {
 			if (entry.card?.kind !== 'review') continue
 			latestReview = entry
-			if (entry.card.status !== 'warning') continue
+			if (entry.card.status !== 'warning' || hasEntryResults(entry)) continue
 			const key = entry.executionId ?? entry.entryId
 			const group = changes.get(key)
 			if (group) group.push(entry)
@@ -733,7 +673,9 @@ export function Timeline({
 			continue
 		}
 		const group =
-			card?.status === 'warning' && card.kind === 'review'
+			card?.status === 'warning' &&
+			card.kind === 'review' &&
+			!hasEntryResults(entry)
 				? changes.get(entry.executionId ?? entryId)
 				: undefined
 		if (group && group.length > 1 && card) {
@@ -751,10 +693,11 @@ export function Timeline({
 		const reviewChapter =
 			group && entry === latestReview ? session.anchorId : undefined
 		const tool = entry.kind === 'tool' || entry.messageRole === 'toolResult'
-		if (companions.hidden.has(entryId)) continue
+		const hasResults = hasEntryResults(entry)
+		if (!hasResults && companions.hidden.has(entryId)) continue
 		if (thinkingSummary || thinkingDurationMs !== undefined)
 			thought(entryId, thinkingDurationMs, thinkingSummary)
-		if (entry.activity) {
+		if (entry.activity && !hasResults) {
 			const { proposalId } = entry.activity
 			const diff = proposalId ? companions.changes.get(proposalId) : undefined
 			if (diff && proposalId) seen.add(proposalId)
@@ -786,6 +729,7 @@ export function Timeline({
 		}
 		if (
 			card &&
+			!hasResults &&
 			!card.error &&
 			card.status !== 'error' &&
 			!card.change &&
@@ -799,6 +743,7 @@ export function Timeline({
 			continue
 		}
 		if (
+			!hasResults &&
 			entry.kind === 'sync' &&
 			!card &&
 			!entry.isError &&
@@ -908,6 +853,7 @@ export function Timeline({
 		if (
 			entry.kind === 'sync' &&
 			entry.messageRole !== 'user' &&
+			!hasResults &&
 			!proposal &&
 			!card &&
 			!err &&
@@ -954,9 +900,15 @@ export function Timeline({
 				: entry.messageRole === 'assistant' && !tool
 					? 'assistant'
 					: 'system'
+		const results = hasResults ? (
+			<EntryResults workId={workId} entry={entry} />
+		) : null
 		const content = proposal ? (
-			proposalCard(proposal)
-		) : failure && !live ? (
+			<>
+				{proposalCard(proposal)}
+				{results}
+			</>
+		) : failure && !live && !results ? (
 			<Details
 				summary={t('历史失败：{{name}}', {
 					name: failure.title || t('执行失败'),
@@ -984,6 +936,7 @@ export function Timeline({
 							!(failure.details && err?.code === 'network_error') && (
 								<div>{failure.message}</div>
 							)}
+						{results}
 						{failure.suggestion && !textRequest && (
 							<div>{failure.suggestion}</div>
 						)}
@@ -1163,7 +1116,10 @@ export function Timeline({
 							)}
 						</div>
 					) : (
-						display(card.summary)
+						<>
+							{display(card.summary)}
+							{results}
+						</>
 					)
 				}
 				beforeText={change?.kind === 'text' ? (change.before ?? '') : undefined}
@@ -1177,7 +1133,9 @@ export function Timeline({
 					change?.kind === 'image' ? imageUrl(change.after) : undefined
 				}
 			/>
-		) : null
+		) : (
+			results
+		)
 		const slot = attached.length ? (
 			<div ref={need && attached.includes(need) ? destination : undefined}>
 				{content}

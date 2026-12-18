@@ -104,7 +104,7 @@ export async function fallbackToPlaceholder(input: {
 		{
 			kind: 'asset_preview',
 			status: 'warning',
-			title: '重试已达上限，已暂落占位图（需要处理）',
+			title: '画面未完成，已暂用占位图',
 			summary: `资产「${assetLabel}」暂未能通过制作，已暂落占位图并标记为需要处理：${safeReason}`,
 			assetIds: [task.assetId],
 			fields,

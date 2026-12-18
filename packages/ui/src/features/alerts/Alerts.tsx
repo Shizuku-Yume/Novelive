@@ -5,9 +5,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
 import { useCachedQuery } from '../../hooks/useCachedQuery'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
-	CandidateCompare,
 	EmptyState,
 	ErrorNotice,
 	NoticeGroup,
@@ -18,10 +18,11 @@ import {
 	StandardPage,
 	WorkCover,
 } from '../../kit'
+import { CandidateList, useCandidates } from '../candidates'
 import type { LibrarySelection } from '../library'
-import { decisionSection, useJob } from '../review'
+import { decisionSection } from '../review'
 import { useSessions } from '../sessions'
-import { call, onCreatorEvent, thumbnail } from '../studio'
+import { call, onCreatorEvent } from '../studio'
 import { list, locate, markAll, type Notice, workCovers } from './api'
 
 function path(workId: string, alert: string) {
@@ -286,7 +287,7 @@ export function AlertTarget({
 					})
 					return
 				}
-				if (status === 'pending' && item?.groupId) {
+				if (item?.groupId) {
 					group(item.groupId)
 					return
 				}
@@ -363,76 +364,53 @@ export function AlertTarget({
 }
 function Group({ workId, groupId }: { workId: string; groupId: string }) {
 	const { t } = useTranslation('alerts')
-	const { run, busy } = useJob()
-	const { data, error, mutate } = useCachedQuery(
+	const { data, error } = useCachedQuery(
 		'alerts:group:' + workId + ':' + groupId,
 		() => call('bibleAssets.candidateGroup', { workId, groupId }),
 	)
-	const [chosen, pick] = useState<Record<string, string>>({})
 	if (error)
 		return <ErrorNotice error={{ message: humanizeError(error).message }} />
 	if (!data) return <Skeleton />
-	const pending = data.targets.filter((x) => x.decision === 'pending')
-	if (!pending.length)
-		return (
-			<EmptyState
-				placement="page"
-				icon={Bell}
-				title={t('这组候选图已处理。')}
-			/>
-		)
 	return (
 		<>
-			{pending.map((target, n) => {
-				const option = target.candidates.find(
-					(c) => c.candidateId === chosen[target.assetId],
-				)
-				const options = target.candidates.flatMap((c, i) =>
-					c.state === 'pending' && c.cachePath
-						? [
-								{
-									id: c.candidateId,
-									label: t('候选 {{n}}', { n: i + 1 }),
-									src: thumbnail(c.cachePath),
-								},
-							]
-						: [],
-				)
-				return (
-					<section key={target.assetId}>
-						<CandidateCompare
-							testId="notice-candidates"
-							items={[
-								{
-									id: target.assetId,
-									label: t('画面 {{n}}', { n: n + 1 }),
-									options,
-									selectedOptionId: chosen[target.assetId],
-								},
-							]}
-							onSelect={(id, value) => pick({ ...chosen, [id]: value })}
-						/>
-						<Button
-							disabled={!option || busy}
-							onClick={() =>
-								option &&
-								void run(async () => {
-									await call('bibleAssets.adoptCandidate', {
-										workId,
-										assetId: target.assetId,
-										candidateId: option.candidateId,
-										targetRevision: option.targetRevision,
-									})
-									await mutate()
-								})
-							}
-						>
-							{t('采用所选图片')}
-						</Button>
-					</section>
-				)
-			})}
+			{data.targets.map(({ assetId }, i) => (
+				<section key={assetId}>
+					<h3>{t('画面 {{n}}', { n: i + 1 })}</h3>
+					<AlertCandidates
+						workId={workId}
+						assetId={assetId}
+						groupId={groupId}
+					/>
+				</section>
+			))}
 		</>
+	)
+}
+function AlertCandidates({
+	workId,
+	assetId,
+	groupId,
+}: {
+	workId: string
+	assetId: string
+	groupId: string
+}) {
+	const navigate = useNavigate()
+	const { rows, refresh, error, isLoading } = useCandidates(workId, assetId)
+	if (error)
+		return <ErrorNotice error={{ message: humanizeError(error).message }} />
+	if (isLoading) return <Skeleton />
+	return (
+		<CandidateList
+			workId={workId}
+			assetId={assetId}
+			rows={rows.filter((c) => c.groupId === groupId)}
+			afterWrite={refresh}
+			redraw={(c) =>
+				navigate('/redraw', { state: { assetId, candidateId: c.candidateId } })
+			}
+			testId="notice-candidates"
+		/>
 	)
 }
 

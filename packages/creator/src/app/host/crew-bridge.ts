@@ -336,18 +336,25 @@ export function createCrewToolContextFactory(deps: {
 						)
 				req.signal?.throwIfAborted()
 				let requestKey = req.requestKey
+				const { onRefusedRetry, onUncertainRetry } = req
 				const render = imageRenderer(effectiveImageConfig, {
 					signal: req.signal,
 					requestKey: req.requestKey,
 					onAccepted: req.onAccepted,
 					onRefusal: req.onRefusal,
-					confirmedTransientRetries: req.onRefusedRetry
+					confirmedTransientRetries: onRefusedRetry
 						? effectiveImageConfig.retries
 						: 0,
 					onRefusedRetry:
-						req.onRefusedRetry &&
-						(() => {
-							requestKey = req.onRefusedRetry?.() ?? requestKey
+						onRefusedRetry &&
+						((message) => {
+							requestKey = onRefusedRetry(message)
+							return requestKey
+						}),
+					onUncertainRetry:
+						onUncertainRetry &&
+						((message) => {
+							requestKey = onUncertainRetry(message)
 							return requestKey
 						}),
 					checkpointUrl:
@@ -404,16 +411,16 @@ export function createCrewToolContextFactory(deps: {
 						throw new AgentRuntimeError({
 							code: 'rate_limited',
 							title: '图片服务未受理绘制',
-							message: '图片服务限流，未受理本次绘制。',
+							message: `${error.message}请等服务恢复后再继续这张图。`,
 							suggestion: '等待服务恢复后再继续这张图。',
 							actions: ['retry'],
 							retryable: true,
 						})
 					}
-					if (rendered.doNotRegenerate || error.code === 'network') {
+					if (rendered.doNotRegenerate) {
 						throw new AgentRuntimeError({
 							code: 'network_error',
-							title: '图片服务连接异常',
+							title: '图片请求未完成交付',
 							message: error.message,
 							suggestion: '请先核对这一次请求是否已经交付。',
 							actions: ['none'],
@@ -431,7 +438,12 @@ export function createCrewToolContextFactory(deps: {
 						})
 					}
 					throw new AgentRuntimeError({
-						code: 'invalid_state',
+						code:
+							error.code === 'insufficient_balance'
+								? error.code
+								: error.code === 'validation'
+									? 'invalid_output'
+									: 'invalid_state',
 						title: '图片生成失败',
 						message: error.message,
 						suggestion: '请检查图片模型配置后重试。',
@@ -440,43 +452,60 @@ export function createCrewToolContextFactory(deps: {
 					})
 				}
 
-				req.signal?.throwIfAborted()
-				await req.checkpoint?.({ bytes: rendered.bytes })
-				let workingBytes = rendered.bytes
-				if (req.transparent && !(await hasTransparency(workingBytes))) {
-					try {
-						workingBytes = await removeBackground(workingBytes, req.signal)
-					} catch (error) {
-						if (!(error instanceof MattingUnavailableError)) {
-							throw error
+				let stage = '保存本地绘图结果'
+				try {
+					req.signal?.throwIfAborted()
+					await req.checkpoint?.({ bytes: rendered.bytes })
+					stage = '处理本地绘图结果'
+					let workingBytes = rendered.bytes
+					if (req.transparent && !(await hasTransparency(workingBytes))) {
+						try {
+							workingBytes = await removeBackground(workingBytes, req.signal)
+						} catch (error) {
+							if (!(error instanceof MattingUnavailableError)) {
+								throw error
+							}
 						}
 					}
-				}
 
-				req.signal?.throwIfAborted()
-				const meta = await sharp(workingBytes).metadata()
-				const fit =
-					meta.width &&
-					meta.height &&
-					Math.abs(meta.width / meta.height / (req.width / req.height) - 1) <=
-						0.01
-						? 'fill'
-						: 'cover'
-				const processed = await postprocess(
-					workingBytes,
-					{
-						mode: 'off',
-						tier: 'anime',
-						target: { width: req.width, height: req.height },
-						fit,
-					},
-					{ signal: req.signal },
-				)
-				req.signal?.throwIfAborted()
-				const webp = await sharp(processed).webp({ quality: 92 }).toBuffer()
-				return {
-					bytes: webp,
-					mimeType: 'image/webp',
+					req.signal?.throwIfAborted()
+					const meta = await sharp(workingBytes).metadata()
+					const fit =
+						meta.width &&
+						meta.height &&
+						Math.abs(meta.width / meta.height / (req.width / req.height) - 1) <=
+							0.01
+							? 'fill'
+							: 'cover'
+					const processed = await postprocess(
+						workingBytes,
+						{
+							mode: 'off',
+							tier: 'anime',
+							target: { width: req.width, height: req.height },
+							fit,
+						},
+						{ signal: req.signal },
+					)
+					req.signal?.throwIfAborted()
+					const webp = await sharp(processed).webp({ quality: 92 }).toBuffer()
+					return {
+						bytes: webp,
+						mimeType: 'image/webp',
+					}
+				} catch (error) {
+					if (req.signal?.aborted) throw error
+					throw new AgentRuntimeError(
+						{
+							code: 'network_error',
+							title: '图片请求未完成交付',
+							message: `图片已返回，但${stage}失败。`,
+							suggestion: '请继续处理已有结果，不要重新绘制。',
+							actions: ['none'],
+							retryable: false,
+						},
+						error,
+					)
 				}
 			},
 		} satisfies ArtImageEngine

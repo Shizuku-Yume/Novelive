@@ -2,7 +2,9 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
 import type { CommandInput } from '../../contract'
+import { DomainProject, workVisualIdea } from '../../domain'
 import { Project } from '../../project'
+import { createStyleLibraryStore, selectWorkStyle } from '../../style-library'
 import type { CapabilityHandlerModule, HostHandlerContext } from './types'
 
 const loadImport = () => import('../../import')
@@ -18,9 +20,18 @@ export const importHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 				await loadImport()
 			const staged: string[] = []
 			async function register(workIds: string[], projectDir: string) {
-				using project = await Project.open(projectDir)
+				using project = await DomainProject.open(projectDir)
+				const styleStore = createStyleLibraryStore(join(ctx.dataDir, 'styles'))
 				const series = await project.read(projectFiles.series)
 				for (const workId of workIds) {
+					const work = project.store.getWork(workId)
+					const styleId = workVisualIdea(project, workId)?.styleId
+					if (work && typeof styleId === 'string' && styleId) {
+						await selectWorkStyle(project, styleStore, work, styleId, {
+							signal,
+							preserveExisting: true,
+						})
+					}
 					staged.push(workId)
 					let title: string | undefined
 					for (const id of series.volumeIds) {
@@ -29,12 +40,7 @@ export const importHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 						title = (await project.read(projectFiles.work(id, workId))).title
 						break
 					}
-					if (!title)
-						title = project.database
-							.prepare('SELECT title FROM work WHERE work_id=?')
-							.get(workId)
-							?.title?.toString()
-					await ctx.rememberBinding(workId, projectDir, title)
+					await ctx.rememberBinding(workId, projectDir, title || work?.title)
 					// 绑定落盘即书库成员变化：共享书库 store 依赖 library.changed
 					// 防抖重读，新导入的作品即时出现在书库。
 					ctx.publishLibraryChanged(workId)

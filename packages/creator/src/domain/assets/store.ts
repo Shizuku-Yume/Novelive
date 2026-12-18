@@ -16,13 +16,11 @@ import {
 import { resolveAssetAnchor } from '../sessions'
 import {
 	type AssetCandidate,
-	candidateFilesForTarget,
 	createAssetCandidateGroup,
 	decideAssetCandidateTarget,
 	getActiveAssetCandidateGroup,
 	getAssetCandidate,
 	insertAssetCandidate,
-	requireOpenCandidateTarget,
 } from './candidates'
 import { assetCardLabel } from './labels'
 import {
@@ -42,7 +40,6 @@ type RegistryEntryType = AssetRegistryEntry['type']
 
 interface AssetTarget {
 	beforeRecord?: (() => void) | (() => { itemId: string; attemptId: string })
-	reviewedCandidateId?: string
 	workId: string
 	volumeId: string
 	assetId: string
@@ -397,16 +394,6 @@ async function writeFormalAssetLocked(
 	if (input.extraFiles) {
 		for (const [path, content] of input.extraFiles) files.set(path, content)
 	}
-	if (input.candidate) {
-		for (const path of candidateFilesForTarget(
-			project,
-			input.workId,
-			input.candidate.groupId,
-			input.assetId,
-		)) {
-			files.set(path, null)
-		}
-	}
 	const afterThumbnail = await assetThumbnail(input.bytes)
 	const previousPath = existing?.filePath ?? activePath
 	const previousBytes = (await project.exists(previousPath))
@@ -757,26 +744,6 @@ async function adoptFormalAssetCandidateLocked(
 				input.candidateId,
 			)
 		}
-		const reviewedCandidateId = input.reviewedCandidateId
-		if (
-			candidate.state !== 'pending' &&
-			!(
-				candidate.state === 'rejected' &&
-				reviewedCandidateId === candidate.candidateId
-			)
-		) {
-			throw new DomainAssetError(
-				'candidate_closed',
-				'该候选图已处理',
-				input.candidateId,
-			)
-		}
-		requireOpenCandidateTarget(
-			project,
-			input.workId,
-			candidate.groupId,
-			input.assetId,
-		)
 		const currentBase = await captureBaseContent(
 			project,
 			input.workId,
@@ -789,14 +756,11 @@ async function adoptFormalAssetCandidateLocked(
 				input.candidateId,
 			)
 		}
-		if (
-			input.targetRevision !== undefined &&
-			candidate.targetRevision !== input.targetRevision
-		) {
+		if (!(await project.exists(candidate.filePath))) {
 			throw new DomainAssetError(
-				'candidate_stale',
-				'采用的目标修订与候选图不符',
-				input.candidateId,
+				'file_missing',
+				'候选图文件不存在',
+				candidate.filePath,
 			)
 		}
 		const bytes = await project.readFile(candidate.filePath)
@@ -806,7 +770,7 @@ async function adoptFormalAssetCandidateLocked(
 			bytes,
 			origin: 'candidate',
 			kind: asset.kind,
-			targetRevision: candidate.targetRevision,
+			targetRevision: input.targetRevision,
 			baseAssetId: candidate.baseAssetId ?? undefined,
 			metadata: {
 				...input.metadata,

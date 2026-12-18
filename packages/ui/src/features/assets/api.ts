@@ -1,11 +1,11 @@
 import type { CommandOutput, CrewItem } from '@novelive/creator/contract'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { bible, outline, useJob } from '../review'
+import { useJob } from '../../hooks/useJob'
+import { bible, outline } from '../review'
 import { openItems } from '../sessions'
 import { call, onCreatorEvent } from '../studio'
 export type Target = CommandOutput<'crew.rework.scope'>['targets'][number]
-export { type Candidate, candidates, useCandidates } from '../review'
 
 async function read(workId: string) {
 	const [book, shape, scope, items] = await Promise.all([

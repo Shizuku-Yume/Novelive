@@ -11,7 +11,7 @@
   - **缓存默认开启**：`cacheRetention` 默认 `'short'`（pi-ai 默认），全书稳定块所在 run（`writing.scene-write`、`writing.chapter-plan`、`synthesis.entity-card`、`import.screening`、`chat.main`）传 `'long'`（连接 `compat` 不支持长缓存保留时由 `createTextStream` 自动降级为 `'short'`）；每个 run 传稳定 `sessionId`（`workId:promptId:scopeKey`），anthropic 走 `cache_control` 断点与 message threads，openai 系走 `prompt_cache_key`。唯一例外是连通性探针（32 token，无可复用前缀）。
   - **Token 与输出长度**：输入估算全仓统一用 `usage/reservation.ts` 的 `estimateTokens`（js-tiktoken，o200k/cl100k 取大 +15% 余量，逐段实测），溢出判定用 `isContextOverflow`；输出上限取 catalog/连接 `maxOutputTokens`，由 pi-ai `clampMaxTokensToContext` 收入上下文窗口。不再用字节数、字符数或窗口魔法除数充当 token 估算。
   - **文本恢复**：临时故障在单次模型请求内处理，不在外层重复派发同一步骤。每次实际发送单独记账，重试与停止共用取消信号。等待重连以桌面窗口报告的网络状态为辅助，不把“在线”等同于服务商可用。
-  - **图片恢复**：已发送但结果未知的生成请求与普通文本断流分开处理；不能确认未受理时不自动重画。下载、后处理和验收使用已有成果。
+  - **图片恢复**：制作中的生图请求若在收到成功响应或受理凭据前断线、超时或遇到临时服务故障，在「生图失败重试数」内最多自动补发一次。每次发送独立记账，未收到回执不代表未计费。已受理或已保存结果的请求不自动重画；下载、后处理和验收沿用已有成果。
   - **并发**：文本并发上限由设置「高级」里的 `production.textConcurrency` 配置（默认 6），图片并发沿用图片模型连接的 `concurrency` 配置。
 - **工程数据**：每个创作工程是一个独立文件夹，新建作品时由创作者选择位置（默认在 `文档/Novelive` 下），里面保存解包后的作品及创作专用数据（原文、任务记录、候选图、对话记录、用量记录）。作品内容是普通文件；任务状态、用量记录和对话记录存在工程里的一个 SQLite 数据库文件中，用 `node:sqlite` 在创作端 utility process 里读写（在 Electron 45.4.1 的 utility process 中 WAL 正常）。
 - **Schema**：数据格式统一用 `@earendil-works/pi-schema`（pi-schema）定义，同一份定义用于加载作品包时的检查、代码类型和交给模型的输出格式与工具参数。剧本例外：剧本用文本剧本语言写，pi-schema 定义它解析后的结构（见[作品格式与工程](./work-format.md)）。

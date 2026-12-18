@@ -161,5 +161,7 @@
 	"新建会话": "New conversation",
 	"更多设置": "More settings",
 	"查看其余 {{count}} 项": "Show {{count}} more",
-	"自动": "Automatic"
+	"自动": "Automatic",
+	"剧本原稿": "Script draft",
+	"退回并说明": "Return with feedback"
 }

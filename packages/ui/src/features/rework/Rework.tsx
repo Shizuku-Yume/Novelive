@@ -3,14 +3,18 @@ import { Brush, ChevronDown, ChevronUp } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation } from 'react-router-dom'
+import { humanizeError } from '../../format/errors'
+import { useJob } from '../../hooks/useJob'
 import {
 	Button,
 	Chip,
+	ErrorNotice,
 	KvRow,
 	NumberInput,
 	Pane,
 	SegmentedTabs,
 	Skeleton,
+	Spinner,
 	StatusWord,
 	Textarea,
 	Tile,
@@ -22,17 +26,12 @@ import {
 import {
 	type PictureData,
 	type Target,
-	useCandidates,
 	useLabels,
 	usePictures,
 } from '../assets'
+import { CandidateList, useCandidates } from '../candidates'
 import type { LibrarySelection } from '../library'
-import {
-	References,
-	reviewStyles as s,
-	useJob,
-	type Workspace,
-} from '../review'
+import { References, reviewStyles as s, type Workspace } from '../review'
 import { call, thumbnail } from '../studio'
 import { Compare } from './Compare'
 import layout from './Rework.module.css'
@@ -51,9 +50,10 @@ export function Rework({
 	selectedWork?: LibrarySelection
 	back: () => void
 }) {
+	const location = useLocation()
 	return selectedWork && !selectedWork.imported ? (
 		<Page
-			key={selectedWork.workId}
+			key={selectedWork.workId + location.key}
 			workId={selectedWork.workId}
 			title={selectedWork.title}
 			back={back}
@@ -107,13 +107,12 @@ function Choose({
 	const [preview, explain] = useState<CommandOutput<'crew.rework.preview'>>()
 	const chosen = data.targets.filter((x) => selected.has(x.targetId))
 	const single = chosen.length === 1 ? chosen[0] : undefined
-	const castSource = single && isCast(single.kind)
-	const sources = useCandidates(
-		workId,
-		single?.targetId,
-		undefined,
-		single?.inputRef.assetRevision,
-	)
+	const {
+		rows: sources,
+		error: candidateError,
+		isLoading: candidatesLoading,
+		refresh: refreshCandidates,
+	} = useCandidates(workId, single?.targetId)
 	const matching = data.targets.filter((x) => filter === 'all' || x[filter])
 	const grouped = (id: string, label: string, rows: Target[]) => ({
 		id,
@@ -271,8 +270,19 @@ function Choose({
 				title={title}
 				data={data}
 				batchId={batchId}
+				redraw={(assetId, candidateId) => {
+					set(new Set([assetId]))
+					tab('single')
+					pick(candidateId)
+					attach([])
+					edit('')
+					explain(undefined)
+					open(false)
+					void refreshCandidates()
+				}}
 				back={() => {
 					open(false)
+					void refreshCandidates()
 					refresh()
 				}}
 			/>
@@ -507,30 +517,33 @@ function Choose({
 									onUpload={(id) => attach((old) => [...old, id])}
 								/>
 							)}
+							{candidateError && (
+								<ErrorNotice
+									error={{ message: humanizeError(candidateError).message }}
+								/>
+							)}
+							{candidatesLoading && <Spinner />}
 							{sources.length > 0 && (
 								<>
 									<h3>{t('基于候选修改')}</h3>
-									<div className={s.lineup}>
-										{sources.map((x, i) => (
-											<Tile
-												key={x.candidateId}
-												testId="redraw-source"
-												variant="strip"
-												stripAspect={castSource ? 'cast' : 'scene'}
-												fit={castSource ? 'contain' : 'cover'}
-												src={x.cachePath && thumbnail(x.cachePath)}
-												ariaLabel={t('候选 {{n}}', { n: i + 1 })}
-												selected={x.candidateId === candidateId}
-												onClick={() =>
-													pick(
-														x.candidateId === candidateId
-															? undefined
-															: x.candidateId,
-													)
-												}
-											/>
-										))}
-									</div>
+									{single && (
+										<CandidateList
+											workId={workId}
+											assetId={single.targetId}
+											rows={sources}
+											selectedId={candidateId}
+											tileTestId="redraw-source"
+											stripAspect={isCast(single.kind) ? 'cast' : 'scene'}
+											onPick={(id) => {
+												pick(id === candidateId ? undefined : id)
+												explain(undefined)
+											}}
+											afterWrite={() => {
+												refreshCandidates()
+												refresh()
+											}}
+										/>
+									)}
 								</>
 							)}
 						</>

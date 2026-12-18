@@ -23,7 +23,12 @@ export function failureDisplay(entry: SessionEntryDto) {
 	const { card } = entry
 	const error = card?.error
 	const summary = display(card?.summary)
-	const message = display(error?.message)
+	// 保留可读的 HTTP 原因；编号在制作队列核对，不让它触发整条消息的内部标识过滤。
+	const message = display(
+		error?.message
+			?.replace(/请求编号：[\w-]+。/u, '')
+			.replace(/\bHTTP (\d{3})\b/gu, '状态码 $1'),
+	)
 	// 旧工具卡的业务原因保存在摘要，通用的异常分类不能替换它或引导去改模型。
 	const business =
 		!!summary &&

@@ -97,6 +97,8 @@ const assetCandidateSchema = obj({
 	styleRef: nullable(contentRefSchema),
 	baseRef: nullable(contentRefSchema),
 	state: oneOf(['pending', 'adopted', 'rejected']),
+	reason: opt(str()),
+	number: int({ minimum: 1 }),
 	cachePath: opt(str()),
 })
 export type AssetCandidateDto = Static<typeof assetCandidateSchema>
@@ -508,5 +510,14 @@ export const bibleAssetsCommands = {
 	'bibleAssets.abandonCandidate': {
 		input: obj({ workId, groupId: nonEmptyId, assetId: nonEmptyId }),
 		output: assetCandidateGroupSchema,
+	},
+	'bibleAssets.rejectCandidate': {
+		input: obj({
+			workId,
+			assetId: nonEmptyId,
+			candidateId: nonEmptyId,
+			reason: opt(str()),
+		}),
+		output: assetCandidateSchema,
 	},
 }

@@ -31,7 +31,7 @@ import {
 } from '../../project'
 import { createRegistry } from '../../registry'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
-import { createStyleLibraryStore } from '../../style-library'
+import { createStyleLibraryStore, selectWorkStyle } from '../../style-library'
 import {
 	clearUsageRecordedListener,
 	setUsageRecordedListener,
@@ -185,7 +185,12 @@ export function createCreatorRuntime(
 			})
 		: undefined
 
+	const styleStore = createStyleLibraryStore(join(dataDir, 'styles'))
 	const crewApp = createCrewAppRuntime({
+		loadWorkStyle: (project, scope, styleId) =>
+			selectWorkStyle(project, styleStore, scope, styleId, {
+				preserveExisting: true,
+			}),
 		async onWorkRenamed(workId, directory, title) {
 			await rememberBinding(workId, directory, title)
 			publishLibraryChanged(workId)
@@ -224,10 +229,7 @@ export function createCreatorRuntime(
 		resolveModel: createCrewModelResolver(config),
 		...(replayFetch ? { fetch: replayFetch } : {}),
 		toolContextFactory: createCrewToolContextFactory({
-			listStyles: createCrewStyleReader(
-				createStyleLibraryStore(join(dataDir, 'styles')),
-				cacheDir,
-			),
+			listStyles: createCrewStyleReader(styleStore, cacheDir),
 			config,
 			onPreferenceChange(workId, revision, planRevision, changedFields) {
 				publish({

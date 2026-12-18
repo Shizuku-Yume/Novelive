@@ -248,7 +248,6 @@ async function local(
 						? await adoptFormalAssetCandidate(project, {
 								...target,
 								candidateId: action.candidateId,
-								reviewedCandidateId: a.candidateId ?? undefined,
 							})
 						: await replaceAssetWithLocalUpload(project, {
 								...target,

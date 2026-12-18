@@ -2,6 +2,33 @@ import type { ResumeRef } from '../../contract/queue'
 import type { DomainProject } from '../project'
 import { productionOwnerJoin } from './requests'
 
+// While the tool is running, a user's queued input can be recorded against the
+// newer image execution rather than the role turn. Both belong to this batch.
+export function terminalPaintInputs(
+	project: DomainProject,
+	executionId: string,
+	productionId: string,
+) {
+	const rows = project.database
+		.prepare(`SELECT prior.execution_id, image.execution_id child
+		 FROM task_execution prior JOIN task_execution next
+		 ON next.work_id=prior.work_id AND next.execution_id=?
+		 AND next.resumes_execution_id=json_extract(prior.input_ref,'$.productionExecutionId')
+		 LEFT JOIN task_execution image ON image.work_id=prior.work_id AND image.session_id=prior.session_id
+		 AND image.started_at BETWEEN prior.started_at AND prior.interrupted_at
+		 AND json_extract(image.input_ref,'$.productionExecutionId')=next.resumes_execution_id
+		 AND json_extract(image.input_ref,'$.assetId') IS NOT NULL
+		 WHERE prior.execution_id=? AND prior.interrupt_reason='art_paint_terminal'`)
+		.all(productionId, executionId)
+	if (rows.length)
+		return new Set([
+			executionId,
+			...rows.flatMap(({ child }) =>
+				typeof child === 'string' ? [child] : [],
+			),
+		])
+}
+
 type Owner = { id: string; taskId: string; status: string }
 type RequestRow = {
 	requestKey: string
@@ -95,10 +122,11 @@ export function pendingRequests(
 					image ||
 					(row.targetId === row.sessionId && row.tailEntryId),
 			)
+		const asset = image && imageLabel?.(row.targetId)
 		const label = [
 			row.chapter && !row.title?.includes(row.chapter) && row.chapter,
 			row.title,
-			image && imageLabel?.(row.targetId),
+			asset && !row.title?.includes(asset) && asset,
 			row.failure,
 		]
 			.filter(Boolean)
@@ -125,6 +153,9 @@ export function pendingRequests(
 					: {}),
 			resultUnknown: true,
 			...(label ? { requestLabel: label } : {}),
+			...(image && row.reason?.startsWith('绘图：')
+				? { requestDetail: row.reason.slice(3) }
+				: {}),
 		}
 		return { row, owner, retryable, ref }
 	})
@@ -154,6 +185,7 @@ export function recoveryEntries(
 			AND r.target_id=e.session_id) THEN 'text' END requestKind
 	FROM task_execution e ${productionOwnerJoin}
 	WHERE e.work_id=? AND e.status='interrupted' AND owner.execution_id IS NOT NULL
+	AND e.interrupt_reason IS NOT 'art_paint_terminal'
 	AND (e.task_kind IS NOT NULL OR NOT EXISTS (SELECT 1 FROM model_request r
 	WHERE r.execution_id=e.execution_id AND r.retry_approved_at IS NOT NULL AND r.target_id IS NOT e.session_id))
 	ORDER BY e.interrupted_at,e.rowid`)

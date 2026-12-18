@@ -97,19 +97,11 @@ function QueueRow({
 	const members = info?.roles.filter(
 		({ status, detail }) => status === 'running' && detail,
 	)
-	const unknown = row.resumeRefs.flatMap((ref) => {
-		const {
-			resultUnknown,
-			executionId,
-			requestKey,
-			requestLabel,
-			reason,
-			requestKind,
-		} = ref
-		return resultUnknown && requestKey
-			? [{ executionId, requestKey, requestLabel, reason, requestKind }]
-			: []
-	})
+	const unknown = row.resumeRefs.flatMap((ref) =>
+		ref.resultUnknown && ref.requestKey
+			? [{ ...ref, requestKey: ref.requestKey }]
+			: [],
+	)
 	const selected = target.workId === workId
 	const staleTarget =
 		selected &&
@@ -183,7 +175,14 @@ function QueueRow({
 			)}
 			{unknown.map(
 				(
-					{ executionId, requestKey, requestLabel, reason, requestKind },
+					{
+						executionId,
+						requestKey,
+						requestLabel,
+						requestDetail,
+						reason,
+						requestKind,
+					},
 					index,
 				) => {
 					const text = requestKind === 'text'
@@ -215,7 +214,14 @@ function QueueRow({
 							data-testid="queue-unknown"
 						>
 							<span className={styles.warn} id={descriptionId}>
-								{text ? warning : t('请求结果不明')} · {subject}
+								{requestDetail
+									? [
+											unknown.length > 1 ? subject : display(requestLabel),
+											requestDetail,
+										]
+											.filter(Boolean)
+											.join(' · ')
+									: `${text ? warning : t('请求结果不明')} · ${subject}`}
 							</span>
 							<Button
 								ref={

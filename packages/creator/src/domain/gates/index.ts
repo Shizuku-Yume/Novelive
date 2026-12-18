@@ -320,7 +320,7 @@ export function offerResult(
 			summary,
 		})
 		const allowedActions: DecisionRef['allowedActions'] =
-			kind === 'checkpoint' || kind === 'playtest'
+			kind === 'checkpoint' && target.kind !== 'chapter'
 				? ['approve']
 				: kind === 'outline'
 					? ['approve', 'return', 'reject']
@@ -444,6 +444,29 @@ export function commitGatePart(
 		)
 	if (!changes || gate.status === 'superseded')
 		throw new DomainProjectError('conflict', '该项成果已经更新。')
+	if (
+		approved &&
+		gate.stepId === 'chapter_review' &&
+		gateParts(project, gate).some(
+			(part) => part.partId === ref.partId && part.kind === 'review_verdict',
+		)
+	) {
+		const reviewer = project.store.findSessionByAnchor(
+			ref.workId,
+			'reviewer',
+			'chapter',
+			ref.target.id,
+		)
+		if (!reviewer)
+			throw new DomainProjectError('not_found', '找不到本章的审稿会话。')
+		project.store.updateSessionStatus(reviewer.sessionId, reviewer.status, {
+			progress: {
+				...reviewer.progress,
+				reviewAcceptedRevision: ref.target.revision,
+			},
+		})
+	}
+
 	if (adoptedRef) {
 		const asset = project.store.getAsset(gate.workId, ref.target.id)
 		if (!asset || asset.currentContent?.contentId !== adoptedRef.contentId)

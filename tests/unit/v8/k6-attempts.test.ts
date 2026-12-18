@@ -1,6 +1,10 @@
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { assert, expect, it } from 'vitest'
-import { getAttempt } from '../../../packages/creator/src/domain'
+import { createArtPaintTool } from '../../../packages/creator/src/crew/tools/art/paint'
+import {
+	getAttempt,
+	listAssetCandidates,
+} from '../../../packages/creator/src/domain'
 import { bindDecision, replayScenario } from '../../fixtures/crew-decisions'
 import {
 	artTransport,
@@ -684,9 +688,11 @@ it('C21 / R:610 / S43：直聊只发候选，在监修方保存新旧方案，�
 				}),
 			])
 			expect(formal.currentContent?.contentId).toMatch(/^[a-f0-9]{64}$/u)
-			await expect(
-				h.call('bibleAssets.candidates', { workId, assetId, groupId }),
-			).rejects.toThrow()
+			expect(
+				(
+					await h.call('bibleAssets.candidates', { workId, assetId, groupId })
+				).candidates.filter((c) => c.state === 'adopted'),
+			).toHaveLength(1)
 			const stale = await h.call('workflow.asset.skip', binding)
 			expect(stale.receipt).toEqual(selected.receipt)
 			expect(p.store.getAsset(workId, assetId)).toEqual(formal)
@@ -1337,5 +1343,80 @@ it('G2R2 N3：正式画风改变后旧执行终结，旧选择仍回显，缺件
 			images = transport.requests
 			return { ...transport, offlineTurn: assistant }
 		},
+	)
+})
+
+it('W2：失败事项开着时，用户放弃一张、再直接采用这张被放弃的图，事项结案、文件都在', async () => {
+	await replayScenario(
+		async (h, p, _b, mode) => {
+			const assetId = 'cg-bridge'
+			pending(p, assetId)
+			await scene(p, '@cg cg-bridge\n: 夜雨。 #1111')
+			await plan(h, p)
+			await start(h)
+			const { item, binding } = await failure(h, assetId)
+			await h.call('crew.stop', { workId })
+			const { session } = await h.call('session.open', {
+				workId,
+				role: 'painter',
+				anchorKind: 'chapter',
+				anchorId: 'ch-1',
+			})
+			const tool = createArtPaintTool({
+				project: p,
+				workId,
+				volumeId,
+				sessionId: session.sessionId,
+				role: 'painter',
+				imageEngine: artTransport(p, mode, () => 'draw').imageEngine,
+			})
+			const args = {
+				assetId,
+				kind: 'cg' as const,
+				subject: '桥上夜雨',
+				pose: '静止',
+				mood: '平静',
+			}
+			const drawn = await tool.execute('manual-1', args)
+			const second = await tool.execute('manual-2', args)
+			const [first, other] = [drawn, second].map((r) =>
+				String(r.details?.versionId),
+			)
+			const rejected = await h.call('bibleAssets.rejectCandidate', {
+				workId,
+				assetId,
+				candidateId: first,
+				reason: '颜色太灰',
+			})
+			expect(rejected).toMatchObject({
+				state: 'rejected',
+				reason: '用户放弃：颜色太灰',
+				number: 1,
+			})
+			await h.call('bibleAssets.adoptCandidate', {
+				workId,
+				assetId,
+				candidateId: first,
+				targetRevision: binding.expectedRevision,
+			})
+			const { items } = await h.call('crew.items', { workId })
+			expect(items.find((i) => i.itemId === item.itemId)).toBeUndefined()
+			const candidates = listAssetCandidates(p, workId, assetId)
+			expect(
+				candidates.map((c) => [c.candidateId, c.state === 'adopted']),
+			).toEqual([
+				[first, true],
+				[other, false],
+			])
+			for (const c of candidates) expect(await p.exists(c.filePath)).toBe(true)
+			await expect(
+				h.call('bibleAssets.rejectCandidate', {
+					workId,
+					assetId,
+					candidateId: first,
+				}),
+			).rejects.toThrow('当前采用的图')
+		},
+		(p, _b, mode) => ({ ...artTransport(p, mode), offlineTurn: assistant }),
 	)
 })

@@ -2,7 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Chapter, ChapterRef } from '@novelive/format/model'
 import { projectFiles } from '@novelive/format/model'
 import type { ContentRef, InputRef } from '../../contract/refs'
-import { contentRefForBytes, primaryStyle } from '../assets'
+import {
+	contentRefForBytes,
+	primaryStyle,
+	resolveWorkImageStyle,
+} from '../assets'
 import { resolveInheritedBible } from '../bible'
 import { type DomainProject, DomainProjectError } from '../project'
 
@@ -168,9 +172,9 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 			throw new DomainProjectError('conflict', '基准图在派发时已变化。')
 		bases[a.assetId] = copy
 	}
-	const style =
-		(await resolveInheritedBible(p, { level: 'work', workId, volumeId }))
-			.style[0] ?? null
+	const scope = { level: 'work', workId, volumeId } as const
+	const bible = await resolveInheritedBible(p, scope)
+	const style = (await resolveWorkImageStyle(p, scope, bible.style[0])) ?? null
 	const references = []
 	for (const ref of style?.references ?? []) {
 		if (await p.exists(ref.path))
@@ -178,6 +182,11 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 				source: ref.path,
 				data: (await p.readFile(ref.path)).toString('base64'),
 			})
+		else if (style?.source?.kind === 'library')
+			throw new DomainProjectError(
+				'not_found',
+				'作品的画风样本缺失，请在作品设置中重新选择画风。',
+			)
 	}
 	const styleSnapshotRef = await keep(
 		'image-style',

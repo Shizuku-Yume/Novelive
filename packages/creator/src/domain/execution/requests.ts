@@ -153,6 +153,13 @@ export function startModelRequest(
 					.run(old.executionId, id)
 				executions.start(id)
 			}
+			// 旧作第一次补齐选库样本后，后继请求也要冻结实际发出的画风。
+			if (input.inputRef.styleSnapshotRef)
+				project.database
+					.prepare(
+						`UPDATE task_execution SET input_ref=json_set(input_ref,'$.styleSnapshotRef',json(?)) WHERE execution_id=?`,
+					)
+					.run(JSON.stringify(input.inputRef.styleSnapshotRef), id)
 		} else if (ownsExecution) {
 			executions.create({
 				taskId: input.taskId ?? randomUUID(),
@@ -206,6 +213,13 @@ export function startModelRequest(
 				.prepare(
 					`UPDATE model_request SET state=CASE WHEN state='rejected' THEN state ELSE 'unknown' END, retry_approved_at=?
 					 WHERE request_key=? AND state IN ('requested','accepted','unknown','rejected')`,
+				)
+				.run(Date.now(), requestKey)
+		},
+		allowImageReplay() {
+			project.database
+				.prepare(
+					"UPDATE model_request SET retry_approved_at=? WHERE request_key=? AND state='unknown' AND provider_ref IS NULL AND result_ref IS NULL",
 				)
 				.run(Date.now(), requestKey)
 		},

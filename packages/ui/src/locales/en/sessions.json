@@ -163,5 +163,6 @@
 	"查看其余 {{count}} 项": "Show {{count}} more",
 	"自动": "Automatic",
 	"剧本原稿": "Script draft",
-	"退回并说明": "Return with feedback"
+	"退回并说明": "Return with feedback",
+	"部分候选未能读取": "Some candidates could not be loaded."
 }

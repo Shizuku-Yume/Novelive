@@ -1,0 +1,16 @@
+{
+	"候选 {{n}}": "Option {{n}}",
+	"审核退回": "Returned by reviewer",
+	"已放弃": "Abandoned",
+	"已有其他处理，请核对最新结果": "Another action was recorded. Check the latest result.",
+	"已采用": "Adopted",
+	"待选": "Pending",
+	"技术检查未过": "Technical check failed",
+	"按我的意见重画": "Redraw with my feedback",
+	"放弃": "Discard",
+	"放弃原因（选填）": "Reason for discarding (optional)",
+	"放弃这张候选图": "Discard this candidate",
+	"未采用": "Not adopted",
+	"确认放弃": "Confirm discard",
+	"采用这张": "Use this image"
+}

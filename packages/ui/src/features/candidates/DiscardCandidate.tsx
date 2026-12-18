@@ -18,7 +18,7 @@ export function DiscardCandidate({
 	afterWrite: () => void | Promise<void>
 	disabled?: boolean
 }) {
-	const { t } = useTranslation('assets')
+	const { t } = useTranslation('candidates')
 	const id = useId()
 	const input = useRef<HTMLTextAreaElement>(null)
 	const { run, busy } = useJob()

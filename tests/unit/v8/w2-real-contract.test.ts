@@ -774,7 +774,7 @@ describe('Task 48 real-run contract fixes', () => {
 						mood: '抒情静谧',
 					})
 				}
-				return { reused: false }
+				return { reused: false, session: input.session }
 			},
 		} as unknown as StepExecutionContext
 
@@ -1108,7 +1108,7 @@ describe('Task 48 real-run contract fixes', () => {
 						},
 					})
 				}
-				return { reused: false }
+				return { reused: false, session: input.session }
 			},
 		} as unknown as StepExecutionContext
 
@@ -1240,7 +1240,7 @@ describe('Task 48 real-run contract fixes', () => {
 						})
 					}
 				}
-				return { reused: false }
+				return { reused: false, session: input.session }
 			},
 		} as unknown as StepExecutionContext
 

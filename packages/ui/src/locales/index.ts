@@ -1,6 +1,7 @@
 import en_alerts from './en/alerts.json'
 import en_assets from './en/assets.json'
 import en_bible from './en/bible.json'
+import en_candidates from './en/candidates.json'
 import en_create from './en/create.json'
 import en_format from './en/format.json'
 import en_hooks from './en/hooks.json'
@@ -27,6 +28,7 @@ import en_writer from './en/writer.json'
 import ja_alerts from './ja/alerts.json'
 import ja_assets from './ja/assets.json'
 import ja_bible from './ja/bible.json'
+import ja_candidates from './ja/candidates.json'
 import ja_create from './ja/create.json'
 import ja_format from './ja/format.json'
 import ja_hooks from './ja/hooks.json'
@@ -53,6 +55,7 @@ import ja_writer from './ja/writer.json'
 import zhCN_alerts from './zh-CN/alerts.json'
 import zhCN_assets from './zh-CN/assets.json'
 import zhCN_bible from './zh-CN/bible.json'
+import zhCN_candidates from './zh-CN/candidates.json'
 import zhCN_create from './zh-CN/create.json'
 import zhCN_format from './zh-CN/format.json'
 import zhCN_hooks from './zh-CN/hooks.json'
@@ -79,6 +82,7 @@ import zhCN_writer from './zh-CN/writer.json'
 import zhTW_alerts from './zh-TW/alerts.json'
 import zhTW_assets from './zh-TW/assets.json'
 import zhTW_bible from './zh-TW/bible.json'
+import zhTW_candidates from './zh-TW/candidates.json'
 import zhTW_create from './zh-TW/create.json'
 import zhTW_format from './zh-TW/format.json'
 import zhTW_hooks from './zh-TW/hooks.json'
@@ -156,6 +160,15 @@ const catalogs = [
 			'zh-TW': zhTW_assets,
 			en: en_assets,
 			ja: ja_assets,
+		},
+	],
+	[
+		'candidates',
+		{
+			'zh-CN': zhCN_candidates,
+			'zh-TW': zhTW_candidates,
+			en: en_candidates,
+			ja: ja_candidates,
 		},
 	],
 	[

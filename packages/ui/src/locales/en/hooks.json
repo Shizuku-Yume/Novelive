@@ -10,5 +10,6 @@
 	"未填写 API Key": "API key missing",
 	"需要支持识图的模型": "needs a vision-capable model",
 	"；": "; ",
-	"查看明细": "View details"
+	"查看明细": "View details",
+	"操作失败，请检查当前版本后重试": "Action failed. Check the current version and retry."
 }

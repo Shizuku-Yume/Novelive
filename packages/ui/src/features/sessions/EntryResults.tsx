@@ -20,7 +20,7 @@ function CardCandidates({
 	assetId: string
 	ids: string[]
 }) {
-	const { t } = useTranslation('assets')
+	const { t } = useTranslation('sessions')
 	const navigate = useNavigate()
 	const { closeWork } = useSessions()
 	const { rows, error, isLoading, refresh } = useCandidates(workId, assetId)
@@ -52,7 +52,6 @@ export function EntryResults({
 	entry: SessionEntryDto
 }) {
 	const { t } = useTranslation('sessions')
-	const tAsset = useTranslation('assets').t
 	const { card } = entry
 	const ids = card?.candidateIds
 	const assets = new Set(card?.assetIds)
@@ -72,7 +71,7 @@ export function EntryResults({
 						<AutoImageReview workId={workId} shortcut />
 					)}
 					{!assets.size && (
-						<ErrorNotice error={{ message: tAsset('部分候选未能读取') }} />
+						<ErrorNotice error={{ message: t('部分候选未能读取') }} />
 					)}
 				</div>
 			) : null}

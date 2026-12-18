@@ -124,6 +124,8 @@ export const LEAK_MACHINE_HANDLE_KEYS: Record<string, true> = {
 	sourceScope: true,
 	format: true,
 	type: true,
+	// 编剧提交的剧本原稿：时间线里折叠展示的原文，本身就是要给创作者看的内容
+	scriptDraft: true,
 }
 
 export interface ScannedString {

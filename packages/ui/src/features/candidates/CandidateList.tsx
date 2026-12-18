@@ -14,7 +14,7 @@ import s from './Candidates.module.css'
 import type { Candidate } from './candidates'
 import { DiscardCandidate } from './DiscardCandidate'
 
-const t = scoped('assets')
+const t = scoped('candidates')
 export function candidateLabel(c: Candidate) {
 	switch (c.state) {
 		case 'pending':
@@ -22,8 +22,8 @@ export function candidateLabel(c: Candidate) {
 		case 'adopted':
 			return t('已采用')
 		case 'rejected':
-			if (c.reason?.startsWith('技术检查：')) return t('技术检查未过')
-			if (c.reason?.startsWith('用户放弃')) return t('已放弃')
+			if (/^技术检查：/u.test(c.reason ?? '')) return t('技术检查未过')
+			if (/^用户放弃/u.test(c.reason ?? '')) return t('已放弃')
 			return c.reason?.trim() ? t('审核退回') : t('未采用')
 	}
 }
@@ -55,7 +55,7 @@ export function CandidateList({
 	stripAspect?: TileStripAspect
 	showActions?: boolean
 }) {
-	const { t } = useTranslation('assets')
+	const { t } = useTranslation('candidates')
 	const [picked, pick] = useState<string>()
 	const [preview, setPreview] = useState(false)
 	const SourceTile = onPick ? Tile : ZoomTile
@@ -150,7 +150,7 @@ export function CandidateActions({
 	redraw?: (c: Candidate) => void
 	disabled?: boolean
 }) {
-	const { t } = useTranslation('assets')
+	const { t } = useTranslation('candidates')
 	const { run, busy } = useJob()
 	return (
 		<>

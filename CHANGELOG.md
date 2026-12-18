@@ -6,6 +6,38 @@ Each new release lists changes in English first, then in Simplified Chinese. Ent
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-18
+
+### English
+
+#### See every result and decide yourself
+
+- Every drawing stays as a candidate. Images that fail the technical check or get sent back by the art supervisor are kept and labeled with the reason. You can open them full size, adopt one anyway, redraw with your own notes, or discard just that image. Previously adopted images stay in the list, so you can switch back to an earlier version.
+- Conversation cards, the asset error page, the story bible and batch redraws now share the same candidate list and actions.
+- Turn off **Review images automatically after generation** in the production workflow settings to have finished drawings go straight to you.
+- Background, CG and key visual drawings are no longer rejected for not filling a fixed share of the frame. That check caused repeated failed key visuals.
+- When the reviewer reaches the revision limit, a decision card lets you accept the current draft and continue, or request another round with your notes. A failed writer keeps the text it already produced, and the submitted script can be expanded in the conversation.
+
+#### Recovery and error messages
+
+- Temporary image service failures (timeouts, gateway errors, rate limits) resume in place without losing the selected style references or finished crew work. A retry approved after a failure is no longer refused as a duplicate.
+- The studio shows the actual cause of a problem, including the HTTP status and how many attempts were sent, instead of a generic "Needs attention".
+
+### 简体中文
+
+#### 每个结果都看得到，由你决定
+
+- 每次绘制的图都会留作候选。技术检查未过、被美术监修退回的图也会保留，并标出原因。你可以放大查看、直接采用、按自己的意见重画，或只放弃这一张。之前采用过的图也留在列表里，随时可以改回去。
+- 对话卡片、素材出错页、设定集和批量重画使用同一份候选列表和操作。
+- 在制作流程设置里关闭**生图后自动审核**后，画好的图会直接交给你挑选。
+- 背景、CG 和主视觉不再因为“主体没有占满画面中央固定比例”而被拦下。主视觉反复绘制失败就是这项检查造成的。
+- 审稿达到返修上限时会弹出裁决卡：可以接受现稿继续，也可以附上意见再改一轮。编剧中途失败时保留已写出的正文，提交的剧本稿可以在会话里展开查看。
+
+#### 恢复与错误提示
+
+- 图片服务临时故障（超时、网关错误、限流）会原地续接，保留已选的画风参考和已完成的协作结果。故障后获准的重试不再被当成重复请求拒绝。
+- 制作台会写出问题的具体原因、HTTP 状态和已发送次数，不再只显示“需要处理”。
+
 ## [0.3.3] - 2026-12-18
 
 ### English

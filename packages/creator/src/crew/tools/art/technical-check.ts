@@ -1,13 +1,15 @@
 import sharp from 'sharp'
 import {
-	clearStrayPixels,
 	edgeContactCount,
+	fitToBase,
+	followOutline,
 	hasCheckerboardBackground,
 	hasEnoughTransparency,
 	MAX_EDGE_CONTACT_RATIO,
+	MIN_BASE_OVERLAP,
 	measureOpaqueBounds,
 	readRgbaPixels,
-	restoreExpressionCrown,
+	registerToBase,
 	translucentRatio,
 } from './raster'
 import type { ArtTechnicalCheckResult } from './types'
@@ -18,7 +20,6 @@ export async function runDeterministicImageChecks(
 	options: {
 		transparent: boolean
 		base?: Buffer
-		variant: boolean
 		/** 常人立绘从头画到膝上，画面底边必须切到身体；掌心大小的角色画全身，不算。 */
 		cutAtKnees?: boolean
 	},
@@ -65,50 +66,38 @@ export async function runDeterministicImageChecks(
 		.png()
 		.toBuffer()
 
-	let crownRestored = false
 	if (options.transparent) {
 		if (!(await hasEnoughTransparency(png))) {
 			return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
 		}
-		const raster = await readRgbaPixels(png)
-		const { width, height } = raster
-		const encode = () =>
-			sharp(raster.data, { raw: { width, height, channels: 4 } })
-				.png()
-				.toBuffer()
+		let raster = await readRgbaPixels(png)
 		if (hasCheckerboardBackground(raster)) {
 			return { ok: false, issue: '立绘绘制了棋盘格背景。', png }
 		}
-		const base = options.base ? await readRgbaPixels(options.base) : undefined
-		if (
-			base &&
-			base.width === width &&
-			base.height === height &&
-			clearStrayPixels(raster, base)
-		)
-			png = await encode()
-		let frame = measureOpaqueBounds(raster)
-		if (
-			base &&
-			!options.variant &&
-			frame.top === 0 &&
-			base.width === raster.width &&
-			base.height === raster.height &&
-			restoreExpressionCrown(raster, base)
-		) {
-			crownRestored = true
-			png = await encode()
-			if (!(await hasEnoughTransparency(png))) {
-				return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
-			}
-			frame = measureOpaqueBounds(raster)
+		// 表情只该改脸：放回基准的大小和位置，轮廓以基准为准，换表情时人不会跳。
+		if (options.base) {
+			const base = await readRgbaPixels(options.base)
+			const fit = fitToBase(raster, base)
+			if (fit.overlap < MIN_BASE_OVERLAP)
+				return {
+					ok: false,
+					issue: '人物的姿势或轮廓和基准图对不上，请保持原样只改表情。',
+					png,
+				}
+			raster = registerToBase(raster, base, fit)
+			followOutline(raster, base)
+			const { width, height } = raster
+			png = await sharp(raster.data, { raw: { width, height, channels: 4 } })
+				.png()
+				.toBuffer()
 		}
+		const frame = measureOpaqueBounds(raster)
 		if (frame.right < 0) {
 			return { ok: false, issue: '立绘是空白的。', png }
 		}
-		// 表情照已定稿的基准画，只看对不对得齐；基准本来就顶边时不能再要求画小。
+		// 表情照已定稿的基准画，基准本来就顶边时不能再要求画小。
 		if (
-			!base &&
+			!options.base &&
 			((frame.top === 0 &&
 				edgeContactCount(raster, 'top') >
 					raster.width * MAX_EDGE_CONTACT_RATIO) ||
@@ -140,22 +129,6 @@ export async function runDeterministicImageChecks(
 				png,
 				usable: true,
 			}
-		if (base) {
-			const original = measureOpaqueBounds(base)
-			const misaligned = (['left', 'right', 'top', 'bottom'] as const).some(
-				(key) =>
-					Math.abs(frame[key] - original[key]) >
-					(key === 'left' || key === 'right' ? target.width : target.height) *
-						0.02,
-			)
-			if (misaligned) {
-				return {
-					ok: false,
-					issue: '人物的大小或位置和基准图对不齐，请保持原样只改表情。',
-					png,
-				}
-			}
-		}
 	}
 
 	return {
@@ -163,7 +136,6 @@ export async function runDeterministicImageChecks(
 		png,
 		width: target.width,
 		height: target.height,
-		crownRestored,
 	}
 }
 

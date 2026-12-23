@@ -79,7 +79,7 @@ function ruleRoleLabel(role: RuleRole): string {
 	return role === 'all' ? '全体角色' : roleDisplayName(role)
 }
 
-export function validateRegexRule(find: string, flags?: string): string | null {
+function validateRegexRule(find: string, flags?: string): string | null {
 	if (!find || find.length === 0) {
 		return '替换规则的匹配模式不能为空。'
 	}
@@ -94,8 +94,6 @@ export function validateRegexRule(find: string, flags?: string): string | null {
 		return `正则表达式「${find}」语法无效，请检查括号、转义或字符类写法。`
 	}
 }
-
-export { replaceDraft as applyWriterReplacements } from '../writer'
 
 const rulesListSchema = obj({
 	role: opt(oneOf(RULE_ROLES)),

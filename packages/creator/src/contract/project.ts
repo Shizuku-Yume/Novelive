@@ -8,7 +8,7 @@ import {
 } from '@earendil-works/pi-schema'
 import { entityId, workId } from '@novelive/format/model'
 
-export const taskKinds = [
+const taskKinds = [
 	'preview',
 	'synthesize',
 	'chapter',
@@ -16,7 +16,7 @@ export const taskKinds = [
 	'redo_chapter',
 	'resynthesize',
 ] as const
-export const taskStatuses = [
+const taskStatuses = [
 	'queued',
 	'running',
 	'done',
@@ -25,7 +25,7 @@ export const taskStatuses = [
 	'interrupted',
 	'blocked',
 ] as const
-export const taskPhases = [
+const taskPhases = [
 	'queued',
 	'write',
 	'review',
@@ -33,7 +33,7 @@ export const taskPhases = [
 	'await_draw',
 	'done',
 ] as const
-export const projectTaskSchema = obj({
+const projectTaskSchema = obj({
 	taskId: entityId,
 	workId,
 	kind: oneOf(taskKinds),
@@ -62,7 +62,7 @@ export const projectErrorCodes = [
 ] as const
 export type ProjectErrorCode = (typeof projectErrorCodes)[number]
 
-export const projectIdentitySchema = obj({
+const projectIdentitySchema = obj({
 	seriesId: entityId,
 	title: str(),
 	volumeIds: arr(entityId),

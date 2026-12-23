@@ -9,7 +9,7 @@ import { join } from 'node:path'
  * language is mirrored into a tiny file next to the onboarding marker and
  * read synchronously at startup.
  */
-export const supportedLocales = ['zh-CN', 'zh-TW', 'en', 'ja'] as const
+const supportedLocales = ['zh-CN', 'zh-TW', 'en', 'ja'] as const
 
 export function localeFile(dir: string) {
 	return join(dir, 'locale')

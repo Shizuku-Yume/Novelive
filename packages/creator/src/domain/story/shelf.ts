@@ -6,8 +6,8 @@ import { writeProjectFileAtomic } from '../project'
 export interface StoryExtras {
 	/** 背景编号 → 时间与地点。 */
 	places: Record<string, string>
-	/** 人物编号 → 称呼和身高比例。 */
-	people: Record<string, { name: string; stature?: number }>
+	/** 人物编号 → 称呼、身高比例和画过的表情。 */
+	people: Record<string, { name: string; stature?: number; faces?: string[] }>
 }
 
 /**

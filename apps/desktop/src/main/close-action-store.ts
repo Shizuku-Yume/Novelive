@@ -9,7 +9,7 @@ const validActions: Record<string, CloseAction> = {
 	quit: 'quit',
 }
 
-export function closeActionFile(dir: string) {
+function closeActionFile(dir: string) {
 	return join(dir, 'close-action')
 }
 

@@ -204,21 +204,3 @@ export async function waitForSettlement(
 	await Promise.race([...live.map(({ done }) => done), abort.promise])
 	signal.throwIfAborted()
 }
-
-export async function settledChapterImageBudget(
-	database: DatabaseSync,
-	workId: string,
-	signal: AbortSignal,
-	budget?: RunBudget,
-) {
-	if (!budget) return
-	const runId = spendRunId(budget)
-	if (!runId) return
-	for (;;) {
-		const live = Array.from(
-			liveImageSpend.get(database.location() ?? database)?.values() ?? [],
-		).filter((entry) => entry.runId === runId)
-		if (!live.length) return chapterImageBudget(database, workId, budget)
-		await waitForSettlement(live, signal)
-	}
-}

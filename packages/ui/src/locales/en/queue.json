@@ -28,7 +28,6 @@
 	"等待制作": "Queued",
 	"继续制作": "Resume",
 	"队列中有 {{count}} 部作品": "{{count}} works in queue",
-	"继续制作后执行": "Will run when production resumes",
 	"制作中断，请继续制作。": "Production was interrupted. Resume to continue.",
 	"已让出制作槽，等待继续": "Slot released. Waiting to resume.",
 	"章节优先": "Chapter priority",

@@ -410,8 +410,3 @@ function AlertCandidates({
 		/>
 	)
 }
-
-export function ExpiredAttempt() {
-	const { t } = useTranslation('alerts')
-	return t('原出图尝试已失效，请查看最新事项。')
-}

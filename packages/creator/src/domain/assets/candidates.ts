@@ -33,23 +33,6 @@ export function getActiveAssetCandidateGroup(
 		: undefined
 }
 
-export function listOpenAssetCandidateGroups(
-	project: DomainProject,
-	workId: string,
-	assetId: string,
-): string[] {
-	return (
-		project.database
-			.prepare(
-				`SELECT t.group_id AS groupId FROM asset_candidate_target t
-		 JOIN asset_candidate_group g USING (work_id, group_id)
-		 WHERE t.work_id = ? AND t.asset_id = ? AND t.decision = 'pending'
-		 ORDER BY g.created_at, t.rowid`,
-			)
-			.all(workId, assetId) as Array<{ groupId: string }>
-	).map(({ groupId }) => groupId)
-}
-
 export type AssetCandidateState = 'pending' | 'adopted' | 'rejected'
 type TargetDecision = 'pending' | 'adopted' | 'abandoned'
 
@@ -249,7 +232,7 @@ export function getAssetCandidateGroup(
 	}
 }
 
-export function requireCandidateTarget(
+function requireCandidateTarget(
 	project: DomainProject,
 	workId: string,
 	groupId: string,
@@ -265,7 +248,7 @@ export function requireCandidateTarget(
 	}
 }
 
-export function requireOpenCandidateTarget(
+function requireOpenCandidateTarget(
 	project: DomainProject,
 	workId: string,
 	groupId: string,

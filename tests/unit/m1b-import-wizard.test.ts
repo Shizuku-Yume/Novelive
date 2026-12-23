@@ -13,7 +13,7 @@ import {
 	resolvedChapterRanges,
 	reviseTxtProject,
 	validateLayout,
-} from '../../packages/creator/src/import/wizard'
+} from '../../packages/creator/src/import/bootstrap'
 import { Project } from '../../packages/creator/src/project'
 
 const fixture = new URL(

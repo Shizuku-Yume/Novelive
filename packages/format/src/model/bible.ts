@@ -196,7 +196,7 @@ export const styleSchema = obj(
 		// 本作补充（visual-direction 任务 08）：画风库来源的作品把库
 		// 画风描述复制进 description（只读基底），这部作品在画风上的
 		// 额外要求单独写进 supplement——出图拼装接在 description 之后
-		// （docs/visuals.md 2.4 的画风描述段），不写回 description，
+		// ，不写回 description，
 		// 库文本后续变动不会让补充失真。旧工程没有此字段照常读。
 		supplement: opt(str()),
 	},

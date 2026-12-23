@@ -24,13 +24,12 @@ import type { EventEnvelope } from '../../packages/creator/src/contract'
 import {
 	ALL_CREW_TOOL_NAMES,
 	assembleRoleTools,
-	type CrewConfigLike,
 } from '../../packages/creator/src/crew'
 import {
 	createDisplayTextResolver,
 	type DomainProject,
 } from '../../packages/creator/src/domain'
-import { bootstrapCrewProject } from '../../packages/creator/src/import/bootstrap'
+import { createCrewProject } from '../fixtures/crew-project'
 import { collectDtoStrings, type Jsonish, scanDtoForLeaks } from './leak-scan'
 
 const SAMPLE_TXT = `第一章 雨夜初遇
@@ -45,28 +44,6 @@ const SAMPLE_TXT = `第一章 雨夜初遇
 
 夕阳把回家的路染成了橘色。
 `
-
-function makeReadyCrewConfig(): CrewConfigLike {
-	return {
-		providers: [
-			{
-				id: 'p-main',
-				name: 'Main Relay',
-				baseUrl: 'https://relay.invalid/v1',
-				format: 'openai-completions',
-				compat: 'openai',
-				models: [
-					{ id: 'text-main', name: 'Text Main', kind: 'text', vision: true },
-					{ id: 'img-gen', name: 'Image Gen', kind: 'image' },
-				],
-			},
-		],
-		assignments: {
-			main: { providerId: 'p-main', modelId: 'text-main' },
-			image: { providerId: 'p-main', modelId: 'img-gen' },
-		},
-	}
-}
 
 const FIXED_WORK_ID = '11111111-2222-4333-8444-555555555555'
 
@@ -92,16 +69,14 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 	it('脚本化中文模型输出下：会话/概览/画布/提案/卡片 DTO 除机器句柄字段外零外泄', async () => {
 		const sourcePath = join(scratchDir, 'story.txt')
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, 'projects'),
 			projectDirName: 'story',
 			title: '测试作品',
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(res.userMessage)
 		project = res.project
 		const projectDir = res.projectRoot
 
@@ -536,16 +511,14 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 	it('真实工具循环卡死：中止错误与持久化错误卡只含中文展示名', async () => {
 		const sourcePath = join(scratchDir, 'story.txt')
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, 'projects'),
 			projectDirName: 'story-stall',
 			title: '测试作品',
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(res.userMessage)
 		project = res.project
 		const chapter = project.store.listChapters(FIXED_WORK_ID)[0]
 		expect(chapter).toBeTruthy()
@@ -626,16 +599,14 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 	it('文本增量跨片工具名：实时 delta 与持久化正文共用展示边界，创作正文不动', async () => {
 		const sourcePath = join(scratchDir, 'story.txt')
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, 'projects'),
 			projectDirName: 'story-delta',
 			title: '测试作品',
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(res.userMessage)
 		project = res.project
 		const chapter = project.store.listChapters(FIXED_WORK_ID)[0]
 		expect(chapter).toBeTruthy()
@@ -735,16 +706,14 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 	async function startLiveRun(projectDirName: string) {
 		const sourcePath = join(scratchDir, `story-${projectDirName}.txt`)
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, 'projects'),
 			projectDirName,
 			title: '测试作品',
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(res.userMessage)
 		project = res.project
 		const chapter = project.store.listChapters(FIXED_WORK_ID)[0]
 		if (!chapter) throw new Error('缺少章节')
@@ -1086,16 +1055,14 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 	it('展示净化器边界：每个 crew 工具名都有中文展示名，创作正文原样保留', async () => {
 		const sourcePath = join(scratchDir, 'story.txt')
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, 'projects'),
 			projectDirName: 'story-resolver',
 			title: '测试作品',
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(res.userMessage)
 		project = res.project
 
 		const resolve = createDisplayTextResolver(project, FIXED_WORK_ID, {

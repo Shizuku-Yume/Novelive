@@ -203,10 +203,7 @@ export function canRoleUseTool(role: CrewRole, toolName: string): boolean {
 	return ROLE_TOOL_SET[role].has(toolName)
 }
 
-export function canRoleWriteDomain(
-	role: CrewRole,
-	domain: RoleWriteDomain,
-): boolean {
+function canRoleWriteDomain(role: CrewRole, domain: RoleWriteDomain): boolean {
 	return ROLE_WRITE_SET[role].has(domain)
 }
 

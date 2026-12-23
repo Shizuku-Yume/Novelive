@@ -50,7 +50,7 @@ export type ProductionUsage = Static<typeof productionUsageSchema>
 
 // 用量统计里读不了的工程只报机器原因：UI 按枚举本地化，
 // 后端绝不把简体中文句子写进 contract。
-export const unreadableProjectReasons = ['moved', 'unreadable'] as const
+const unreadableProjectReasons = ['moved', 'unreadable'] as const
 export type UnreadableProjectReason = (typeof unreadableProjectReasons)[number]
 
 // App-scoped liveness signal for the usage panel (USG-2 / IPC-05): emitted

@@ -275,7 +275,7 @@ test('field validation: the contract schema accepts every documented field and r
 			settings: { ...settings, writerPresetId: 'preset-1' },
 		}),
 	).toBe(true)
-	// 主色契约是「任意十六进制颜色」（docs/ux.md）：#RGB/#RRGGBB/#RRGGBBAA
+	// 主色契约是「任意十六进制颜色」：#RGB/#RRGGBB/#RRGGBBAA
 	// 都合法；其余字符串（颜色名、url(…) 或噪声）在持久层就要被拒，
 	// 否则它们会被当作原生 CSS 颜色消费、静默破坏播放器换肤。
 	for (const accent of ['#fff', '#c04030', '#c04030ff', '#A0B1C2'])

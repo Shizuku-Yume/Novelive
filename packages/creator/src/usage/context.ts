@@ -23,37 +23,6 @@ export function withUsage<T>(
 	)
 }
 
-export function usagePhase<T>(phase: UsagePhase, action: () => T): T {
-	const current = usageContext.getStore()
-	return current ? usageContext.run({ ...current, phase }, action) : action()
-}
-
-export function usageMethods<T extends object>(
-	target: T,
-	project: Project,
-	workId: string,
-	phase: UsagePhase,
-): T {
-	return new Proxy(target, {
-		get(object, key, receiver) {
-			const value = Reflect.get(object, key, receiver)
-			if (typeof value !== 'function') return value
-			return (...args: unknown[]) =>
-				withUsage(
-					project,
-					workId,
-					key === 'write' ||
-						key === 'review' ||
-						key === 'stage' ||
-						key === 'draw'
-						? key
-						: phase,
-					() => Reflect.apply(value, object, args),
-				)
-		},
-	})
-}
-
 export function recordImageUsage(
 	model: string,
 	imageCount: number,

@@ -117,7 +117,7 @@ export type ProjectRecoveryResult = {
  * Single crash-recovery entry point invoked once whenever a project is opened
  * through `openProjectCore` (used by both `DomainProject.open` and `Project.open`).
  */
-export async function recoverProject(
+async function recoverProject(
 	project: AuditedFileProject,
 ): Promise<ProjectRecoveryResult> {
 	const reconciledWrites = await reconcileAuditedWrites(project)

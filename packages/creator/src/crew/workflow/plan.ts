@@ -10,100 +10,27 @@ import type {
 	WorkflowStep,
 } from '../../domain/project'
 import {
-	createPresetWorkflowSteps,
 	DEFAULT_MAX_RETRIES,
 	DEFAULT_MAX_REVIEW_ROUNDS,
 	type EffectiveWorkflowPlan,
 	evaluateWorkflowPlan,
-	type ResolvedWorkflowStep,
 	type WorkflowBatchingMode,
-	type WorkflowPresetName,
 } from '../../domain/settings'
 
 export {
 	assertPresetDefinition,
-	CHAPTER_PIPELINE_STEP_IDS,
 	createPresetWorkflowSteps,
 	DEFAULT_ASSET_CONCURRENCY,
-	DEFAULT_MAX_RETRIES,
-	DEFAULT_MAX_REVIEW_ROUNDS,
 	type EffectiveWorkflowPlan,
 	evaluateWorkflowPlan,
 	presetCatalog,
 	presetStepsByName,
 	type ResolvedWorkflowStep,
-	STANDARD_WORKFLOW_STEP_IDS,
 	type StandardWorkflowStepId,
 	saveCheckedPlan,
 	type WorkflowBatchingMode,
 } from '../../domain/settings'
 export { manualChecks } from './plan/policy'
-export function ensureDefaultWorkflowPlan(
-	project: DomainProject,
-	workId: string,
-	options?: {
-		preset?: WorkflowPresetName
-		batchingMode?: WorkflowBatchingMode
-		updatedBy?: string
-	},
-): WorkflowPlanRecord {
-	const existing = project.store.getWorkflowPlan(workId, 'work', workId)
-	if (existing) {
-		return existing
-	}
-	return project.store.upsertWorkflowPlan({
-		workId,
-		scopeKind: 'work',
-		scopeId: workId,
-		steps: createPresetWorkflowSteps(options?.preset ?? 'default', {
-			batchingMode: options?.batchingMode,
-		}),
-		updatedBy: options?.updatedBy ?? 'producer',
-	})
-}
-
-export function applyWorkflowPreset(
-	project: DomainProject,
-	workId: string,
-	preset: WorkflowPresetName,
-	options?: {
-		scopeKind?: WorkflowScopeKind
-		scopeId?: string
-		batchingMode?: WorkflowBatchingMode
-		updatedBy?: string
-	},
-): WorkflowPlanRecord {
-	const scopeKind = options?.scopeKind ?? 'work'
-	const scopeId = options?.scopeId ?? workId
-	return project.store.upsertWorkflowPlan({
-		workId,
-		scopeKind,
-		scopeId,
-		steps: createPresetWorkflowSteps(preset, {
-			batchingMode: options?.batchingMode,
-		}),
-		updatedBy: options?.updatedBy ?? 'producer',
-	})
-}
-
-export function saveWorkflowPlanOverride(
-	project: DomainProject,
-	input: {
-		workId: string
-		scopeKind: WorkflowScopeKind
-		scopeId: string
-		steps: WorkflowStep[]
-		updatedBy: string
-	},
-): WorkflowPlanRecord {
-	return project.store.upsertWorkflowPlan({
-		workId: input.workId,
-		scopeKind: input.scopeKind,
-		scopeId: input.scopeId,
-		steps: input.steps,
-		updatedBy: input.updatedBy,
-	})
-}
 
 export interface WorkflowStepPatch {
 	enabled?: boolean
@@ -297,13 +224,6 @@ export function insertPauseCheckpoint(
 	})
 }
 
-export function getResolvedStep(
-	plan: EffectiveWorkflowPlan,
-	stepId: string,
-): ResolvedWorkflowStep | undefined {
-	return plan.stepMap[stepId]
-}
-
 export function isStepEnabled(
 	plan: EffectiveWorkflowPlan,
 	stepId: string,
@@ -334,17 +254,6 @@ export function getStepReviewCap(
 	stepId: string,
 ): number {
 	return plan.stepMap[stepId]?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS
-}
-
-export function shouldPauseAfterChapter1(
-	plan: EffectiveWorkflowPlan,
-	chapterSeq: number,
-): boolean {
-	return (
-		chapterSeq === 1 &&
-		isStepEnabled(plan, 'ch1_playtest') &&
-		shouldPauseAfterStep(plan, 'ch1_playtest')
-	)
 }
 
 export function evaluateChapterPlan(
@@ -399,28 +308,6 @@ export function listClearedGates(
 	}
 	return steps
 }
-const GATE_DISPLAY_LABELS: Record<string, string> = {
-	outline: '分卷与章节大纲',
-	illustrations: '原书插图筛选',
-	first_chapter_visual: '首章视觉与画风定稿',
-	ch1_playtest: '第 1 章试玩验收',
-	bible: '设定集核对',
-	chapter_write: '章节剧本撰写',
-	chapter_review: '章节忠实度审校',
-	chapter_direct: '章节舞台分镜调度',
-	chapter_paint: '章节美术绘制',
-	chapter_inspect: '章节美术验收',
-}
-
-/**
- * 内部门禁键（`outline`、`chapter_write:ch0001` …）→ 卡片展示名。
- * 原始 gateKey 只留在 payload 里供机器路由，卡片标题／摘要／字段
- * 一律显示中文名；未收录的章节级门禁回退到步骤中文名。
- */
-export function gateDisplayLabel(gateKey: string, stepLabel?: string): string {
-	const base = gateKey.split(':')[0]
-	return GATE_DISPLAY_LABELS[base] ?? stepLabel ?? '制作流程'
-}
 
 export function buildGateLabel(
 	stepId: string,
@@ -428,11 +315,11 @@ export function buildGateLabel(
 ): string {
 	switch (stepId) {
 		case 'outline':
-			return '卷大纲与资料整理'
+			return '分卷、目录与主要设定'
 		case 'first_chapter_visual':
-			return '首章视觉与画风定调'
+			return '主视觉与画风'
 		case 'ch1_playtest':
-			return '第一章试玩验收'
+			return chapter ? `试玩「${chapter.title}」` : '首章试玩'
 		case 'chapter_write':
 			return chapter ? `章节「${chapter.title}」剧本撰写` : '章节剧本撰写'
 		case 'chapter_review':

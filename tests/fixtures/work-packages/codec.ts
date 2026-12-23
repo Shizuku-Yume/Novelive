@@ -14,7 +14,7 @@ import {
 	nextExportVersion,
 } from '@novelive/format/package'
 import { exportPackage as encode } from '@novelive/format/package/codec'
-import { isFsError } from '../../../packages/format/src/fs-error'
+import { isFsError } from '../../../packages/creator/src/fs-error'
 import {
 	isWorkDocument,
 	maxJsonBytes,

@@ -36,7 +36,6 @@ import { childHandoff, workflowHandoffs } from './handoff'
 import {
 	DEFAULT_ASSET_CONCURRENCY,
 	evaluateWorkflowPlan,
-	gateDisplayLabel,
 	groupChaptersByVolume,
 	listClearedGates,
 	shouldPauseAfterStep,
@@ -100,12 +99,7 @@ export type {
 	FindOrCreateAnchoredSessionInput,
 	SchedulerEvent,
 }
-export {
-	computeStepInputHash,
-	findOrCreateAnchoredSession,
-	gateDisplayLabel,
-	listClearedGates,
-}
+export { findOrCreateAnchoredSession, listClearedGates }
 
 type WriteAhead = Promise<
 	{ ok: true; outcome?: WorkRunOutcome } | { ok: false; error: unknown }

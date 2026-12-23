@@ -27,10 +27,6 @@
 .package .sectionBody {
 	padding: var(--space-4);
 }
-.package .people {
-	--tile-portrait-w: calc(var(--space-5) * 6.75);
-	--tile-portrait-h: calc(var(--space-5) * 9);
-}
 .stack {
 	gap: var(--space-4);
 }

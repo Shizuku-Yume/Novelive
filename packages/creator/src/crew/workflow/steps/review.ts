@@ -62,7 +62,7 @@ export interface ReviewRoundOutcome {
 
 /** A status card or an assistant's “pass” isn't a signed review. Only
  * successful, chapter-bound tool receipts produced in this turn count. */
-export function extractLatestReviewVerdict(
+function extractLatestReviewVerdict(
 	project: DomainProject,
 	reviewerSessionId: string,
 	chapterId: string,
@@ -176,7 +176,7 @@ export function extractLatestReviewVerdict(
 	}
 }
 
-export function formatReviewRevisionPrompt(
+function formatReviewRevisionPrompt(
 	chapter: ChapterRecord,
 	outcome: ReviewRoundOutcome,
 ): string {

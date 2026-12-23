@@ -19,7 +19,7 @@ import {
 import {
 	pendingMarks,
 	replaceMarkSuggestions,
-} from '../../packages/creator/src/editor/marks'
+} from '../../packages/creator/src/domain/script'
 import { ProjectEditor } from '../../packages/creator/src/editor/revisions/editor'
 import {
 	captureChapterRules,

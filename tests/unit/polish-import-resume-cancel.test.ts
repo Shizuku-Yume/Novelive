@@ -17,7 +17,7 @@ import {
 	isImportReviewPending,
 	resumeImportWizard,
 	reviseTxtProject,
-} from '../../packages/creator/src/import/wizard'
+} from '../../packages/creator/src/import/bootstrap'
 import { Project } from '../../packages/creator/src/project'
 import { projectFiles } from '../../packages/format/src/model'
 

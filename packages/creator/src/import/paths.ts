@@ -1,7 +1,5 @@
 import { assertRealpathContained } from '../containment'
 
-export { assertSafeZipEntries } from '../infra/import'
-
 /**
  * A path resolved outside its intended destination directory — either
  * lexically (`..`, absolute paths inside archives) or through a symlink

@@ -1,13 +1,13 @@
 import type { Character } from '@novelive/format/model'
 import type { ArtPromptInput } from './types'
 
-export const ART_FINISH_SENTENCE =
+const ART_FINISH_SENTENCE =
 	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
 
-export const ART_SPRITE_MARGINS =
+const ART_SPRITE_MARGINS =
 	'Leave clear empty space above the head and on both sides of the character: the top of the head, every loose hair strand, ahoge, ponytail, twin tail and hair ornament, the shoulders, elbows and hands stay inside the canvas and never touch the top, left or right edge.'
 
-export const ART_SPRITE_LIGHTING =
+const ART_SPRITE_LIGHTING =
 	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
 
 const KIND_DESCRIPTIONS: Record<ArtPromptInput['kind'], string> = {
@@ -48,7 +48,7 @@ export function stripNegativePhrasingDetailed(text: string): {
 	return { text: stripped, removed }
 }
 
-export function stripNegativePhrasing(text: string): string {
+function stripNegativePhrasing(text: string): string {
 	return stripNegativePhrasingDetailed(text).text
 }
 

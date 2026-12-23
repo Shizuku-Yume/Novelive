@@ -8,13 +8,11 @@ import type {
 import type { SessionCitation } from '../contract/drafts'
 import { type ActiveModelRequest, ExecutionStore } from '../domain/execution'
 import {
-	type AnchorKind,
 	type CrewRole,
 	type DomainProject,
 	type MessageFocus,
 	readAttachment,
 	type SessionEntryRecord,
-	type SessionRecord,
 	saveAttachment,
 } from '../domain/project'
 import type { UiCard } from './presentation'
@@ -473,7 +471,7 @@ export function loadSessionTimeline(
 	return project.store.listSessionEntries(sessionId)
 }
 
-export function findDanglingToolCalls(
+function findDanglingToolCalls(
 	messages: readonly AgentMessage[],
 ): Array<{ id: string; name: string }> {
 	const pending = new Map<string, { id: string; name: string }>()
@@ -618,33 +616,4 @@ export function canReuseSessionStep(
 	inputHash: string,
 ): boolean {
 	return project.store.canReuseSessionStep(sessionId, inputHash)
-}
-
-export function findReusableSession(
-	project: DomainProject,
-	query: {
-		workId: string
-		role: CrewRole
-		anchorKind: AnchorKind
-		anchorId: string
-		inputHash: string
-	},
-): SessionRecord | undefined {
-	const candidates = project.store.listSessions(query.workId, {
-		role: query.role,
-		status: 'done',
-		anchorKind: query.anchorKind,
-		anchorId: query.anchorId,
-	})
-	const ordered = [...candidates].sort((a, b) => {
-		if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
-		return b.createdAt - a.createdAt
-	})
-	return ordered.find(
-		(session) =>
-			session.status === 'done' &&
-			!session.steered &&
-			session.inputHash !== null &&
-			session.inputHash === query.inputHash,
-	)
 }

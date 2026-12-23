@@ -72,11 +72,7 @@ export function imageCapabilities(family: ImageFamily): ImageCapabilities {
 	return capabilities[family]
 }
 
-export function imageReferenceLimit(caps: ImageCapabilities): number {
-	return caps.referenceLimit
-}
-
-export const defaultImageFamily: ImageFamily = 'openai'
+const defaultImageFamily: ImageFamily = 'openai'
 
 export function resolveImageCapabilities(
 	family: ImageFamily | undefined,

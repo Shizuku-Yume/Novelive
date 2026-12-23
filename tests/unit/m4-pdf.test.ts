@@ -4,8 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { compile } from '@earendil-works/pi-schema'
 import { expect, test, vi } from 'vitest'
 import { importExtractionSchema } from '../../packages/creator/src/contract/import'
-import { extractPdf } from '../../packages/creator/src/import/pdf'
-import { parseTxt } from '../../packages/creator/src/import/txt/structure'
+import { extractPdf, parseTxt } from '../../packages/creator/src/infra/import'
 
 const fixture = (name: string) =>
 	readFile(new URL(`../fixtures/source/pdf/${name}.pdf`, import.meta.url))

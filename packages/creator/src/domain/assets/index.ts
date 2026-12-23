@@ -12,7 +12,6 @@ export {
 	getAssetCandidateGroup,
 	isFlagged,
 	listAssetCandidates,
-	listOpenAssetCandidateGroups,
 	offerRejectedCandidates,
 	rejectAssetCandidate,
 	rejectCandidateByUser,
@@ -35,8 +34,6 @@ export {
 export {
 	type AssetCardLabelNames,
 	assetCardLabel,
-	assetCardLabelNamesFromBible,
-	CARD_SLUG_WORD_LABELS,
 	cardSlugLabel,
 	chapterHeading,
 } from './labels'
@@ -52,15 +49,11 @@ export {
 	type ResolvedWorkAsset,
 	resolveInheritedAssetRegistry,
 	resolveWorkAsset,
-	upsertWorkAssetRegistryEntry,
 	withNames,
 	withStature,
-	withWorkAssetRegistryLock,
 } from './registry'
 export {
 	adoptFormalAssetCandidate,
-	assetThumbnail,
-	captureBaseContent,
 	contentRefForBytes,
 	type FormalAssetWriteResult,
 	isBaseCostumeSprite,
@@ -77,7 +70,6 @@ export {
 } from './style'
 export { activeAssetPath } from './targets'
 export {
-	convertToStandardWebp,
 	DomainAssetError,
 	type DomainAssetErrorCode,
 	type WebpConversionResult,

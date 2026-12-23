@@ -156,10 +156,13 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 							id,
 							kind: 'location' as const,
 						})),
-						...Object.keys(extras.people).map((id) => ({
-							id,
-							kind: 'character' as const,
-						})),
+						...Object.entries(extras.people).flatMap(([id, { faces = [] }]) =>
+							[undefined, ...faces].map((face) => ({
+								id,
+								kind: 'character' as const,
+								face,
+							})),
+						),
 					].map((picture) => pictureOf(shelf, picture)),
 				)
 				return {
@@ -395,18 +398,26 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 		/** 补画的图：插图、地方和人，各按自己的编号上台。 */
 		const pictureOf = async (
 			shelf: StoryShelf,
-			{ id, kind }: { id: string; kind: 'cg' | 'location' | 'character' },
+			{
+				id,
+				kind,
+				face,
+			}: {
+				id: string
+				kind: 'cg' | 'location' | 'character'
+				face?: string
+			},
 		) => {
 			const path = await ctx.copyProjectImageToCache(
 				shelf,
-				shelf.pictureFile(id),
+				shelf.pictureFile(face ? `${id}-${face}` : id),
 			)
 			if (!path) return []
 			if (kind !== 'character') return [{ id, kind, path }]
 			const { stature } = (await shelf.extras()).people[id] ?? {}
 			return [
 				{
-					id: `${id}/story/neutral`,
+					id: `${id}/story/${face ?? 'neutral'}`,
 					kind,
 					path,
 					...(stature ? { stature } : {}),

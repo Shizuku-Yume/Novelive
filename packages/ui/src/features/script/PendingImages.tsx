@@ -39,7 +39,7 @@ function groupAspect(editor: Editor, assetId: string): CandidateAspect {
 	return editor.speakerNames[assetId.split('/')[0]] ? 'portrait' : 'scene'
 }
 
-export function PendingImages({
+function PendingImages({
 	item,
 	label,
 	aspect,

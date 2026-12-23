@@ -6,103 +6,105 @@ Each new release lists changes in English first, then in Simplified Chinese. Ent
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-24
+
+### English
+
+#### Improved
+
+- Pending items in the studio show a preview of the image to review.
+- You can ask the crew to redraw a character based on the book's original illustrations.
+- When a character design is redrawn during review, the new image is added to the same card and selected by default.
+- Characters generated in **Enter the story** now have facial expressions.
+- In **Enter the story**, characters act according to their relationships with each other in the story bible.
+- Small text edits are highlighted inline in the conversation. Completed approvals are shown in a compact form.
+- The library fits more works on screen: single-volume works no longer repeat the series title.
+- Expression thumbnails in the story bible are cropped to the face.
+- The usage chart tooltip lists only entries with data.
+
+#### Fixed
+
+- Production could stop permanently after an image awaiting approval was replaced or discarded. Affected projects resume when opened.
+- Characters could shift or change size slightly when their expression changed, and some expressions had rough edges. The fix applies to newly generated expressions.
+
+### 简体中文
+
+#### 改进
+
+- 制作台的待处理事项会显示对应图片的预览。
+- 可以让制作组参考原书插图重画角色。
+- 审核角色造型时重画的图会加入同一张确认卡，并默认选中。
+- **进入故事**中临时生成的角色支持表情变化。
+- **进入故事**中的角色会按设定集里彼此的关系行动。
+- 对话中的小幅文字修改会直接标出改动位置，已处理的确认卡改为精简显示。
+- 书库每屏显示更多作品，单卷作品不再重复显示系列标题。
+- 设定集的表情缩略图改为显示头部特写。
+- 用量图表的提示框只列出有数据的项目。
+
+#### 修复
+
+- 修复待确认的图片被替换或放弃后，制作可能一直停住的问题。受影响的作品重新打开后会继续制作。
+- 修复切换表情时角色轻微移位、大小变化，以及部分表情边缘不干净的问题。仅对新生成的表情生效。
+
 ## [0.3.5] - 2026-12-23
 
 ### English
 
-#### Step into the story
+#### Added
 
-- Works with published chapters now have **Enter the story**. Play a character from the book, or write your own, and choose the scene to start from. Works installed from a `.novelive` package can be entered too. This needs a text model.
-- The original plays until it is your turn. Keep the original line, or say and do something else, and the rest of the cast responds. The story remembers where you are, who is present, what each person thinks of you, what you carry and what was agreed.
-- Go back to any line and take another path. Every storyline is kept.
-- Use **Paint this moment** to draw the current scene. If the story reaches a place or a person the book has no picture of, you can have them drawn on the spot in the style of your book.
+- **Enter the story**: play as a character from the book or one you create, start from any scene, and change what happens next. You can return to any line and try a different choice. Works with your own projects and imported packages, and requires a text model.
+- Generate illustrations while playing, including places and characters that have no artwork yet.
+- Edit by chatting with the producer: change dialogue or story bible entries, rename a character throughout the book, restage a chapter, or switch the art style.
+- Attach a reference image when asking for a drawing, or ask to change only part of an existing image.
+- Add existing project folders to the library with **Open project folder**.
 
-#### Work with the crew by talking
+#### Improved
 
-- The producer can edit lines and story bible entries, confirm or return waiting cards, rename a character across the whole book, and restage a chapter without touching its lines.
-- Ask for a rewrite and the chapter goes through review, staging and pictures before it replaces the old version, which stays playable until then.
-- Ask for a different art style and you get a sample first. Once you agree, the whole book is redrawn chapter by chapter.
-- Attach a picture and say "draw her like this": it now goes to the image model. You can also change one detail of a picture and keep the rest.
-- New drawings and script changes appear in the conversation, next to what they replace. You can restore any earlier picture.
+- Character art uses the book's original illustrations as reference. Characters are shown at their relative heights, and minor characters have distinct designs.
+- Expressions and backgrounds change in sync with the dialogue. For existing projects, ask the producer to restage the chapters.
+- **Continue production** keeps approved scripts and finished images, and only generates what is missing.
+- Production is faster: the next chapter is written while images are being generated, and several images are generated at once.
+- Network errors and rate limits are retried automatically. If a request still fails, the message explains why.
+- Sequels reuse the characters, places, translated names and art style of earlier volumes.
+- Titles and names are translated for books in other languages. Copyright pages, blurbs and afterwords are excluded by default.
+- Adding a model provider now takes two steps: enter the endpoint and key, then select models.
 
-#### Pictures
+#### Fixed
 
-- The crew looks at the book's own illustrations. Portraits use the matching artwork as reference, and color illustrations set the style.
-- Characters stand at their own height. Expressions, entrances and backgrounds change with the line being spoken instead of one line late. For existing books, ask the producer to restage the chapters.
-- Minor characters get a look of their own, and a returning passer-by keeps the same portrait.
-- The art supervisor only returns clearly wrong images. If a character look or key visual uses up its retries, you can choose from every candidate.
-
-#### Fewer interruptions
-
-- **Continue production** picks up the approved script and draws only what is missing. It no longer rewrites chapters or asks you to check image requests with your provider.
-- Dropped connections, rate limits and gateway errors are retried for longer before you are asked to do anything. Errors name the cause, such as a removed model or an exhausted account.
-- Chapters with unnamed speakers, a missing picture or a gap in the source labels can now be published and played.
-- The outline, key visual, character looks and first-chapter playtest are confirmed once.
-- The next chapter is written while the current one is being drawn. Expressions and style samples are drawn several at a time.
-
-#### Books, sequels and export
-
-- A sequel added to a series starts with the characters, places, translated names, style and pictures of the earlier volumes.
-- Books in another language get translated titles and names. Copyright pages, blurbs and afterwords are left out by default.
-- Adaptation requirements now reach the whole crew, so characters, places and pictures follow them too.
-- **Open project folder** puts existing projects back in the library.
-- **Export & Share** can export character cards and a lorebook for SillyTavern. Exported packages now include the story bible, so readers can step into the story.
-- Adding a provider takes two steps: enter the endpoint and key, then tick the models.
-
-#### Fixes
-
-- Changing positions in a scene could delete the whole scene.
-- Writer presets lost their other settings after a style tweak, and the reviewer undid replacement rules.
-- **Continue this work** failed if the producer had said something in the meantime.
-- In a short window, the studio and crew could not be reached from the sidebar.
+- Adjusting character positions could delete the entire scene.
+- Changing the writing style could reset other writer preset settings.
+- **Continue this work** could fail after an interruption.
+- Chapters containing unnamed speakers or missing images could not be published.
+- The studio and crew were unreachable from the sidebar in short windows.
 
 ### 简体中文
 
-#### 进入故事
+#### 新增
 
-- 有已发布章节的作品都多了**进入故事**。可以扮演书里的人物，也可以自己写一个，再挑从哪一场开始。导入的 `.novelive` 作品包也能进。需要配置文字模型。
-- 先照原作播放，轮到你时可以照原句说，也可以说别的、做别的，其他人会跟着反应。故事记得你在哪、谁在场、每个人怎么看你、你带着什么、约定过什么。
-- 可以回到任意一句另走一条，走过的故事线都会留着。
-- 点**画下这一幕**，把眼前这一刻画下来。走到书里没画过的地方，或遇到没有立绘的人，也能按这本书的画风当场画出来。
+- **进入故事**：扮演书中角色或自创角色，从任意一场开始，改变后续剧情。可以回到任意一句，尝试不同的选择。支持自己的工程和导入的作品包，需要配置文字模型。
+- 游玩时可以生成插图，也可以为没有素材的地点和角色生成图片。
+- 可以通过与制片对话来修改台词和设定、统一更改角色名、重新编排章节演出或更换画风。
+- 绘图时可以附上参考图，也可以只修改图片的局部。
+- 书库新增**打开工程文件夹**，用于添加已有工程。
 
-#### 跟制作组说一句就办
+#### 改进
 
-- 制片可以直接改台词和设定，替你确认或退回等着的卡片，给角色全书改名，也能只重排一章的演出、不动台词。
-- 让它重写一章，会接着审稿、排演出、配图，做好才换上；在那之前旧版照常可玩。
-- 想换画风，会先画一张样张给你看，你认可后再整本重画，做好一章换一章。
-- 附一张图说“照这张画她”，图会直接交给绘图模型。也可以只改图上的一处，其余不动。
-- 新画的图和改过的台词会摆在对话里，和原来的对照着看。以前的图随时能换回来。
-
-#### 画面
-
-- 制作组会看原书插图：立绘拿对应的原画当参考，彩色插图用来定画风。
-- 人物按各自的身高站立。表情、登场和背景跟着台词同时变，不再晚一句。已经做好的书，让制片重排各章演出即可。
-- 配角有自己的长相，路人再出场时沿用同一张立绘。
-- 美术监修只退回明显画错的图。角色造型或主视觉退满次数后，全部候选都交给你挑。
-
-#### 少停下来
-
-- **继续制作**会沿用审过的剧本，只补缺的图，不再整章重写，也不再要求你去服务商那里核对请求。
-- 断线、限流和网关错误会多重试一阵，仍然不行才来问你。报错会写明原因，例如模型已下架、账号额度用完。
-- 有路人开口、缺一张图或段号有断档的章节，现在都能发布和播放。
-- 目录、主视觉、角色造型和首章试玩各确认一次即可。
-- 上一章画图时就开始写下一章；表情和画风样本几张同时画。
-
-#### 新书、续作与导出
-
-- 加入系列的续作会带上前几卷的人物、地点、译名、画风和画面。
-- 外文书会译好书名、章节名和人名。版权页、简介、后记默认不参与改编。
-- 改编要求会告诉制作组每个人，人物、地点和画面都照着来。
-- **打开工程文件夹**可以把已有工程放回书库。
-- **导出与分享**可以导出 SillyTavern 用的角色卡和世界书。导出的作品包带上了设定集，拿到包的人也能进入故事。
-- 接入供应商只要两步：填地址和密钥，再勾选模型。
+- 角色绘制会参考原书插图。立绘按角色身高显示，配角有各自的造型。
+- 表情和背景与台词同步切换。已有作品需要让制片重新编排章节演出。
+- **继续制作**会保留已通过的剧本和已完成的图片，只生成缺少的部分。
+- 加快制作速度：生成图片的同时编写下一章，并支持多张图片同时生成。
+- 网络错误和限流会自动重试，仍然失败时会说明原因。
+- 续作会沿用前几卷的角色、地点、译名和画风。
+- 外文书会翻译书名、章节名和人名，版权页、简介和后记默认不参与改编。
+- 添加模型供应商简化为两步：填写地址和密钥，然后选择模型。
 
 #### 修复
 
-- 只调整一场戏的站位，却可能把整场戏删掉。
-- 改一句文风会丢掉编剧预设里的其他设置，审稿会把替换规则换好的词改回去。
-- 中断后制片又说过话时，**继续这次工作**会失败。
-- 窗口较矮时，侧边栏里点不到制作台和制作组。
+- 修复调整角色站位可能删除整场戏的问题。
+- 修复修改文风后，编剧预设的其他设置丢失的问题。
+- 修复中断后**继续这次工作**可能失败的问题。
+- 修复章节中有未命名角色或缺少图片时无法发布的问题。
+- 修复窗口较矮时，侧边栏无法打开制作台和制作组的问题。
 
 ## [0.3.4] - 2026-12-18
 

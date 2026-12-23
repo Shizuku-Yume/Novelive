@@ -43,7 +43,6 @@ export type ArtTechnicalCheckResult =
 			png: Buffer
 			width: number
 			height: number
-			crownRestored: boolean
 	  }
 	| {
 			ok: false

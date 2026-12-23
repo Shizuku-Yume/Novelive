@@ -8,11 +8,9 @@ import {
 	projectFiles,
 	type WorkSettings,
 } from '@novelive/format/model'
-import type {
-	ExtractedIllustrationAsset,
-	WorkflowStep,
-} from '../../domain/project'
+import type { WorkflowStep } from '../../domain/project'
 import { indexImportedSource, SourceIndex } from '../../domain/source'
+import type { ExtractedIllustrationAsset } from '../../infra/import'
 import type { Project } from '../document'
 import { seedImportedWorkInDomainDb } from './crew-seed'
 

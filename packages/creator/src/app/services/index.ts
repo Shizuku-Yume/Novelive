@@ -1,7 +1,6 @@
 export {
 	type CrewAssetCache,
 	createCrewAssetCache,
-	inferAssetKindFromId,
 } from './asset-cache'
 export {
 	CREW_TOOL_DISPLAY_OPTIONS,

@@ -44,7 +44,7 @@ function updateUrl(input: string, base?: string) {
 
 export type UpdatePolicy = NonNullable<ReturnType<typeof updatePolicy>>
 
-export function manualDownload(info: UpdateInfo, policy: UpdatePolicy) {
+function manualDownload(info: UpdateInfo, policy: UpdatePolicy) {
 	for (const file of info.files ?? []) {
 		const url = updateUrl(file.url, policy.feed)
 		if (url?.pathname.toLowerCase().endsWith(`.${policy.mode}`)) return url.href

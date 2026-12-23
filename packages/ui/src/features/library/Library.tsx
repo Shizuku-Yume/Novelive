@@ -99,7 +99,7 @@ function useQueue(enabled: boolean) {
 	}, [enabled])
 	return { entries, error }
 }
-export function Library({
+function Library({
 	selectedWork,
 	onSelectWork,
 	closeWork,
@@ -251,6 +251,8 @@ export function Library({
 	const shelves = [...groups]
 		.map(([key, list]) => ({
 			key,
+			// 只有一部、又和系列同名的，不再单列一行标题。
+			solo: list.length === 1 && list[0].project?.seriesTitle === list[0].title,
 			items: list
 				.sort(
 					(a, b) =>
@@ -260,6 +262,18 @@ export function Library({
 				.filter(({ book }) => visible(book)),
 		}))
 		.filter(({ items }) => items.length)
+		.reduce<
+			{
+				key: string
+				solo: boolean
+				items: { book: LibraryWork; part: number }[]
+			}[]
+		>((rows, shelf) => {
+			const last = rows.at(-1)
+			if (shelf.solo && last?.solo) last.items.push(...shelf.items)
+			else rows.push({ ...shelf })
+			return rows
+		}, [])
 	const packages = tab === 'installed'
 	const filtered = packages
 		? installed.filter(visible)
@@ -636,9 +650,9 @@ export function Library({
 									</Button>
 								</Card>
 							))}
-							{shelves.map(({ key, items }) => (
+							{shelves.map(({ key, solo, items }) => (
 								<section key={key}>
-									{items[0].book.project && (
+									{!solo && items[0].book.project && (
 										<Button
 											variant="unstyled"
 											className={styles.series}
@@ -656,7 +670,9 @@ export function Library({
 										</Button>
 									)}
 									<div className={styles.works}>
-										{items.map(({ book, part }) => card(book, part))}
+										{items.map(({ book, part }) =>
+											card(book, solo ? undefined : part),
+										)}
 									</div>
 								</section>
 							))}

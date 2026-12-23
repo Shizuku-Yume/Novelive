@@ -1,16 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
-import type { AssetKind, DomainProject } from '../../domain'
-
-export function inferAssetKindFromId(assetId: string): AssetKind {
-	if (assetId.startsWith('cg-')) return 'cg'
-	if (assetId === 'style' || assetId === 'main-visual') return 'style'
-	const parts = assetId.split('/').filter(Boolean)
-	if (parts.length >= 3) return 'expression'
-	if (parts.length === 2) return 'character'
-	return 'location'
-}
+import type { DomainProject } from '../../domain'
 
 /** 能按相对路径读到图片的地方：工程，或故事自己的文件夹。 */
 export type ImageFiles = Pick<DomainProject, 'root' | 'exists' | 'readFile'>

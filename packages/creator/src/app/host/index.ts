@@ -4,7 +4,7 @@
  * one entry to `HOST_HANDLER_MODULES` in `./modules.ts`.
  */
 export { createCrewModelResolver } from './crew-bridge'
-export { HOST_HANDLER_MODULES, registerHostHandlers } from './modules'
+export { HOST_HANDLER_MODULES } from './modules'
 export { createCreatorRuntime } from './runtime'
 export type {
 	CapabilityHandlerModule,

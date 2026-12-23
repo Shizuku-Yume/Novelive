@@ -162,10 +162,7 @@ export const ROLE_MODEL_FALLBACK_CHAIN: Readonly<
 	art_supervisor: ['visual', 'main'],
 }
 
-export const PAINTER_VARIANT_FALLBACK_CHAIN: readonly CrewTextSlot[] = [
-	'fast',
-	'main',
-]
+const PAINTER_VARIANT_FALLBACK_CHAIN: readonly CrewTextSlot[] = ['fast', 'main']
 
 const COMPAT_VENDORS: Record<
 	Exclude<CrewTextCompat, 'auto'>,

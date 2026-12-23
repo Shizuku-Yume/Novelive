@@ -24,7 +24,7 @@ export async function withOfflineModels<T>(
 					'awu-candidate-3',
 				].map(async (name, index) => {
 					const file = await readFile(
-						'.workflow/research/prototype-v4-assets/' + name + '.webp',
+						'tests/fixtures/pictures/' + name + '.webp',
 					)
 					const canvas = sharp(file)
 					const frame = index

@@ -1,15 +1,13 @@
 export { ActionCard, type ActionCardProps } from './ActionCard'
-export {
-	AttachmentStrip,
-	type AttachmentStripProps,
-	type ChatAttachment,
+export type {
+	AttachmentStripProps,
+	ChatAttachment,
 } from './AttachmentStrip'
 export { ChatPanel, type ChatPanelProps } from './ChatPanel'
 export { Composer, type ComposerProps } from './Composer'
-export {
-	type ContextChipItem,
-	ContextChips,
-	type ContextChipsProps,
+export type {
+	ContextChipItem,
+	ContextChipsProps,
 } from './ContextChips'
 export {
 	DecisionCard,

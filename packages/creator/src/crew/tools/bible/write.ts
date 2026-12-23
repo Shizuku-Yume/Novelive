@@ -31,7 +31,6 @@ import {
 	BIBLE_WRITE_DESCRIPTION,
 	BIBLE_WRITE_FIELDS,
 	COLLECTION_LABELS,
-	SCOPE_LABELS,
 } from './constants'
 import {
 	describeBibleValidation,
@@ -429,7 +428,7 @@ export function createBibleWriteTool(
 					? ((params.summary !== undefined
 							? deps.resolveDisplayText(sanitizeCardText(params.summary))
 							: undefined) ??
-						`已在${SCOPE_LABELS[result.scope.level]}写入${COLLECTION_LABELS[collection]}条目「${label}」${result.staleAssetIds.length > 0 ? `，已标记 ${result.staleAssetIds.length} 项关联美术资产待刷新` : ''}。`)
+						`${existing ? '已更新' : '已添加'}${COLLECTION_LABELS[collection]}「${label}」。${result.staleAssetIds.length > 0 ? `${result.staleAssetIds.length} 张用到它的图已过时，可以重画。` : ''}`)
 					: `「${label}」已保存且内容完全相同，未重复写入。`
 				const progress = describeBibleWriteProgress(
 					resolved,
@@ -541,16 +540,6 @@ export function createBibleWriteTool(
 						: 'success',
 				title: `${details.changed === false ? '未改动' : '已更新'}${COLLECTION_LABELS[details.collection]}`,
 				summary: sanitizeCardText(details.summaryText ?? '设定条目已保存。'),
-				fields: [
-					{ label: '设定类别', value: COLLECTION_LABELS[details.collection] },
-					...(details.scopeLevel
-						? [{ label: '写入层级', value: SCOPE_LABELS[details.scopeLevel] }]
-						: []),
-					...(staleCount > 0
-						? [{ label: '受影响美术资产', value: `${staleCount} 项已标记过期` }]
-						: []),
-				],
-				...(staleCount > 0 ? { badges: ['关联资产待重绘'] } : {}),
 			}
 		},
 	})

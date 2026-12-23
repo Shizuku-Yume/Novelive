@@ -12,7 +12,7 @@ let encodings: Tiktoken[] | undefined
  * the supported endpoints use (o200k_base, cl100k_base), plus the 15%
  * estimation margin provider accounting is charged against.
  */
-export function estimateTokens(text: string): number {
+function estimateTokens(text: string): number {
 	encodings ??= [getEncoding('o200k_base'), getEncoding('cl100k_base')]
 	const estimatedTokens = Math.max(
 		...encodings.map((encoding) => {

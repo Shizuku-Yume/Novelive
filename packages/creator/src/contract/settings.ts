@@ -99,7 +99,7 @@ export const presetSchema = obj({
 	name: nonEmptyId,
 	steps: arr(workflowStepSchema, { minItems: 1 }),
 })
-export const responsibilitiesSchema = arr(
+const responsibilitiesSchema = arr(
 	obj({
 		stepId: nonEmptyId,
 		enabled: opt(bool()),
@@ -163,7 +163,7 @@ export const appPreferences = {
 		}),
 	),
 }
-export const memberRole = oneOf([...crewRoles, 'painterVariant'])
+const memberRole = oneOf([...crewRoles, 'painterVariant'])
 const bindingSource = oneOf(['step', 'work', 'global', 'default', 'regular'])
 const resolvedBinding = obj({
 	binding: roleModelBindingSchema,

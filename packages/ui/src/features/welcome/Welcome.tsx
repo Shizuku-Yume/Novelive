@@ -10,7 +10,7 @@ import styles from './Welcome.module.css'
 
 export const welcomeRoute = { path: '/welcome', Component: Welcome } as const
 
-export function Welcome({
+function Welcome({
 	ready,
 	markDark,
 	markLight,

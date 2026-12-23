@@ -21,6 +21,7 @@ import {
 	toSessionSummaryDto,
 } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
+import { continueMovedPictures } from './workflow'
 import { writerSettingsOf } from './writer'
 
 function computeRoleSummaries(
@@ -108,6 +109,7 @@ export const crewHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					throw new DomainProjectError('not_found', '找不到作品', input.workId)
 				}
 				const scheduler = ctx.ensureScheduler(input.workId, project)
+				continueMovedPictures(ctx, project, input.workId)
 				expireStalePendingProposals(project, input.workId)
 				const roles = computeRoleSummaries(ctx, project, input.workId)
 				const { seriesId } = await project.read(projectFiles.series)

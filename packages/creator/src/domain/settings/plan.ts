@@ -112,7 +112,7 @@ export function stepKind(step: WorkflowStep): Kind {
 export function defaultFailurePolicy(kind: Kind): FailurePolicy {
 	return kind === 'chapter_paint' ? 'use_placeholder' : 'stop_and_wait'
 }
-export function allowedPolicies(kind: Kind, valid = false): FailurePolicy[] {
+function allowedPolicies(kind: Kind, valid = false): FailurePolicy[] {
 	const allowed: FailurePolicy[] = ['stop_and_wait']
 	if (valid && kind === 'custom_check') allowed.push('keep_valid')
 	if (kind === 'chapter_paint') allowed.push('use_placeholder')

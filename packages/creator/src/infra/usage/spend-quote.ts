@@ -167,7 +167,7 @@ export function totalUsage(value: unknown) {
 	return valid(total) && total > 0 ? total : undefined
 }
 
-export function requestedOutputTokens(
+function requestedOutputTokens(
 	request: Request,
 	body: Record<string, unknown>,
 ) {

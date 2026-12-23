@@ -42,12 +42,9 @@ import {
 	startModelRequest,
 	unverifiedImageRequests,
 } from '../../../domain/execution'
+import { addWaitingCandidate } from '../../../domain/gates'
 import { readOriginal } from '../../../domain/illustrations'
-import {
-	type AssetKind,
-	DomainProjectError,
-	readAttachment,
-} from '../../../domain/project'
+import { type AssetKind, DomainProjectError } from '../../../domain/project'
 import { prepareLlmImage } from '../../../models'
 import { roleDisplayName } from '../crew-sync'
 import { assetPrefixOf, validatePaintAssetId } from './directives'
@@ -65,6 +62,7 @@ import {
 	compileArtPrompt,
 	stripNegativePhrasingDetailed,
 } from './prompt'
+import { attachedReferences, originalReferences } from './shown-references'
 import { runDeterministicImageChecks } from './technical-check'
 import type {
 	ArtImageRenderRequest,
@@ -111,6 +109,13 @@ const artPaintSchema = obj({
 	chapterId: opt(str({ minLength: 1 })),
 	keep: opt(arr(str())),
 	retryNote: opt(str()),
+	originals: opt(
+		arr(str({ minLength: 1 }), {
+			maxItems: 3,
+			description:
+				'照原书插图画时填它的编号（如「原图3」，从 assets_read 的 originals 里看到），这些图会交给绘图模型。默认照图里的样子画，只照构图或画法时另填 attachedAs。',
+		}),
+	),
 	attachedAs: opt(
 		oneOf(['look', 'composition', 'style'] as const, {
 			description:
@@ -237,46 +242,6 @@ async function saveStyleSnapshot(
 	ref.path = `${prefix}/${ref.contentId}.json`
 	await savePaintInput(ctx, ref.path, snapshot, signal)
 	return ref
-}
-
-const ATTACHED: Record<
-	NonNullable<ArtPaintArgs['attachedAs']>,
-	Pick<ArtPaintReference, 'role' | 'label'>
-> = {
-	look: {
-		role: 'identity',
-		label:
-			'design reference supplied by the creator: follow the look of its subject closely; take the drawing style only from the style references',
-	},
-	composition: {
-		role: 'location',
-		label:
-			'layout reference supplied by the creator: take only the composition, camera angle and pose from it, never its people, colors or drawing style',
-	},
-	style: { role: 'style', label: '创作者给的画风参考' },
-}
-
-/** 创作者最近一次附在这个对话里的图。 */
-async function attachedReferences(
-	ctx: ArtToolsContext,
-	as: NonNullable<ArtPaintArgs['attachedAs']>,
-): Promise<ArtPaintReference[]> {
-	for (const entry of ctx.project.store
-		.listSessionEntries(ctx.sessionId)
-		.toReversed()) {
-		const context = entry.content.context as
-			| { attachmentPaths?: string[] }
-			| undefined
-		if (!context?.attachmentPaths?.length) continue
-		return Promise.all(
-			context.attachmentPaths.map(async (path) => ({
-				...ATTACHED[as],
-				path,
-				bytes: await readAttachment(ctx.project, path),
-			})),
-		)
-	}
-	return []
 }
 
 export function createArtPaintTool(ctx: ArtToolsContext) {
@@ -591,10 +556,15 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					frozen.referenceIds.includes(ref.referenceId),
 			)
 			const droppedReferences: { path: string; label: string }[] = []
-			const attached = params.attachedAs
-				? await attachedReferences(ctx, params.attachedAs)
-				: []
-			if (params.attachedAs && (derived || !attached.length))
+			const attached = params.originals?.length
+				? await originalReferences(ctx, params)
+				: params.attachedAs
+					? await attachedReferences(ctx, params.attachedAs)
+					: []
+			if (
+				(params.attachedAs || params.originals?.length) &&
+				(derived || !attached.length)
+			)
 				return artError<ArtPaintDetails>(
 					derived
 						? '表情和变体照正在用的那张画，不能直接照附图画。先照附图重画立绘或场景本身，采用后再画它们。'
@@ -1195,7 +1165,6 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					{
 						transparent,
 						base: baseRefBytes,
-						variant: params.kind === 'variant',
 						cutAtKnees:
 							params.kind === 'character' && (character?.stature ?? 1) >= 0.5,
 					},
@@ -1290,6 +1259,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 
 				signal?.throwIfAborted()
 				const registered = await registerCandidate(checkResult.png)
+				addWaitingCandidate(ctx.project, registered.candidate)
 				await dropCheckpoint()
 				const { usedIn, unused } = usageNote(ctx, params.assetId)
 

@@ -10,8 +10,14 @@ import type { DecisionSelection } from '../../../packages/creator/src/contract/d
 import {
 	createAssetCandidateGroup,
 	getAssetCandidateGroup,
+	listAssetCandidates,
 	registerPainterCandidate,
+	rejectCandidateByUser,
 } from '../../../packages/creator/src/domain/assets'
+import {
+	addWaitingCandidate,
+	settleMovedPictures,
+} from '../../../packages/creator/src/domain/gates'
 import type { DomainProject } from '../../../packages/creator/src/domain/project'
 import {
 	bindDecision,
@@ -667,6 +673,50 @@ it('画风定下后改设定或目录让作品版本变了，接着审造型，�
 		await h.call('crew.resume', { workId })
 		await h.idle()
 		expect((await h.item()).decisionRef.decisionKind).toBe('choose_outfit')
+	})
+})
+
+it('等确认时又画的图一并可选；直接换上就算定稿，全放弃就退回去重画', async () => {
+	await replayScenario(async (h, p) => {
+		const styleRef = await decideStyle(h, p)
+		const ids = ['rin/coat/neutral', 'rin/skirt/neutral', 'yuki/coat/neutral']
+		await outfits(p, styleRef, ids)
+		await h.call('crew.resume', { workId })
+		await h.idle()
+		const first = await h.item()
+		const drawn = listAssetCandidates(p, workId, ids[0])
+		const { filePath, targetRevision } = drawn[0]
+		const again = await registerPainterCandidate(p, {
+			workId,
+			volumeId,
+			kind: 'character',
+			assetId: ids[0],
+			imageData: await p.readFile(filePath),
+			styleRef,
+			targetRevision,
+		})
+		addWaitingCandidate(p, again.candidate)
+		expect((await h.item()).decisionRef.orderedCandidateIds).toEqual([
+			...drawn.map((c) => c.candidateId),
+			again.candidate.candidateId,
+		])
+
+		await h.call('bibleAssets.adoptCandidate', {
+			workId,
+			assetId: ids[0],
+			candidateId: again.candidate.candidateId,
+			targetRevision,
+		})
+		expect(p.store.getProposal(first.decisionRef.proposalId)?.status).toBe(
+			'executed',
+		)
+		const second = await h.item()
+		expect(second.target.id).toBe(ids[1])
+
+		for (const { candidateId } of listAssetCandidates(p, workId, ids[1]))
+			rejectCandidateByUser(p, { workId, assetId: ids[1], candidateId })
+		expect(settleMovedPictures(p, workId)).toBe(false)
+		expect((await h.item()).target.id).toBe(ids[2])
 	})
 })
 

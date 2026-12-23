@@ -29,7 +29,7 @@ function crewRoleName(role: string): string | undefined {
 }
 
 /** 制作组职务（7 角色 + 画师差分子项）中是否存在带问题的行；chat/image 不计入。 */
-export function crewPreflightBlocked(result: PreflightResult): boolean {
+function crewPreflightBlocked(result: PreflightResult): boolean {
 	return result.roles.some(
 		(row) => row.problems.length > 0 && crewRoleName(row.role) !== undefined,
 	)
@@ -74,7 +74,7 @@ export function formatPreflightSummary(result: PreflightResult): string {
 }
 
 /** 读取后端预检表并在创作端重连、配置变更（config.changed）后刷新；`refresh` 供设置页在修改配置后主动重取。 */
-export function usePreflight(): {
+function usePreflight(): {
 	preflight: PreflightResult | undefined
 	refresh(): void
 } {

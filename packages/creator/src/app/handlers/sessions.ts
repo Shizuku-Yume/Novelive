@@ -74,6 +74,7 @@ import type {
 	CrewHandlerContext,
 	WorkTurn,
 } from './types'
+import { continueMovedPictures } from './workflow'
 
 async function loadAttachmentImages(
 	project: DomainProject,
@@ -506,6 +507,8 @@ async function prepareSessionTurn(
 				ctx.activeSessionTurns.delete(session.sessionId)
 				const anyRunning = runtime.registry.listActive(workId).length > 0
 				if (!anyRunning) ctx.deps.onActiveChange?.(workId, false)
+				// 作品正在释放时库已经关了，下次打开再接。
+				if (!signal.aborted) continueMovedPictures(ctx, project, workId)
 			})
 		await Promise.race([turn.run, started.promise])
 	}

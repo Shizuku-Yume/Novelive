@@ -25,7 +25,6 @@ export {
 	encodings,
 	type HeadingRule,
 	headingRules,
-	isDecodeError,
 	MAX_CHAPTER_CHARS,
 	parseTxt,
 	type TxtEncoding,

@@ -239,7 +239,8 @@ export const configUpdateSchema = obj({
 })
 
 export { configErrorSchema }
-export const secretStorageSchema = obj({ protected: bool() })
+
+const secretStorageSchema = obj({ protected: bool() })
 export const maskedConfigSchema = obj({
 	...configFields({ apiKeyMasked: oneOf(['', apiKeyMasked]) }),
 	providers: arr(

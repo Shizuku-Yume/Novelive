@@ -122,7 +122,7 @@ export interface PlaybackParams {
 	initialActions?: readonly CompiledAction[]
 	/**
 	 * 素材缺失或解码失败的非致命上报口：播放器已按产品契约把该素材降级为
-	 * 占位纹理并继续播放（docs/player.md「需要处理章节」），宿主必须把原因
+	 * 占位纹理并继续播放，宿主必须把原因
 	 * 呈现在不阻断播放的可见渠道（toast / 预览错误态）。onError 仍用于
 	 * 中断播放的致命失败。
 	 */

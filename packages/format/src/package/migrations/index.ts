@@ -7,7 +7,7 @@ import {
 } from '../contract'
 
 // Format 1 is the first released format.
-export const packageMigrations: readonly PackageJsonMigration[] = []
+const packageMigrations: readonly PackageJsonMigration[] = []
 
 export function versionedDocument(
 	path: string,

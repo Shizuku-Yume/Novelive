@@ -13,10 +13,10 @@ export function formatChapterNumeral(index: number): string {
 	return String(index + 1).padStart(2, '0')
 }
 
-// 标题本身已带章节前缀（`第1章 …`、`第一章 …`、`序章`、`楔子`、`尾声`、`番外`）
+// 标题本身已带章节前缀（`第1章 …`、`第一章 …`、`一　…`、`序章`、`楔子`、`尾声`、`番外`）
 // 时不再叠加生成的「第 N 章 · 」，直接展示原标题。
 export const chapterPrefix = new RegExp(
-	`^\\s*(?:第\\s*(${headingNumber})\\s*[章节節回卷话話]|chapter\\s+(\\d+)|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外)`,
+	`^\\s*(?:第\\s*(${headingNumber})\\s*[章节節回卷话話]|${headingNumber}(?=[\\s、.．])|chapter\\s+(\\d+)|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外)`,
 	'i',
 )
 

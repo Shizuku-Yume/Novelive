@@ -115,13 +115,7 @@ function countMessageBlocks(message: AgentMessage): {
 	return { chars, images }
 }
 
-export function estimateMessageChars(message: AgentMessage): number {
-	return countMessageBlocks(message).chars
-}
-
-export function estimateTokensFromMessages(
-	messages: readonly AgentMessage[],
-): number {
+function estimateTokensFromMessages(messages: readonly AgentMessage[]): number {
 	let totalChars = 0
 	let totalImages = 0
 	for (const message of messages) {

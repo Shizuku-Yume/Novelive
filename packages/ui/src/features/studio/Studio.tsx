@@ -601,6 +601,10 @@ function BoardPage({
 																	: display(item.ownerRoute.focus?.label),
 															),
 													urgent: review || Boolean(item.failedAttemptId),
+													picture: item.picture && {
+														src: thumbnail(item.picture.cachePath),
+														portrait: item.picture.portrait,
+													},
 												}
 											})}
 											onSelect={(id) => {
@@ -686,7 +690,7 @@ function BoardPage({
 												.join(' ')
 										: reviewRecovery
 											? `${reviewReason} · ${reviewImpact}`
-											: `${display(queued?.reason, t('已停止'))} · ${t('继续制作后执行')}`}
+											: display(queued?.reason, t('已停止'))}
 								</Banner>
 							)
 						)}

@@ -519,7 +519,10 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 		await expect(days.nth(5)).toHaveAccessibleName(/其他 未报告$/)
 		await expect(days.last()).toHaveAccessibleName(/其他 0$/)
 		await days.last().focus()
-		await expect(chart.locator('[aria-live]')).toContainText('其他 0')
+		// 浮层只列有数的；没报告的不算 0，照样写出来。
+		await expect(chart.locator('[aria-live]')).not.toContainText('其他')
+		await days.nth(5).focus()
+		await expect(chart.locator('[aria-live]')).toContainText('其他 未报告')
 
 		await usage.getByRole('button', { name: '筛选用量' }).click()
 		const models = usage.getByLabel('筛选模型')

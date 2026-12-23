@@ -70,7 +70,7 @@ async function readBinding(dataDir: string, workId: string) {
 	return content === undefined ? undefined : parseBinding(content)
 }
 
-export class LibraryError extends Error {
+class LibraryError extends Error {
 	constructor(
 		readonly code: 'not_found' | 'not-a-project' | 'work-not-found',
 		message: string,

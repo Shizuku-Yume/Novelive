@@ -19,7 +19,7 @@ function legacyDescription(entry: object): string | undefined {
 	return undefined
 }
 
-export function computeStalePrefixes(
+function computeStalePrefixes(
 	before: VisualBibleSnapshot,
 	after: VisualBibleSnapshot,
 ): StalePrefix[] {

@@ -17,7 +17,7 @@ import { imageSize, resolveImageCapabilities } from './size'
 
 export { deriveAccentFromImage, deriveAccentFromPixels } from './accent'
 export { MattingUnavailableError, removeBackground } from './background'
-export { imageDownloadUpstream } from './download'
+
 export {
 	type ImageCapability,
 	type ImageConfig,
@@ -28,10 +28,7 @@ export {
 	type PostprocessOptions,
 	type Profile,
 	postprocess,
-	profileStatePath,
 	type Runtime as PostprocessRuntime,
-	readProfiles,
-	recordProfile,
 	resolveUpscale,
 } from './postprocess'
 export {
@@ -44,11 +41,11 @@ export {
 export type { ImageCapabilities, ImageFamily } from './size'
 export {
 	imageCapabilities,
-	imageReferenceLimit,
 	imageSize,
 	resolveImageCapabilities,
 } from './size'
-export const imagePrompts = {
+
+const imagePrompts = {
 	generate: '画一个蓝色圆球，白色背景。',
 	transparent: '画一个蓝色圆球，透明背景。',
 	edit: '把图中的蓝色圆球改成红色。',

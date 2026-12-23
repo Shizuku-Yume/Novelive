@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
-import { isFsError } from '../../fs-error.js'
 
 export interface PostprocessProject {
 	readFile(relative: string): Promise<Buffer>
@@ -134,30 +133,4 @@ export async function postprocess(
 		.toBuffer()
 	runtime.onProgress?.(1)
 	return result
-}
-
-interface AssetState {
-	profile?: Profile
-	error?: string
-}
-export const profileStatePath = 'candidates/postprocess.json'
-export async function readProfiles(
-	project: Pick<PostprocessProject, 'readFile'>,
-): Promise<Record<string, AssetState>> {
-	try {
-		return JSON.parse((await project.readFile(profileStatePath)).toString())
-	} catch (error) {
-		if (isFsError(error, 'ENOENT')) return {}
-		throw error
-	}
-}
-
-export async function recordProfile(
-	project: Pick<PostprocessProject, 'readFile' | 'writeFile'>,
-	path: string,
-	profile: Profile,
-) {
-	const state = await readProfiles(project)
-	state[path] = { profile: { mode: profile.mode, tier: profile.tier } }
-	await project.writeFile(profileStatePath, Buffer.from(JSON.stringify(state)))
 }

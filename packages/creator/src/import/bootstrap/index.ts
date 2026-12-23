@@ -1,5 +1,4 @@
 export {
-	OMITTED_CHAPTER_PREFIX,
 	type OmittedSourceSection,
 	omittedOriginalChapters,
 	projectOmittedSections,
@@ -11,22 +10,13 @@ export {
 	resumeImportWizard,
 } from './create-project'
 export {
-	type BootstrapCrewProjectInput,
-	type BootstrapCrewProjectResult,
-	type BootstrapModelCheckResult,
-	type BootstrapModelIssue,
-	bootstrapCrewProject,
-	checkBootstrapModelReadiness,
-} from './crew-bootstrap'
-export {
-	applyLayout,
 	readImportParagraphs,
 	readImportWizard,
 	resolvedChapterRanges,
 	validateLayout,
 } from './layout'
 export { reviseTxtProject } from './revise-project'
-export { previewJoinStructure } from './sources'
+
 export { isImportReviewPending } from './state'
 export type {
 	IllustrationScreening,
@@ -40,11 +30,3 @@ export type {
 	VisualIdeaUploadKind,
 	WizardReport,
 } from './types'
-export {
-	classifyVisualIdeaUpload,
-	classifyVisualIdeaUploads,
-	isStoredVisualReference,
-	reportVisualIdea,
-	visualIdeaReferences,
-	visualReferencePath,
-} from './visual-idea'

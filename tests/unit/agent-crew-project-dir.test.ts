@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'vitest'
 import { creatorCommandError } from '../../packages/creator/src/app/command-errors'
 import { createConfigStore } from '../../packages/creator/src/config'
 import { commandError } from '../../packages/creator/src/contract'
-import { importFileProject } from '../../packages/creator/src/import/wizard'
+import { importFileProject } from '../../packages/creator/src/import/bootstrap'
 import { humanizeError } from '../../packages/ui/src/format/errors'
 import { createTestCipher } from '../fixtures/test-cipher'
 

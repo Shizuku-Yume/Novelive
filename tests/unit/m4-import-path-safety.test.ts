@@ -3,13 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
 import { afterEach, expect, test } from 'vitest'
-import { extractDocx } from '../../packages/creator/src/import/docx'
-import { extractEpub } from '../../packages/creator/src/import/epub'
+import { importFileProject } from '../../packages/creator/src/import/bootstrap'
 import {
 	assertContainedPath,
 	ImportPathEscapeError,
 } from '../../packages/creator/src/import/paths'
-import { importFileProject } from '../../packages/creator/src/import/wizard'
+import {
+	extractDocx,
+	extractEpub,
+} from '../../packages/creator/src/infra/import'
 import {
 	documentXml,
 	paragraph,

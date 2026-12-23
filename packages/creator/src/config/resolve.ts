@@ -64,7 +64,7 @@ export function findProviderModel(
 	return provider && model ? { provider, model } : undefined
 }
 
-export function isModelRef(
+function isModelRef(
 	binding: RoleModelBinding | null | undefined,
 ): binding is ModelRef {
 	return (

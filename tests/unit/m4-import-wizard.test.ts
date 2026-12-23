@@ -24,7 +24,7 @@ import {
 	importFileProject,
 	readImportWizard,
 	reviseTxtProject,
-} from '../../packages/creator/src/import/wizard'
+} from '../../packages/creator/src/import/bootstrap'
 import { Project } from '../../packages/creator/src/project'
 import { listUsage, workSpend } from '../../packages/creator/src/usage'
 import { projectFiles } from '../../packages/format/src/model'

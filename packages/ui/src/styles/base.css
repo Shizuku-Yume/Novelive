@@ -168,7 +168,8 @@ a {
 .fade-image {
 	transition:
 		opacity var(--dur-slow) var(--ease-out),
-		transform var(--dur-slow) var(--ease-out);
+		transform var(--dur-slow) var(--ease-out),
+		scale var(--dur-slow) var(--ease-out);
 }
 .fade-image[data-arriving] {
 	opacity: 0;

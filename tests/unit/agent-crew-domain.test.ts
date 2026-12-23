@@ -29,7 +29,6 @@ import {
 	DomainScriptError,
 	deleteAttachment,
 	getAssetCandidate,
-	importSourceIntoProject,
 	isAttachmentPath,
 	listAssetCandidates,
 	listAttachments,
@@ -722,53 +721,6 @@ describe('agent-crew domain layer', () => {
 			}
 			expect(symlinkErr).toBeInstanceOf(DomainProjectError)
 			expect((symlinkErr as DomainProjectError).code).toBe('path_escape')
-		})
-	})
-
-	describe('source import parsers', () => {
-		it('imports multi-chapter UTF-8 TXT book with stripped chapter notes', async () => {
-			const { project } = await createProject('source-import')
-			const txtBook = [
-				'第一章 初遇',
-				'她推开了门。',
-				'① 合成脚注，不是正文。',
-				'风吹过空屋。',
-				'',
-				'第二章 重逢',
-				'www.example.com',
-				'请收藏本书',
-				'他站在窗前。',
-			].join('\n')
-
-			const result = await importSourceIntoProject(project, {
-				format: 'txt',
-				bytes: Buffer.from(txtBook, 'utf8'),
-				workId: WORK_ID,
-				title: 'Imported Novel',
-			})
-
-			expect(result.status).toBe('ready')
-			if (result.status !== 'ready') return
-
-			expect(result.originalPath).toBe('source/original.txt')
-			expect(await project.exists('source/original.txt')).toBe(true)
-			expect(result.chapters).toHaveLength(2)
-
-			const ch1 = result.chapters[0]
-			const ch2 = result.chapters[1]
-			expect(ch1?.noteCount).toBeGreaterThanOrEqual(1)
-			expect(ch2?.noteCount).toBeGreaterThanOrEqual(1)
-
-			const ch1Text = (await project.readFile(ch1.textPath)).toString('utf8')
-			const ch1Notes = (await project.readFile(ch1.notesPath)).toString('utf8')
-			expect(ch1Text).toContain('她推开了门。')
-			expect(ch1Text).not.toContain('合成脚注')
-			expect(ch1Notes).toContain('合成脚注')
-			const ch2Text = (await project.readFile(ch2.textPath)).toString('utf8')
-			const ch2Notes = (await project.readFile(ch2.notesPath)).toString('utf8')
-			expect(ch2Text).toContain('他站在窗前。')
-			expect(ch2Text).not.toContain('www.example.com')
-			expect(ch2Notes).toContain('www.example.com')
 		})
 	})
 

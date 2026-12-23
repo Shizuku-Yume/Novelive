@@ -135,7 +135,6 @@ function QueueRow({
 		? null
 		: [
 				reasonText !== status && reasonText,
-				stopped && row.productionRequested && t('继续制作后执行'),
 				!reason && row.resumeRequired && t('制作中断，请继续制作。'),
 				!reason &&
 					row.resumeRefs.some((ref) => ref.reason === 'preempted') &&
@@ -410,7 +409,7 @@ function QueueRow({
 	)
 }
 
-export function QueuePage({
+function QueuePage({
 	back,
 	go,
 	onSelectWork,

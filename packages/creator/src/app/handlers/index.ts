@@ -22,7 +22,6 @@ import { sessionsHandlerModule } from './sessions'
 import { settingsHandlerModule } from './settings'
 import { sourceHandlerModule } from './source'
 import { storyHandlerModule } from './story'
-import { tavernHandlerModule } from './tavern'
 import type {
 	CapabilityHandlerModule,
 	CommandRegistryLike,
@@ -35,14 +34,7 @@ import { writerHandlerModule } from './writer'
 
 export { recoverPlaceholderPublications } from './assets'
 export { recoverDecisions, refreshQueueReceipts } from './decisions'
-export {
-	CREW_TOOL_DISPLAY_OPTIONS,
-	inferAssetKindFromId,
-	readWorkMemberOverrides,
-	resolveCardDisplayText,
-	stripRawErrorFromCard,
-	toCrewQueueSnapshotDto,
-} from './dto'
+export { toCrewQueueSnapshotDto } from './dto'
 export {
 	recordExternalAssetReplaced,
 	recordManualChapterSave,
@@ -65,7 +57,6 @@ export const CREW_HANDLER_MODULES: readonly CapabilityHandlerModule<CrewHandlerC
 	[
 		crewHandlerModule,
 		seriesHandlerModule,
-		tavernHandlerModule,
 		storyHandlerModule,
 		settingsHandlerModule,
 		boardHandlerModule,
@@ -87,7 +78,7 @@ export const CREW_HANDLER_MODULES: readonly CapabilityHandlerModule<CrewHandlerC
 		sourceHandlerModule,
 	]
 
-export function registerCrewHandlers(
+function registerCrewHandlers(
 	registry: CommandRegistryLike,
 	ctx: CrewHandlerContext,
 ) {

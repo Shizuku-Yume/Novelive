@@ -50,18 +50,5 @@
 	"画面素材": "Visual assets",
 	"导出选项": "Export options",
 	"请确认你有权分享随包原文与素材。": "Check that you have permission to share the included source text and assets.",
-	"设定集里还没有角色。": "The story bible has no characters yet.",
-	"{{n}} 句台词": "{{n}} lines",
-	"还没有台词": "No lines yet",
-	"已导出角色卡与世界书": "Character cards and lorebook exported",
-	"打开文件夹": "Open folder",
-	"角色卡与世界书": "Cards and lorebook",
-	"每个角色一张带设定的 PNG，加一份世界书，可以直接导入 SillyTavern 和角色对话。示例对话和开场白取自已发布的剧本。": "One PNG card per character plus a lorebook, ready to import into SillyTavern. Example dialogue and greetings come from published chapters.",
-	"角色卡": "Character cards",
-	"世界书": "Lorebook",
-	"{{n}} 条": "{{n}} entries",
-	"选择位置并导出": "Choose folder and export",
-	"导出内容": "What to export",
-	"作品包": "Work package",
 	"打开所在文件夹": "Show in folder"
 }

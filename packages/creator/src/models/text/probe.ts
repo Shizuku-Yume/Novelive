@@ -173,7 +173,7 @@ async function probeCancellation(
 	}
 }
 
-export async function probeTextCapabilities(
+async function probeTextCapabilities(
 	config: TextConnection,
 	options: StreamPolicy & {
 		signal?: AbortSignal

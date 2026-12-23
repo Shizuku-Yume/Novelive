@@ -25,7 +25,7 @@ export const defaultPlayerSettings: PlayerSettings = {
  * 此处刻意不用 `msg()` 标记：导入 `i18n` 会把 locales JSON 拖进模块图，
  * 使直接引用本文件的 Playwright 规格在 Node 24 下加载失败。
  */
-export const chapterPhaseFractions: Readonly<Record<string, number>> = {
+const chapterPhaseFractions: Readonly<Record<string, number>> = {
 	写作: 0.25,
 	审稿: 0.5,
 	演出: 0.72,
@@ -95,7 +95,7 @@ export interface PlayerControlsController {
 	mode: PlaybackMode
 }
 
-export function dwellMilliseconds(characters: number, multiplier: number) {
+function dwellMilliseconds(characters: number, multiplier: number) {
 	return (1200 + 80 * characters) * multiplier
 }
 

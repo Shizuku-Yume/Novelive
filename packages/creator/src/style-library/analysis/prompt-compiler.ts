@@ -1,12 +1,12 @@
 import type { Character } from '@novelive/format/model'
 
-export const finish =
+const finish =
 	'Finish this as a final, fully cleaned-up illustration: inked line art with no sketch lines, stray hairs or broken strokes. Put fine detail only on the face, eyes, hair ornaments and the main object of the scene; keep clothing folds, background and secondary areas simpler, with fewer lines. Every outline is one clean stroke, not several sketchy ones; hair strands end in clean tapered points; lines never break or wobble. Suppress micro-texture and micro-contrast: no scale-like or layered fragment patterns on clothing, hair or large surfaces, except that the hair highlights, eyes, gradients, brushwork and stroke texture of Image 1 stay exactly as in Image 1.'
 
 export const spriteMargins =
 	'Leave clear empty space above the head and on both sides of the character: the top of the head, every loose hair strand, ahoge, ponytail, twin tail and hair ornament, the shoulders, elbows and hands stay inside the canvas and never touch the top, left or right edge.'
 
-export const spriteLighting =
+const spriteLighting =
 	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
 
 const descriptions = {
@@ -55,15 +55,15 @@ export type RetryAdjustment =
 	| { kind: 'moderation' }
 	| { kind: 'technical'; note: string }
 
-export const moderationHint = '上一次生成被内容审核拒绝，请收敛描写'
+const moderationHint = '上一次生成被内容审核拒绝，请收敛描写'
 
-export function expressionPreservation(drawing: Drawing) {
+function expressionPreservation(drawing: Drawing) {
 	return [drawing.characterDescriptionFallback, ...drawing.keep]
 		.filter(Boolean)
 		.join('；')
 }
 
-export function compileSlots(
+function compileSlots(
 	slots: PainterSlots,
 	includeCamera = true,
 	includeLighting = true,
@@ -92,7 +92,7 @@ function adjustmentNote(adjustment: RetryAdjustment | undefined): string {
 	}
 }
 
-export function appearanceLock(character: Character): string {
+function appearanceLock(character: Character): string {
 	const { appearance } = character
 	const anchorList = (appearance?.anchorFeatures ?? [])
 		.map((feature) => feature.trim())
@@ -107,7 +107,7 @@ export function appearanceLock(character: Character): string {
 	return [base, anchors].filter(Boolean).join(' ')
 }
 
-export function colorLock(character: Character): string {
+function colorLock(character: Character): string {
 	const color = character.appearance?.keyColors
 	if (!color) return ''
 	return [color.hair, color.eyes, color.clothing].filter(Boolean).join(', ')

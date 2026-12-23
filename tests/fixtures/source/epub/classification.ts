@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import type { EpubExtraction } from '../../../../packages/creator/src/import/epub'
+import type { EpubExtraction } from '../../../../packages/creator/src/infra/import'
 import type { TextConnection } from '../../../../packages/creator/src/models/text'
 
 export const visualConnection: TextConnection = {

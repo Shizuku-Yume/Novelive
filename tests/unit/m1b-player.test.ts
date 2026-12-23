@@ -12,15 +12,13 @@ import {
 	loadPlayerStatus,
 } from '../../packages/creator/src/project/player'
 import { projectFiles } from '../../packages/format/src/model'
-import { type Beat, compileScript } from '../../packages/format/src/script'
-import { createPlayback } from '../../packages/player/src/minimal/playback'
+import { compileScript } from '../../packages/format/src/script'
 import {
 	playerRef,
 	playerScript,
 	playerWorkId,
 	seedPlayerProject,
 } from '../fixtures/minimal-player'
-import { context } from '../fixtures/script/context'
 
 const directories: string[] = []
 
@@ -316,177 +314,6 @@ afterEach(async () => {
 			.splice(0)
 			.map((path) => rm(path, { recursive: true, force: true })),
 	)
-})
-
-test('plays compiled beats in order across scenes including click, auto, delay and trailing actions', async () => {
-	vi.useFakeTimers()
-	const result = compileScript(
-		'scene 一\nsource p0001\n: 开始\n@wait 0.2\n\nscene 二\nsource p0002\n@caption 后来 wait\n@bg room/dusk\n',
-		context,
-	)
-	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-	const render = vi.fn(async (_beat: Beat | undefined) => {})
-	const onError = vi.fn()
-	const playback = createPlayback(
-		result.scenes,
-		render,
-		new AbortController().signal,
-		onError,
-	)
-	await playback.start()
-	expect(render).toHaveBeenCalledTimes(1)
-	playback.click()
-	await vi.advanceTimersByTimeAsync(199)
-	expect(render).toHaveBeenCalledTimes(2)
-	playback.click()
-	await vi.advanceTimersByTimeAsync(1)
-	expect(render).toHaveBeenCalledTimes(3)
-	playback.click()
-	await vi.runAllTimersAsync()
-	expect(render.mock.calls.map(([beat]) => beat)).toEqual([
-		...result.scenes.flatMap((scene) => scene.beats),
-		undefined,
-	])
-	playback.click()
-	expect(render).toHaveBeenCalledTimes(5)
-	expect(onError).not.toHaveBeenCalled()
-})
-
-test('restored start options keep the fifth text-finished hook, including failure and abort', async () => {
-	vi.useFakeTimers()
-	const result = compileScript(
-		'scene 一\nsource p0001\n: 已过\n: 自动 cont\n: 结束\n',
-		{ ...context, paragraphIds: ['p0001'] },
-	)
-	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-	const beats = result.scenes.flatMap((scene) => scene.beats)
-	const render = vi.fn(async (_beat: Beat | undefined) => {})
-	const onError = vi.fn()
-	let finish = () => {}
-	const textFinished = vi.fn(
-		() =>
-			new Promise<void>((resolve) => {
-				finish = resolve
-			}),
-	)
-	const controller = new AbortController()
-	const playback = createPlayback(
-		result.scenes,
-		render,
-		controller.signal,
-		onError,
-		textFinished,
-		{ startIndex: 1 },
-	)
-	const starting = playback.start()
-	await vi.advanceTimersByTimeAsync(0)
-	expect(render).toHaveBeenCalledExactlyOnceWith(beats[1])
-	expect(textFinished).toHaveBeenCalledTimes(1)
-	playback.click()
-	finish()
-	await starting
-	await vi.advanceTimersByTimeAsync(0)
-	expect(render.mock.calls.map(([beat]) => beat)).toEqual([beats[1], beats[2]])
-	controller.abort()
-	const failure = new Error('text unavailable')
-	const broken = createPlayback(
-		result.scenes,
-		render,
-		new AbortController().signal,
-		onError,
-		async () => {
-			throw failure
-		},
-		{ startIndex: 1 },
-	)
-	await broken.start()
-	expect(onError).toHaveBeenCalledExactlyOnceWith(failure)
-	render.mockClear()
-	const abort = new AbortController()
-	const waiting = createPlayback(
-		result.scenes,
-		render,
-		abort.signal,
-		onError,
-		textFinished,
-		{ startIndex: 1 },
-	)
-	const pending = waiting.start()
-	await vi.advanceTimersByTimeAsync(0)
-	abort.abort()
-	finish()
-	await pending
-	await vi.runAllTimersAsync()
-	expect(render).toHaveBeenCalledExactlyOnceWith(beats[1])
-})
-
-test('empty playback ends once; rendering errors stop playback and abort cancels timers', async () => {
-	vi.useFakeTimers()
-	const render = vi.fn(async (_beat: Beat | undefined) => {})
-	const onError = vi.fn()
-	const controller = new AbortController()
-	const empty = createPlayback([], render, controller.signal, onError)
-	await empty.start()
-	await empty.start()
-	expect(render).toHaveBeenCalledExactlyOnceWith(undefined)
-	const result = compileScript('scene 一\nsource p0001\n@wait 1\n: 结束\n', {
-		...context,
-		paragraphIds: ['p0001'],
-	})
-	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-	const failure = new Error('asset unavailable')
-	const broken = createPlayback(
-		result.scenes,
-		async () => {
-			throw failure
-		},
-		controller.signal,
-		onError,
-	)
-	await broken.start()
-	await broken.start()
-	expect(onError).toHaveBeenCalledExactlyOnceWith(failure)
-	render.mockClear()
-	const timed = createPlayback(
-		result.scenes,
-		render,
-		controller.signal,
-		onError,
-	)
-	await timed.start()
-	controller.abort()
-	await vi.runAllTimersAsync()
-	expect(render).toHaveBeenCalledTimes(1)
-})
-
-test('clicks during an asynchronous render cannot skip a beat', async () => {
-	const result = compileScript('scene 一\nsource p0001\n: 一\n: 二\n', {
-		...context,
-		paragraphIds: ['p0001'],
-	})
-	if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-	let release: () => void = () => {}
-	const render = vi.fn(
-		() =>
-			new Promise<void>((resolve) => {
-				release = resolve
-			}),
-	)
-	const playback = createPlayback(
-		result.scenes,
-		render,
-		new AbortController().signal,
-		vi.fn(),
-	)
-	const starting = playback.start()
-	playback.click()
-	playback.click()
-	expect(render).toHaveBeenCalledTimes(1)
-	release()
-	await starting
-	playback.click()
-	expect(render).toHaveBeenCalledTimes(2)
-	release()
 })
 
 test('loads a local chapter with merged registry, resolves cache bytes and rejects absent works, empty chapters and unsafe assets', async () => {

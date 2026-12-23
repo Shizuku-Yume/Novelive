@@ -70,6 +70,6 @@ export async function readApproval(
 		candidateId:
 			draft?.content.visual?.candidateId ??
 			ref.selectedCandidateId ??
-			part.candidates[0]?.candidateId,
+			part.candidates.at(-1)?.candidateId,
 	}
 }

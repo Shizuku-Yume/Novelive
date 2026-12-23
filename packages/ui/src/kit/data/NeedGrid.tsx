@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Card } from '../content/Card'
 import { CREW_ROLE_META, type CrewRoleId } from '../media/crewRoles'
 import { RoleAvatar } from '../media/RoleAvatar'
+import { Tile } from '../media/Tile'
 import styles from './NeedGrid.module.css'
 
 export interface NeedGridItem {
@@ -16,6 +17,8 @@ export interface NeedGridItem {
 	readonly detail?: string
 	/** 紧急/出错项：标题用 --color-error 强调 */
 	readonly urgent?: boolean
+	/** 事项说的那张图；`portrait` 是立绘的竖幅。 */
+	readonly picture?: { readonly src: string; readonly portrait: boolean }
 }
 
 export interface NeedGridProps {
@@ -61,17 +64,27 @@ export function NeedGrid({
 							</span>
 							<ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
 						</div>
-						<div className={styles.body}>
-							<strong
-								className={[styles.title, item.urgent && styles.urgent]
-									.filter(Boolean)
-									.join(' ')}
-							>
-								{item.title}
-							</strong>
-							{item.detail ? (
-								<p className={styles.detail}>{item.detail}</p>
-							) : null}
+						<div className={styles.content}>
+							{item.picture && (
+								<Tile
+									variant="strip"
+									stripAspect={item.picture.portrait ? 'cast' : 'scene'}
+									src={item.picture.src}
+									alt=""
+								/>
+							)}
+							<div className={styles.body}>
+								<strong
+									className={[styles.title, item.urgent && styles.urgent]
+										.filter(Boolean)
+										.join(' ')}
+								>
+									{item.title}
+								</strong>
+								{item.detail ? (
+									<p className={styles.detail}>{item.detail}</p>
+								) : null}
+							</div>
 						</div>
 					</Card>
 				))}

@@ -14,7 +14,7 @@ import type {
  * Model probing and listing commands of the creator host runtime: provider
  * model discovery, catalog enrichment, and connection tests.
  */
-export function registerModelCommands(
+function registerModelCommands(
 	registry: CommandRegistryLike,
 	deps: {
 		config: ConfigStore

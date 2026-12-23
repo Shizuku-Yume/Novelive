@@ -32,7 +32,6 @@ import {
 } from './api'
 import { Manifest } from './Manifest'
 import s from './Share.module.css'
-import { Tavern } from './Tavern'
 
 type Props = {
 	selectedWork?: LibrarySelection
@@ -59,7 +58,6 @@ function Export({
 	const { t } = useTranslation('share')
 	const navigate = useNavigate()
 	const studio = useLocation().state?.from === 'studio'
-	const [kind, changeKind] = useState<'package' | 'tavern'>('package')
 	const [scope, changeScope] = useState<Scope>('work')
 	const [includeSource, include] = useState(false)
 	const [preview, show] = useState<Preview>()
@@ -166,21 +164,8 @@ function Export({
 			onBack={() => navigate(studio ? '/studio' : '/')}
 			testId="export"
 			scroll={false}
-			actions={
-				<SegmentedTabs
-					ariaLabel={t('导出内容')}
-					value={kind}
-					onChange={changeKind}
-					items={[
-						{ value: 'package', label: t('作品包') },
-						{ value: 'tavern', label: t('角色卡与世界书') },
-					]}
-				/>
-			}
 		>
-			{kind === 'tavern' ? (
-				<Tavern workId={workId} />
-			) : !host ? (
+			{!host ? (
 				<EmptyState
 					placement="page"
 					icon={Download}

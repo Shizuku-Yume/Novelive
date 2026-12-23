@@ -189,24 +189,6 @@ export function isProjectRelativePath(relative: string) {
 }
 
 /**
- * Lexical zip-slip test for one archive member name: empty or dot segments
- * (which include absolute paths, since a leading `/` yields an empty first
- * segment), `..` traversal, backslashes, NUL and control characters all
- * escape or confuse any destination the name is joined under. Shared by
- * every archive consumer so exactly one convention exists (F3b).
- */
-export function isUnsafeArchivePath(filename: string) {
-	// Directory entries conventionally end in `/`; strip it before the
-	// segment check so a plain `word/` is not a false positive.
-	const name = filename.replace(/\/$/, '')
-	return (
-		name.split('/').some((part) => !part || part === '.' || part === '..') ||
-		/[\\:\0]/.test(name) ||
-		[...name].some((char) => char.charCodeAt(0) < 32)
-	)
-}
-
-/**
  * Lexical validation of one extraction entry path plus its joined output
  * path under `root`. Rejects absolute paths, drive letters, backslashes
  * and `.`/`..` segments with the caller's typed error (default Error).

@@ -53,6 +53,8 @@ export const crewItemSchema = obj({
 	resultRoute: opt(routeSchema),
 	supersededBy: opt(nonEmptyId),
 	decisionRef: opt(decisionRefSchema),
+	/** 事项说的那张图；只有列表带。 */
+	picture: opt(obj({ cachePath: nonEmptyId, portrait: bool() })),
 })
 export type CrewItem = Static<typeof crewItemSchema>
 export const gatePartSchema = obj({

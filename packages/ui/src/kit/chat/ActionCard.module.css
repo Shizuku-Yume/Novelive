@@ -138,6 +138,21 @@
 	text-decoration-color: var(--color-outline);
 }
 
+/* 只改几个字时标在原文里 */
+.paneText del {
+	color: var(--color-on-surface-variant);
+	text-decoration-color: var(--color-outline);
+}
+
+.paneText ins {
+	padding-inline: var(--space-px-2);
+	border-radius: var(--radius-tag);
+	background: var(--color-success-container);
+	color: var(--color-success);
+	text-decoration: none;
+	box-decoration-break: clone;
+}
+
 .summary {
 	font-size: var(--text-14);
 	line-height: 1.75;

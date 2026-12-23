@@ -11,9 +11,7 @@ export {
 	type CoreAgentRunResult,
 	type CoreStreamOptions,
 	createConcurrencyPool,
-	createCoreStreamFn,
 	runCoreAgent,
-	sumUsage,
 } from './core-runner'
 export {
 	AgentRuntimeError,
@@ -26,8 +24,6 @@ export {
 export {
 	createRoleContextTransform,
 	createWriterScriptFinishTurnHook,
-	estimateMessageChars,
-	estimateTokensFromMessages,
 	type RoleContextTransformOptions,
 	type WriterFinishTurnOptions,
 } from './hooks'
@@ -41,7 +37,6 @@ export {
 	presentRuntimeErrorCard,
 	sanitizeCardText,
 	sanitizeUserFacingError,
-	toPiAgentTool,
 	type UiCard,
 	type UiCardAction,
 	type UiCardField,
@@ -66,29 +61,18 @@ export {
 } from './runtime'
 export { bindQueuedInput, forSessionModel, queuedInputId } from './session'
 export {
-	canReuseSessionStep,
-	findDanglingToolCalls,
-	findReusableSession,
 	LARGE_TEXT_REF_THRESHOLD,
 	loadSessionMessages,
 	loadSessionTimeline,
 	type PersistMessageOptions,
 	persistAgentMessage,
-	persistCompactionEntry,
 	persistUiCard,
 	type RecoveredSessionInfo,
 	recoverInterruptedSession,
-	recoverInterruptedSessions,
 } from './session-store'
-export {
-	canonicalArgsKey,
-	createToolLoopGuard,
-	detectTextRepetition,
-	getStreamStallError,
-	type StallGuardOptions,
-	type ToolLoopGuard,
-	watchToolLoops,
-	wrapStreamWithStallGuard,
+export type {
+	StallGuardOptions,
+	ToolLoopGuard,
 } from './stall-guard'
 export {
 	CrewStreamBus,

@@ -5,7 +5,7 @@ import { importExtractionSchema } from '../../packages/creator/src/contract/impo
 import {
 	extractMarkdown,
 	MarkdownImportError,
-} from '../../packages/creator/src/import/markdown'
+} from '../../packages/creator/src/infra/import'
 
 const contract = compile(importExtractionSchema)
 const extract = (text: string) => {

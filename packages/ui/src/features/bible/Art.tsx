@@ -76,7 +76,7 @@ export function ArtView({
 				</div>
 			) : (
 				<Tile
-					fit="contain"
+					fit={variant === 'expression' ? undefined : 'contain'}
 					variant={variant}
 					src={src}
 					alt={name}

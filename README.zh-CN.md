@@ -166,15 +166,7 @@ pnpm --filter @novelive/desktop run package:macos
 ## 相关文档
 
 - [更新日志](./CHANGELOG.md)（新条目英文在前，简体中文在后）
-- [产品概述](./docs/product.md)
-- [界面与流程](./docs/ux.md)
-- [创作流水线](./docs/creation-pipeline.md)
-- [视觉管线](./docs/visuals.md)
-- [作品格式与工程](./docs/work-format.md)
-- [设定集与术语表](./docs/bible.md)
-- [播放器](./docs/player.md)
-- [系统架构](./docs/architecture.md)
-- [Agent 运行时](./docs/agent-runtime.md)
+- [作品格式](./docs/work-format.md)：`.novelive` 作品包与剧本语言
 
 ## 开源协议
 

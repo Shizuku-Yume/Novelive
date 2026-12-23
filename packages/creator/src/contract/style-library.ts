@@ -17,8 +17,7 @@ import {
  * 画风库 IPC 契约：命令命名统一 `styleLibrary.<verb>`，事件经
  * `styleLibraryEventSchemas` 登记进 events.ts 的 `CONTRACT_EVENT_MODULES`
  * （并入信封 union 与 `validatedEvent`；runtime.ts 的 publish 对这两个
- * kind 另走 `validatedStyleLibraryEvent` 的分片本地校验）。契约文档：
- * `.workflow/evidence/visual-direction/task04/contract.md`。
+ * kind 另走 `validatedStyleLibraryEvent` 的分片本地校验）。
  * 枚举值与任务 01 的 styleReference schema（@novelive/format/model/bible.ts）
  * 同名同值。
  */

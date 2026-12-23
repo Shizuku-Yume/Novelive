@@ -213,6 +213,8 @@ export const storyCommands = {
 						name: text,
 						characterId: opt(entityId),
 					}),
+					/** 补画的人换一副表情，照他的立绘只改眉眼口。 */
+					obj({ kind: lit('face'), characterId: entityId, face: text }),
 				]),
 			),
 			/** 台上每个人正穿着的立绘。 */

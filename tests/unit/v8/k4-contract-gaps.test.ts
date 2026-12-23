@@ -17,8 +17,8 @@ import {
 	resolveInheritedBible,
 } from '../../../packages/creator/src/domain'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
+import { pendingMarks } from '../../../packages/creator/src/domain/script'
 import { indexImportedSource } from '../../../packages/creator/src/domain/source'
-import { pendingMarks } from '../../../packages/creator/src/editor/marks'
 import { imageRenderer } from '../../../packages/creator/src/models/image'
 import { bindDecision, replayScenario } from '../../fixtures/crew-decisions'
 import { imageSmokeConfig } from '../../fixtures/image-models/smoke-config'

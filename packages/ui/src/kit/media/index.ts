@@ -5,10 +5,7 @@ export {
 	type CrewRoleMeta,
 } from './crewRoles'
 export { FadeImage } from './FadeImage'
-export {
-	type CoverMotif,
-	GradientCover,
-} from './GradientCover'
+export type { CoverMotif } from './GradientCover'
 export {
 	RoleAvatar,
 	type RoleAvatarProps,

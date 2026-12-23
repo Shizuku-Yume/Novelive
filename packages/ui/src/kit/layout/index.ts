@@ -1,5 +1,5 @@
 export { BackLink, type BackLinkProps } from './BackLink'
-export { CompactHeader, type CompactHeaderProps } from './CompactHeader'
+export type { CompactHeaderProps } from './CompactHeader'
 export {
 	Pane,
 	type PaneBreakpoint,
@@ -14,7 +14,6 @@ export {
 	type ReadingWidth,
 } from './ReadingColumn'
 export {
-	OverlayScrollbar,
 	ScrollArea,
 	type ScrollAreaProps,
 	type ScrollDirection,

@@ -202,7 +202,7 @@ function startCreator(window: BrowserWindow) {
 				NL_CREATOR_GENERATION: String(current),
 				NL_CREATOR_DATA_DIR: app.getPath('userData'),
 				// IMP-2：创作端用它给首次运行的 projectDir 播种默认值
-				// （docs/ux.md：默认在 文档/Novelive 下）。
+				// （默认在 文档/Novelive 下）。
 				NL_DOCUMENTS_DIR: app.getPath('documents'),
 				NL_MATTING_DIR: app.isPackaged
 					? join(process.resourcesPath, 'matting')

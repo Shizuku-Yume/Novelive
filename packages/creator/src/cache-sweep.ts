@@ -19,8 +19,8 @@ import { isFsError } from './fs-error'
  * exists so a caller re-running the sweep mid-session can exclude
  * referenced files explicitly.
  */
-export const cacheMaxBytes = 512 * 1024 * 1024
-export const cacheMaxAgeMs = 30 * 24 * 60 * 60 * 1000
+const cacheMaxBytes = 512 * 1024 * 1024
+const cacheMaxAgeMs = 30 * 24 * 60 * 60 * 1000
 
 export type CacheEntryInfo = {
 	/** Path relative to the cache root, slash-separated. */
@@ -38,7 +38,7 @@ export type CacheEntryInfo = {
 }
 
 /** Recency key for one entry: the later of modification and last read. */
-export function usedMs(entry: CacheEntryInfo) {
+function usedMs(entry: CacheEntryInfo) {
 	return Math.max(entry.mtimeMs, entry.atimeMs ?? 0)
 }
 

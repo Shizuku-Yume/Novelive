@@ -542,3 +542,91 @@ export function commitGatePart(
 	const { ready } = syncGate(project, gate, next)
 	return !ready
 }
+
+/** 确认卡等着定稿时又画了一张：一并摆上去，免得卡上只剩旧的可选。 */
+export function addWaitingCandidate(
+	project: DomainProject,
+	candidate: { workId: string; assetId: string; candidateId: string },
+) {
+	project.database
+		.prepare(`UPDATE proposal SET candidate_ids=json_insert(candidate_ids,'$[#]',?)
+ WHERE work_id=? AND status='pending' AND candidate_ids IS NOT NULL AND proposal_id IN (
+ SELECT p.proposal_id FROM gate_part p JOIN workflow_gate g USING(gate_id)
+ WHERE g.work_id=proposal.work_id AND g.status='waiting' AND p.status='ready' AND p.target_id=?)`)
+		.run(candidate.candidateId, candidate.workId, candidate.assetId)
+}
+
+/**
+ * 确认卡等着的图已经不是卡上那张时，别再空等。
+ * 创作者亲手换上的就算定了；设定改动让它过时、或候选全被放弃的，退回去画好再问。
+ * 返回 true 表示制作可以接着走。
+ */
+export function settleMovedPictures(project: DomainProject, workId: string) {
+	return project.store.runInTransaction(() => {
+		let moved = false
+		for (const gate of latestGates(project, workId)) {
+			if (gate.status !== 'waiting' || gate.stepId !== 'first_chapter_visual')
+				continue
+			for (const part of gateParts(project, gate)) {
+				const asset = project.store.getAsset(workId, part.target.id)
+				if (!asset) continue
+				const content =
+					asset.status === 'drawn' ? asset.currentContent : undefined
+				const ref = part.decisionRef
+				if (part.status === 'accepted') {
+					if (!content || part.resultRef?.revision === asset.revision) continue
+					const result = JSON.stringify({
+						...part.target,
+						revision: asset.revision,
+						contentRef: content,
+					})
+					project.database
+						.prepare(
+							'UPDATE gate_part SET adopted_ref=?,result_ref=?,target_ref=? WHERE gate_id=? AND part_id=?',
+						)
+						.run(
+							JSON.stringify(content),
+							result,
+							result,
+							gate.gateId,
+							part.partId,
+						)
+				} else if (part.status === 'ready' && ref) {
+					const changed = part.target.revision !== asset.revision
+					const discarded =
+						part.candidates.length > 0 &&
+						part.candidates.every(
+							(c) =>
+								getAssetCandidate(project, c.candidateId)?.state !== 'pending',
+						)
+					if (!changed && !discarded) continue
+					const chosen = changed && content
+					project.database
+						.prepare(
+							'UPDATE proposal SET status=?,resolved_at=? WHERE proposal_id=?',
+						)
+						.run(chosen ? 'executed' : 'expired', Date.now(), ref.proposalId)
+					if (chosen) commitGatePart(project, ref, true, content)
+					else {
+						project.database
+							.prepare(
+								"UPDATE gate_part SET status='preparing',proposal_id=NULL,draft=NULL WHERE gate_id=? AND part_id=?",
+							)
+							.run(gate.gateId, part.partId)
+						syncGate(project, gate, true)
+					}
+					const proposal = project.store.getProposal(ref.proposalId)
+					if (proposal)
+						releaseResolvedSessions(project, workId, [
+							{ session_id: proposal.sessionId },
+						])
+					moved = true
+				}
+			}
+		}
+		return moved && currentGateFree(project, workId)
+	})
+}
+
+const currentGateFree = (project: DomainProject, workId: string) =>
+	latestGates(project, workId).every((gate) => gate.status !== 'waiting')

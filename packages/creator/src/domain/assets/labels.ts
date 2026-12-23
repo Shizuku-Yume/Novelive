@@ -1,4 +1,5 @@
 import { headingNumber, lookName } from '@novelive/format/model'
+
 /**
  * 创作者可见的美术资产/章节等内部标识的展示名解析。
  * 卡片标题、摘要、字段与时间线文案一律使用这里的中文标签，
@@ -7,7 +8,7 @@ import { headingNumber, lookName } from '@novelive/format/model'
 
 // 常见 slug 词的中文对照：资产键逐段翻译时使用；查不到词的段交给
 // 位置通用的中文占位词，避免把 `main_visual` 这类机器键原样搬上卡片。
-export const CARD_SLUG_WORD_LABELS: Record<string, string> = {
+const CARD_SLUG_WORD_LABELS: Record<string, string> = {
 	calm: '平静',
 	neutral: '常态',
 	happy: '开心',
@@ -23,6 +24,48 @@ export const CARD_SLUG_WORD_LABELS: Record<string, string> = {
 	fear: '害怕',
 	cry: '哭泣',
 	blush: '脸红',
+	smiling: '微笑',
+	crying: '哭泣',
+	resolve: '决意',
+	determined: '坚定',
+	decisive: '果断',
+	confident: '自信',
+	hopeful: '期待',
+	strained: '吃力',
+	pain: '痛苦',
+	pained: '痛苦',
+	panic: '慌张',
+	uneasy: '不安',
+	anxious: '焦虑',
+	concerned: '关切',
+	amused: '莞尔',
+	pleased: '满意',
+	observant: '打量',
+	appraising: '审视',
+	shocked: '震惊',
+	stunned: '愣住',
+	annoyed: '不耐',
+	impatient: '不耐烦',
+	indignant: '愤慨',
+	frightened: '害怕',
+	scared: '害怕',
+	wary: '警惕',
+	alert: '警觉',
+	confused: '困惑',
+	puzzled: '疑惑',
+	curious: '好奇',
+	realizing: '恍然',
+	reflective: '沉思',
+	cold: '冷淡',
+	pleading: '恳求',
+	tender: '温柔',
+	gentle: '温和',
+	embarrassed: '窘迫',
+	exhausted: '疲惫',
+	laughing: '大笑',
+	smirk: '坏笑',
+	furious: '暴怒',
+	disgusted: '厌恶',
 	dusk: '黄昏',
 	day: '白天',
 	night: '夜晚',
@@ -68,7 +111,7 @@ export interface AssetCardLabelNames {
 }
 
 const NUMBERED_TITLE_RE = new RegExp(
-	`^(?:第\\s*${headingNumber}\\s*[章节節回卷话話]|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外|chapter\\s)`,
+	`^(?:第\\s*${headingNumber}\\s*[章节節回卷话話]|${headingNumber}[\\s、.．]|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外|chapter\\s)`,
 	'iu',
 )
 

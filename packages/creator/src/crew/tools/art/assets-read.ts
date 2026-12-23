@@ -18,6 +18,12 @@ import {
 	workAssetLabel,
 } from '../../../domain/assets'
 import {
+	type OriginalPicture,
+	originalCatalog,
+	originalSheet,
+	SHEET_SIZE,
+} from '../../../domain/illustrations'
+import {
 	ASSET_KINDS,
 	ASSET_STATUSES,
 	type AssetRecord,
@@ -40,13 +46,14 @@ const assetsReadSchema = obj({
 		'list',
 		'search',
 		'look',
+		'originals',
 		'list_candidates',
 		'list_styles',
 	] as const),
 	ids: opt(
 		arr(str({ minLength: 1 }), {
 			maxItems: MAX_LOOK,
-			description: `look 用：要看的素材编号或候选图编号，最多 ${MAX_LOOK} 张。`,
+			description: `look 用：要看的素材编号、候选图编号或原书插图编号（如「原图3」），最多 ${MAX_LOOK} 张。`,
 		}),
 	),
 	assetId: opt(str({ minLength: 1 })),
@@ -54,6 +61,7 @@ const assetsReadSchema = obj({
 	status: opt(oneOf(ASSET_STATUSES)),
 	query: opt(str({ description: '按编号、名称或描述里的字查找。' })),
 	limit: opt(int({ minimum: 1, maximum: 100 })),
+	offset: opt(int({ minimum: 0, description: 'originals 翻页用。' })),
 })
 
 type AssetsReadArgs = Static<typeof assetsReadSchema>
@@ -63,6 +71,7 @@ interface AssetsReadDetails {
 	assets: AssetRecord[]
 	styles?: CrewStyleSummary[]
 	candidates?: AssetCandidate[]
+	originals?: OriginalPicture[]
 	registryMatches: Array<{
 		id: string
 		type: string
@@ -101,9 +110,20 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			path: string
 			asset?: AssetRecord
 			candidate?: AssetCandidate
+			original?: OriginalPicture
 		}[] = []
+		const catalog = originalCatalog(ctx.project, ctx.workId)
 		const missing: string[] = []
 		for (const id of ids ?? (assetId ? [assetId] : [])) {
+			const original = catalog.find((row) => row.id === id)
+			if (original) {
+				seen.push({
+					label: `${id}（原书插图${original.chapterTitle ? `，${original.chapterTitle}` : ''}）`,
+					path: original.path,
+					original,
+				})
+				continue
+			}
 			const asset = ctx.project.store.getAsset(ctx.workId, id)
 			const candidate = asset ? undefined : getAssetCandidate(ctx.project, id)
 			const path =
@@ -155,6 +175,54 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 				...base,
 				assets: seen.flatMap(({ asset }) => asset ?? []),
 				candidates: seen.flatMap(({ candidate }) => candidate ?? []),
+				originals: seen.flatMap(({ original }) => original ?? []),
+			},
+		}
+	}
+	/** 原书插图：一页拼成一张总览，编号标在每张图左上角。 */
+	const originals = async ({ offset = 0 }: AssetsReadArgs) => {
+		const all = originalCatalog(ctx.project, ctx.workId)
+		const page = all.slice(offset, offset + SHEET_SIZE)
+		const next = offset + page.length
+		const lines = page.map(({ id, chapterTitle, source }) =>
+			[
+				id,
+				chapterTitle,
+				source.note,
+				source.screenedBy && !source.keep && '已标为不参考',
+			]
+				.filter(Boolean)
+				.join('｜'),
+		)
+		const text = !all.length
+			? '这本书没有插图。'
+			: [
+					`原书共有 ${all.length} 张插图，本页 ${page.length} 张。${vision ? '附图是总览，编号标在每张左上角；看细节用 look，照着画就把编号填进 art_paint 的 originals。' : '当前模型不能看图，只能按说明选。'}`,
+					...lines,
+					next < all.length ? `下一页 offset=${next}。` : '',
+				]
+					.filter(Boolean)
+					.join('\n')
+		return {
+			content: [
+				{ type: 'text' as const, text },
+				...(vision && page.length
+					? [
+							{
+								type: 'image' as const,
+								mimeType: 'image/jpeg',
+								data: (await originalSheet(ctx.project, page)).toString(
+									'base64',
+								),
+							},
+						]
+					: []),
+			],
+			details: {
+				action: 'originals' as const,
+				assets: [],
+				registryMatches: [],
+				originals: page,
 			},
 		}
 	}
@@ -163,7 +231,7 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			name: 'assets_read',
 			label: '查询美术资产',
 			description:
-				'查询当前作品及继承资产库中的立绘、背景、CG 清单与当前状态。look 直接看图：判断像不像、是否一致、哪里画错时用它，不要凭描述猜。list_candidates 填 assetId 时列出这张图画过的所有版本（含以前用过的），创作者要换回旧图时从中找，再用 assets_adopt 采用。用 list_styles 查看应用画风库，可按名称搜索。',
+				'查询当前作品及继承资产库中的立绘、背景、CG 清单与当前状态。look 直接看图：判断像不像、是否一致、哪里画错时用它，不要凭描述猜。originals 看原书自带的插图（总览加编号），创作者提到原书、插图、封面里的样子时先看它。list_candidates 填 assetId 时列出这张图画过的所有版本（含以前用过的），创作者要换回旧图时从中找，再用 assets_adopt 采用。用 list_styles 查看应用画风库，可按名称搜索。',
 			parameters: assetsReadSchema,
 			executionMode: 'parallel',
 			replay: 'safe',
@@ -172,6 +240,8 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			},
 			async execute(_toolCallId, params: AssetsReadArgs) {
 				if (params.action === 'look') return look(params)
+				if (params.action === 'originals' || params.kind === 'illustration')
+					return originals(params)
 				const limit = params.limit ?? 30
 				if (params.action === 'list_styles') {
 					const base = {
@@ -380,7 +450,14 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 						kind: 'tool_result',
 						status: 'success',
 						title: '看图',
-						summary: `看了 ${result.details.assets.length + (result.details.candidates?.length ?? 0)} 张图。`,
+						summary: `看了 ${result.details.assets.length + (result.details.candidates?.length ?? 0) + (result.details.originals?.length ?? 0)} 张图。`,
+					}
+				if (result.details.action === 'originals')
+					return {
+						kind: 'tool_result',
+						status: 'success',
+						title: '原书插图',
+						summary: `看了 ${result.details.originals?.length ?? 0} 张原书插图。`,
 					}
 				if (result.details.action === 'list_candidates') {
 					return {

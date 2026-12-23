@@ -25,10 +25,9 @@ blob-report/
 *.keystore
 *.jks
 
-# Local agent tooling (workflow docs stay local via .workflow/.gitignore)
+# Local agent tooling
 .claude/
 .omp/
-DESIGN.md
 
 # Python tooling
 .venv/

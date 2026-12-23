@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -31,18 +30,6 @@ export type Bible = {
 type Collection<T> = { formatVersion: typeof formatVersion; entries: T[] }
 const scope = { level: 'series' } as const
 
-export function bibleEntryBases(bible: Bible) {
-	return (Object.keys(bible) as (keyof Bible)[]).flatMap((kind) =>
-		[...new Set(bible[kind].map(({ id }) => id))].map((id) => ({
-			kind,
-			id,
-			revision: createHash('sha256')
-				.update(JSON.stringify(bible[kind].filter((entry) => entry.id === id)))
-				.digest('hex'),
-		})),
-	)
-}
-
 export async function readBible(
 	project: Project,
 	targetScope?: ProjectScope,
@@ -51,7 +38,7 @@ export async function readBible(
 	return readSeriesBible(project)
 }
 
-export async function readSeriesBible(
+async function readSeriesBible(
 	project: Project,
 	staged?: ReadonlyMap<string, string>,
 ): Promise<Bible> {

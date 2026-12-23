@@ -2,7 +2,6 @@ export {
 	Button,
 	type ButtonSize,
 	type ButtonVariant,
-	buttonClasses,
 	Spinner,
 } from './Button'
 export { Checkbox } from './Checkbox'

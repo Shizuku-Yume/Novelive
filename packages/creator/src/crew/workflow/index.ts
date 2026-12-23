@@ -1,5 +1,5 @@
 export * from './asset-pool'
-export { childHandoff, recordHandoff } from './handoff'
+export { childHandoff } from './handoff'
 export * from './plan'
 export {
 	currentCompletion,

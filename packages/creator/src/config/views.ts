@@ -8,10 +8,7 @@ import { defaultProduction } from './resolve'
 
 export type SecretStorageState = { protected: boolean }
 
-export function maskModel<T extends { apiKey: string }>({
-	apiKey,
-	...rest
-}: T) {
+function maskModel<T extends { apiKey: string }>({ apiKey, ...rest }: T) {
 	return { ...rest, apiKeyMasked: apiKey ? apiKeyMasked : '' } as const
 }
 

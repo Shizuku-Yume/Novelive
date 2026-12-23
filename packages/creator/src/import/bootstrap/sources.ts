@@ -27,7 +27,7 @@ const genericVolumeTitles: Record<string, true> = {
 	前言: true,
 }
 
-export function detectSourceFormat(
+function detectSourceFormat(
 	sourcePath: string,
 ): ImportWizardView['format'] | undefined {
 	const extension = extname(sourcePath).toLowerCase()

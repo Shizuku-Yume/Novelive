@@ -21,19 +21,19 @@ export type LoadedPrompt = {
 	render(values: Record<string, string>): string
 }
 
-export class UnknownPromptError extends Error {
+class UnknownPromptError extends Error {
 	constructor(id: string) {
 		super(`Unknown prompt asset: ${id}`)
 	}
 }
 
-export class InvalidPromptError extends Error {
+class InvalidPromptError extends Error {
 	constructor(id: string, detail: string) {
 		super(`Invalid prompt asset ${id}: ${detail}`)
 	}
 }
 
-export class MissingPromptVariableError extends Error {
+class MissingPromptVariableError extends Error {
 	constructor(id: string, variable: string) {
 		super(`Prompt ${id} requires input variable {{${variable}}}`)
 	}

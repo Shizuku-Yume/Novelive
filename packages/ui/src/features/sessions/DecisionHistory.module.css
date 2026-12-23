@@ -25,3 +25,10 @@
 	padding-inline-start: var(--space-2);
 	border-inline-start: 2px solid var(--hairline);
 }
+
+.outcome {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}

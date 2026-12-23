@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { withoutOwner } from '../../format/asset'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
 import { msg, scoped } from '../../i18n'
@@ -373,6 +374,11 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			gallery.indexOf(a) + 1,
 		].join(' ')
 	}
+	const lookLabel = (a: Art) => {
+		const { character = [], location = [] } = data?.bible ?? {}
+		const own = (x: { id: string }) => a.assetId.startsWith(`${x.id}/`)
+		return withoutOwner(artName(a), character.find(own) ?? location.find(own))
+	}
 	const glossary = (
 		row: Archive['bible']['glossary'][number],
 	): MessageFocusDto => ({ kind: 'glossary', id: row.id, label: row.written })
@@ -509,7 +515,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				<ArtView
 					key={a.assetId}
 					art={a}
-					name={artName(a)}
+					name={lookLabel(a)}
 					variant={variant}
 					refresh={refresh}
 				/>

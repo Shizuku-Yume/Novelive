@@ -233,7 +233,7 @@ export function contentRefForBytes(
 	}
 }
 
-export async function captureBaseContent(
+async function captureBaseContent(
 	project: DomainProject,
 	workId: string,
 	baseAssetId: string | undefined,
@@ -367,7 +367,7 @@ export async function registerPainterCandidate(
 	)
 }
 
-export async function assetThumbnail(bytes: Uint8Array): Promise<string> {
+async function assetThumbnail(bytes: Uint8Array): Promise<string> {
 	const buffer = await sharp(bytes)
 		.resize({
 			width: 240,

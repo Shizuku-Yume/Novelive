@@ -15,36 +15,26 @@ import type { RenderImage, TextConnection } from '../models'
 
 /**
  * 画风库数据类型（style.json 的形状）与分析步骤的上下文接口。
- * 契约文档：`.workflow/evidence/visual-direction/task04/contract.md`；
  * 枚举值与任务 01 的 styleReference schema（@novelive/format/model/bible.ts）
  * 同名同值：assetType / tags.gender / tags.age / origin 四处保持一致。
  */
 
-export const styleAssetTypes = ['sprite', 'scene', 'cg'] as const
-export const styleGenders = ['male', 'female'] as const
-export const styleAges = ['child', 'teen', 'adult', 'elder'] as const
-export const styleColorModes = ['color', 'mono'] as const
-export const styleReferenceOrigins = ['original', 'sample'] as const
-export const styleStatuses = [
+const styleAssetTypes = ['sprite', 'scene', 'cg'] as const
+const styleGenders = ['male', 'female'] as const
+const styleAges = ['child', 'teen', 'adult', 'elder'] as const
+const styleColorModes = ['color', 'mono'] as const
+const styleReferenceOrigins = ['original', 'sample'] as const
+const styleStatuses = [
 	'analyzing',
 	'review',
 	'ready',
 	'needs_attention',
 ] as const
-export const styleReferenceModes = ['samples', 'originals'] as const
+const styleReferenceModes = ['samples', 'originals'] as const
 export const styleStepNames = ['classify', 'describe', 'samples'] as const
-export const styleSampleSources = [
-	'original',
-	'converted',
-	'fill',
-	'adopted',
-] as const
-export const styleStepStates = ['pending', 'running', 'done', 'failed'] as const
-export const styleSampleStatuses = [
-	'pending',
-	'confirmed',
-	'discarded',
-] as const
+const styleSampleSources = ['original', 'converted', 'fill', 'adopted'] as const
+const styleStepStates = ['pending', 'running', 'done', 'failed'] as const
+const styleSampleStatuses = ['pending', 'confirmed', 'discarded'] as const
 
 const assetType = oneOf(styleAssetTypes)
 const gender = oneOf(styleGenders)
@@ -56,7 +46,7 @@ const referenceMode = oneOf(styleReferenceModes)
 const stepState = oneOf(styleStepStates)
 const sampleStatus = oneOf(styleSampleStatuses)
 const sampleSource = oneOf(styleSampleSources)
-export const styleFigureTagsSchema = obj(
+const styleFigureTagsSchema = obj(
 	{ gender: opt(gender), age: opt(age) },
 	{ open: true },
 )
@@ -143,7 +133,7 @@ export const styleStepFailureDetailSchema = obj(
 )
 export type StyleStepFailureDetail = Static<typeof styleStepFailureDetailSchema>
 
-export const styleStepRecordSchema = obj(
+const styleStepRecordSchema = obj(
 	{
 		state: stepState,
 		error: opt(str()),
@@ -248,7 +238,7 @@ export const styleRecordSchema = obj(
 )
 export type StyleRecord = Static<typeof styleRecordSchema>
 
-export const styleRecordFile = compile(styleRecordSchema)
+const styleRecordFile = compile(styleRecordSchema)
 
 export type ParsedStyleRecord = {
 	record: StyleRecord

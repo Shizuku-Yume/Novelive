@@ -12,13 +12,9 @@ export const PROVENANCE_BADGES: Readonly<Record<SessionOrigin, string>> = {
 	user: '创作者',
 }
 
-export const FORBIDDEN_FAKE_PRODUCER_PATTERNS: readonly RegExp[] = [
+const FORBIDDEN_FAKE_PRODUCER_PATTERNS: readonly RegExp[] = [
 	/由制片派发|制片派发|制片分派|dispatched\s+by\s+producer/i,
 ]
-
-export function isAutomatedPipelineOrigin(origin: SessionOrigin): boolean {
-	return origin === 'pipeline'
-}
 
 export function assertHonestProvenance(
 	origin: SessionOrigin,

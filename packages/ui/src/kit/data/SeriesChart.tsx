@@ -94,17 +94,19 @@ export function SeriesChart({
 	const activeId = pinned ?? hover
 	const activeIndex = buckets.findIndex((b) => b.id === activeId)
 
+	const amount = (s: ChartSeries) =>
+		s.valueLabels?.[activeIndex] ?? format(s.values[activeIndex] ?? 0)
 	const readout =
 		activeIndex < 0
-			? ' '
+			? ' '
 			: t('{{label}}：{{detail}}', {
 					label: labels[activeIndex],
-					detail: series
-						.map(
-							(s) =>
-								`${s.label} ${s.valueLabels?.[activeIndex] ?? format(s.values[activeIndex] ?? 0)}`,
-						)
-						.join(' · '),
+					// 没有数的系列不列；全都没有时只写 0。
+					detail:
+						series
+							.filter((s) => amount(s) !== format(0))
+							.map((s) => `${s.label} ${amount(s)}`)
+							.join(' · ') || format(0),
 				})
 
 	const chart = useMemo(() => {

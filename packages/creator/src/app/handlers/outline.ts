@@ -20,10 +20,20 @@ function stages(
 ): CommandOutput<'workflow.stage.get'> {
 	const work = project.store.getWork(workId)
 	if (!work) throw new DomainProjectError('not_found', '找不到本作品。')
-	const all = latestGates(project, workId).filter((g) =>
-		gateMatches(project, g),
+	const gates = latestGates(project, workId)
+	const all = gates.filter((g) => gateMatches(project, g))
+	// 退回重画一套造型时整道审阅暂时对不上，已定的画风照样算数，进度不倒退。
+	const parts = gates.flatMap((g) =>
+		gateParts(project, g).filter(
+			(p) =>
+				all.includes(g) ||
+				(p.kind === 'style' &&
+					p.status === 'accepted' &&
+					p.adoptedRef?.contentId ===
+						project.store.getAsset(workId, p.target.id)?.currentContent
+							?.contentId),
+		),
 	)
-	const parts = all.flatMap((g) => gateParts(project, g))
 	const chapters = adaptationChapters(project, workId)
 	const first = chapters[0]
 	const imported = { kind: 'work', id: workId, revision: work.revision }

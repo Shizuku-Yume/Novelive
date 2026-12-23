@@ -7,7 +7,7 @@ import { importCommands } from '../../packages/creator/src/contract/import'
 import {
 	importFileProject,
 	reviseTxtProject,
-} from '../../packages/creator/src/import/wizard'
+} from '../../packages/creator/src/import/bootstrap'
 import {
 	joinImportedVolumes,
 	readImportTarget,

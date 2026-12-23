@@ -2,6 +2,8 @@ import sharp from 'sharp'
 
 // 只拦明显裁掉头部或半边身子的图；尾巴、发梢、衣角碰边不算。
 export const MAX_EDGE_CONTACT_RATIO = 0.05
+/** 实际画出来的表情放回原位后，剪影重合都在 0.96 以上。 */
+export const MIN_BASE_OVERLAP = 0.93
 const MIN_TRANSPARENT_RATIO = 0.005
 export interface RasterPixels {
 	width: number
@@ -65,45 +67,162 @@ export function translucentRatio({ data }: RasterPixels) {
 	return subject ? translucent / subject : 0
 }
 
-/**
- * 表情沿用基准的轮廓：离轮廓较远的零星像素是画外杂线，清掉。
- * 清掉的多说明整个人画偏了，保持原样交给对齐检查。
- */
-export function clearStrayPixels(raster: RasterPixels, base: RasterPixels) {
-	const { width, height, data } = raster
-	const reach = Math.ceil(width * 0.02)
-	const spread = (from: Uint8Array, length: number, step: number) => {
-		const out = new Uint8Array(from.length)
-		const lines = from.length / length
-		for (let line = 0; line < lines; line++) {
-			const start = step === 1 ? line * length : line
-			let last = -reach - 1
-			for (let i = 0; i < length; i++) {
-				if (from[start + i * step]) last = i
-				if (i - last <= reach) out[start + i * step] = 1
-			}
-			last = length + reach
-			for (let i = length - 1; i >= 0; i--) {
-				if (from[start + i * step]) last = i
-				if (last - i <= reach) out[start + i * step] = 1
-			}
+interface Fit {
+	scale: number
+	x: number
+	y: number
+}
+
+const FIT_WIDTH = 160
+
+/** 两个剪影重合的程度，0 到 1。 */
+function overlap(from: Uint8Array, to: Uint8Array, width: number, fit: Fit) {
+	const height = to.length / width
+	let both = 0
+	let either = 0
+	for (let y = 0; y < height; y++) {
+		const v = Math.round((y - fit.y) / fit.scale)
+		// 立绘下缘是裁断的，缩小后空出来的几行不算差异。
+		if (v >= height) break
+		for (let x = 0; x < width; x++) {
+			const u = Math.round((x - fit.x) / fit.scale)
+			const a = v >= 0 && u >= 0 && u < width ? from[v * width + u] : 0
+			const b = to[y * width + x]
+			both += a & b
+			either += a | b
 		}
+	}
+	return either ? both / either : 0
+}
+
+/** 表情整体画大、画小或挪了一点时，算出怎样放回基准的位置。 */
+export function fitToBase(
+	raster: RasterPixels,
+	base: RasterPixels,
+): Fit & { overlap: number } {
+	const step = raster.width / FIT_WIDTH
+	const height = Math.round(raster.height / step)
+	const mask = ({ data, width }: RasterPixels) => {
+		const out = new Uint8Array(FIT_WIDTH * height)
+		for (let y = 0; y < height; y++)
+			for (let x = 0; x < FIT_WIDTH; x++)
+				out[y * FIT_WIDTH + x] = Number(
+					data[
+						(Math.floor((y + 0.5) * step) * width +
+							Math.floor((x + 0.5) * step)) *
+							4 +
+							3
+					] >= 128,
+				)
 		return out
 	}
-	const solid = new Uint8Array(width * height)
-	for (let i = 0; i < solid.length; i++)
-		solid[i] = Number(base.data[i * 4 + 3] >= 128)
-	const near = spread(spread(solid, width, 1), height, width)
-	const stray: number[] = []
-	let opaque = 0
-	for (let i = 0; i < near.length; i++) {
-		if (!data[i * 4 + 3]) continue
-		opaque++
-		if (!near[i]) stray.push(i)
+	const from = mask(raster)
+	const to = mask(base)
+	let best: Fit = { scale: 1, x: 0, y: 0 }
+	let score = overlap(from, to, FIT_WIDTH, best)
+	for (let size = 1; size >= 0.125; size /= 2)
+		for (let moved = true; moved; ) {
+			moved = false
+			for (const [ds, dx, dy] of [
+				[1, 0, 0],
+				[-1, 0, 0],
+				[0, 1, 0],
+				[0, -1, 0],
+				[0, 0, 1],
+				[0, 0, -1],
+			]) {
+				// 缩放绕着画面中线，横向不会跟着跑。
+				const scale = best.scale + ds * size * 0.01
+				const next = {
+					scale,
+					x: best.x + dx * size - (ds * size * 0.01 * FIT_WIDTH) / 2,
+					y: best.y + dy * size,
+				}
+				if (Math.abs(scale - 1) > 0.08) continue
+				const value = overlap(from, to, FIT_WIDTH, next)
+				if (value <= score) continue
+				best = next
+				score = value
+				moved = true
+			}
+		}
+	return {
+		scale: best.scale,
+		x: best.x * step,
+		y: best.y * step,
+		overlap: score,
 	}
-	if (!stray.length || stray.length > opaque * 0.03) return false
-	for (const i of stray) data[i * 4 + 3] = 0
-	return true
+}
+
+/**
+ * 把表情放回同样的大小和位置。
+ */
+export function registerToBase(
+	raster: RasterPixels,
+	base: RasterPixels,
+	{ scale, x: left, y: top }: Fit,
+): RasterPixels {
+	const { width, height } = base
+	const still =
+		Math.abs(scale - 1) < 0.002 && Math.abs(left) < 1 && Math.abs(top) < 1
+	if (still) return raster
+	const data = Buffer.alloc(width * height * 4)
+	const pixel = (u: number, v: number, c: number) =>
+		u < 0 || v < 0 || u >= width || v >= height
+			? 0
+			: raster.data[(v * width + u) * 4 + c]
+	for (let y = 0; y < height; y++)
+		for (let x = 0; x < width; x++) {
+			const at = (y * width + x) * 4
+			const u = (x - left) / scale
+			const v = (y - top) / scale
+			const u0 = Math.floor(u)
+			const v0 = Math.floor(v)
+			const fu = u - u0
+			const fv = v - v0
+			const weights = [
+				(1 - fu) * (1 - fv),
+				fu * (1 - fv),
+				(1 - fu) * fv,
+				fu * fv,
+			]
+			const alphas = [
+				pixel(u0, v0, 3),
+				pixel(u0 + 1, v0, 3),
+				pixel(u0, v0 + 1, 3),
+				pixel(u0 + 1, v0 + 1, 3),
+			].map((a, i) => a * weights[i])
+			const alpha = alphas[0] + alphas[1] + alphas[2] + alphas[3]
+			if (!alpha) continue
+			for (let c = 0; c < 3; c++)
+				data[at + c] = Math.round(
+					(pixel(u0, v0, c) * alphas[0] +
+						pixel(u0 + 1, v0, c) * alphas[1] +
+						pixel(u0, v0 + 1, c) * alphas[2] +
+						pixel(u0 + 1, v0 + 1, c) * alphas[3]) /
+						alpha,
+				)
+			data[at + 3] = Math.round(alpha)
+		}
+	return { ...raster, data }
+}
+
+/** 轮廓以基准为准：多出来的收掉，缺的用基准补上。 */
+export function followOutline({ data }: RasterPixels, base: RasterPixels) {
+	for (let i = 0; i < data.length; i += 4) {
+		const outline = base.data[i + 3]
+		const alpha = Math.min(data[i + 3], outline)
+		if (alpha === outline) {
+			data[i + 3] = alpha
+			continue
+		}
+		const cover = outline ? alpha / outline : 0
+		for (let c = 0; c < 3; c++)
+			data[i + c] = Math.round(
+				data[i + c] * cover + base.data[i + c] * (1 - cover),
+			)
+		data[i + 3] = outline
+	}
 }
 
 export function edgeContactCount(
@@ -126,102 +245,6 @@ export function edgeContactCount(
 		}
 	}
 	return count
-}
-
-function crownConnects(
-	raster: RasterPixels,
-	base: RasterPixels,
-	rows: number,
-): boolean {
-	const { width } = base
-	const visited = new Uint8Array(rows * width)
-	const connected: number[] = []
-	const visit = (x: number, y: number) => {
-		if (x < 0 || x >= width || y < 0 || y >= rows) {
-			return
-		}
-		const pixel = y * width + x
-		if (visited[pixel] || !base.data[pixel * 4 + 3]) {
-			return
-		}
-		visited[pixel] = 1
-		connected.push(pixel)
-	}
-	for (let x = 0; x < width; x++) {
-		if (!raster.data[(rows * width + x) * 4 + 3]) {
-			continue
-		}
-		for (let dx = -1; dx <= 1; dx++) {
-			visit(x + dx, rows - 1)
-		}
-	}
-	for (let i = 0; i < connected.length; i++) {
-		const x = connected[i] % width
-		const y = Math.floor(connected[i] / width)
-		for (let dy = -1; dy <= 1; dy++) {
-			for (let dx = -1; dx <= 1; dx++) {
-				visit(x + dx, y + dy)
-			}
-		}
-	}
-	return visited.every((seen, pixel) => seen || !base.data[pixel * 4 + 3])
-}
-
-export function restoreExpressionCrown(
-	raster: RasterPixels,
-	base: RasterPixels,
-): boolean {
-	const { width, height } = raster
-	const rows = Math.ceil(height * 0.005)
-	const reference = measureOpaqueBounds({ ...base, height: rows })
-	const margin = Math.ceil(width * 0.01)
-	if (
-		reference.top === 0 ||
-		reference.top >= rows ||
-		reference.right - reference.left > width * 0.05
-	) {
-		return false
-	}
-	const edited = measureOpaqueBounds({ ...raster, height: rows })
-	if (
-		edited.left < reference.left - margin ||
-		edited.right > reference.right + margin
-	) {
-		return false
-	}
-	const seamTolerance = Math.ceil(width * 0.003)
-	const covers = (source: RasterPixels, x: number) =>
-		source.data[(rows * width + x) * 4 + 3] >= 128
-	let overlaps = false
-	for (let x = 0; x < width; x++) {
-		const expected = covers(base, x)
-		const below = covers(raster, x)
-		if (expected && below) {
-			overlaps = true
-		}
-		if (expected === below) {
-			continue
-		}
-		let near = false
-		for (
-			let neighbor = Math.max(0, x - seamTolerance);
-			neighbor <= Math.min(width - 1, x + seamTolerance);
-			neighbor++
-		) {
-			if (covers(expected ? raster : base, neighbor)) {
-				near = true
-				break
-			}
-		}
-		if (!near) {
-			return false
-		}
-	}
-	if (!overlaps || !crownConnects(raster, base, rows)) {
-		return false
-	}
-	base.data.copy(raster.data, 0, 0, rows * width * 4)
-	return true
 }
 
 export function hasCheckerboardBackground({

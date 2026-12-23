@@ -19,7 +19,6 @@ export {
 	sourceImportId,
 } from './layout'
 export {
-	OMITTED_CHAPTER_PREFIX,
 	type OmittedLayoutChapter,
 	type OmittedLayoutLike,
 	type OmittedLayoutRange,
@@ -27,7 +26,7 @@ export {
 	omittedOriginalChapters,
 	projectOmittedSections,
 } from './omitted'
-export { readChapterParagraphs, SourceIndex } from './store'
+export { SourceIndex } from './store'
 export type {
 	IndexedParagraph,
 	SourceIndexParagraph,

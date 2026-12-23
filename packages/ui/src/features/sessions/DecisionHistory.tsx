@@ -1,10 +1,12 @@
 import type { CommandOutput, CrewProposalDto } from '@novelive/creator/contract'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
-import { Details } from '../../kit'
+import { Button, Details } from '../../kit'
 import s from './DecisionHistory.module.css'
+import { useSessions } from './host'
 
-export function DecisionHistory({
+function DecisionHistory({
 	result,
 	proposal,
 }: {
@@ -130,11 +132,12 @@ export function DecisionHistory({
 				</div>
 			)}
 			{reason && <div className={s.reason}>{reason}</div>}
-			{proposal.fields?.map(({ label, value }) => (
-				<div key={label}>
-					<strong>{display(label)}</strong> {display(value)}
-				</div>
-			))}
+			{!primary &&
+				proposal.fields?.map(({ label, value }) => (
+					<div key={label}>
+						<strong>{display(label)}</strong> {display(value)}
+					</div>
+				))}
 			{details.length > 3 ? (
 				<Details
 					size="compact"
@@ -145,6 +148,50 @@ export function DecisionHistory({
 			) : (
 				details.join('\n')
 			)}
+		</div>
+	)
+}
+
+/** 处理过的决定：选了什么、何时选的，以及去哪里看结果。 */
+export function DecisionResult({
+	result,
+	proposal,
+}: {
+	result: CommandOutput<'crew.decision'>
+	proposal: CrewProposalDto
+}) {
+	const { t } = useTranslation('sessions')
+	const go = useNavigate()
+	const { closeWork } = useSessions()
+	const { workId, decisionId, queue, resultRoute } = result
+	const entry = queue.entries.find((row) => row.workId === workId)
+	const held =
+		result.status === 'held' ||
+		(result.decision === 'approve' &&
+			result.status !== 'executed' &&
+			entry?.manualStop)
+	return (
+		<div data-testid="receipt">
+			<DecisionHistory result={result} proposal={proposal} />
+			<div className={s.outcome}>
+				{held && <span>{t('继续制作后执行')}</span>}
+				<Button
+					variant="ghost"
+					size="sm"
+					onClick={() => {
+						closeWork(workId)
+						go(
+							'/notification?' +
+								new URLSearchParams({
+									workId: resultRoute.workId,
+									decision: decisionId,
+								}),
+						)
+					}}
+				>
+					{t('查看结果')}
+				</Button>
+			</div>
 		</div>
 	)
 }

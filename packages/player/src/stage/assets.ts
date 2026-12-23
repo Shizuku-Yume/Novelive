@@ -102,7 +102,7 @@ export class AssetWindow {
 						}
 						texture = await acquire(url)
 					} catch (error) {
-						// 缺失或无法解码的素材按占位降级是产品功能（docs/player.md「需要处理章节」：
+						// 缺失或无法解码的素材按占位降级是产品功能（「需要处理章节」：
 						// 占位图也能游玩），播放不因单个素材中断；原因经上报口走播放边界的
 						// 可见渠道（PlayerPage 的 toast / 编辑器预览的错误态），不是静默吞掉。
 						// 同一素材只上报一次：占位条目每次 sync 都会重试（自愈），

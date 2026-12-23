@@ -10,10 +10,6 @@ export function withAgentWorkflow<T>(action: () => T, workflowId?: string): T {
 	)
 }
 
-export function agentWorkflowId(): string | undefined {
-	return workflows.getStore()
-}
-
 export type ModelAttemptTrace = {
 	attempt: number
 	status: string

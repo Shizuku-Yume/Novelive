@@ -20,10 +20,9 @@ import {
 	createCrewAppRuntime,
 } from '../../packages/creator/src/app'
 import type { EventEnvelope } from '../../packages/creator/src/contract'
-import type { CrewConfigLike } from '../../packages/creator/src/crew'
 import type { DomainProject } from '../../packages/creator/src/domain'
-import { bootstrapCrewProject } from '../../packages/creator/src/import/bootstrap'
 import { prepareVisualResult, proposalInput } from '../fixtures/crew-decisions'
+import { createCrewProject } from '../fixtures/crew-project'
 import { type Jsonish, scanDtoForLeaks } from './leak-scan'
 
 const SAMPLE_TXT = `第一章 雨夜初遇
@@ -41,28 +40,6 @@ const FIXED_WORK_ID = '11111111-2222-4333-8444-555555555555'
 const INTERNAL_WORDING_RE = /门禁|步骤表|流程调度|触发原因|无需人工干预|放行/u
 const NVS_MARKER_RE =
 	/^\s*scene\s+\S[^\n]*\n\s*source\s+\S|^\s*source\s+p\d{3,}|^\s*@[a-z]+(?:\s|$)|#\d{4}\b/mu
-
-function makeReadyCrewConfig(): CrewConfigLike {
-	return {
-		providers: [
-			{
-				id: 'p-main',
-				name: 'Main Relay',
-				baseUrl: 'https://relay.invalid/v1',
-				format: 'openai-completions',
-				compat: 'openai',
-				models: [
-					{ id: 'text-main', name: 'Text Main', kind: 'text', vision: true },
-					{ id: 'img-gen', name: 'Image Gen', kind: 'image' },
-				],
-			},
-		],
-		assignments: {
-			main: { providerId: 'p-main', modelId: 'text-main' },
-			image: { providerId: 'p-main', modelId: 'img-gen' },
-		},
-	}
-}
 
 function makeModel(
 	id = 'copy-test-model',
@@ -177,16 +154,14 @@ describe('agent-crew 创作者文案：确认卡/时间线/预览不含内部措
 	async function bootstrap(name: string, title: string) {
 		const sourcePath = join(scratchDir, `${name}.txt`)
 		await writeFile(sourcePath, SAMPLE_TXT, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder: join(scratchDir, `${name}-projects`),
 			projectDirName: name,
 			title,
 			workId: FIXED_WORK_ID,
 			preset: 'default',
-			config: makeReadyCrewConfig(),
 		})
-		if (!res.ok) throw new Error(`bootstrap 失败：${res.userMessage}`)
 		openProjects.push(res.project)
 		return res
 	}

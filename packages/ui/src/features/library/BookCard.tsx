@@ -3,6 +3,7 @@ import {
 	ChevronUp,
 	Clapperboard,
 	FolderOpen,
+	Library,
 	Play,
 	Share2,
 } from 'lucide-react'
@@ -10,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { actionLabel } from '../../format/action'
+import { chapterPrefix } from '../../format/chapter'
 import { display } from '../../format/display'
 import { humanizeError, localizedMessage } from '../../format/errors'
 import {
@@ -143,6 +145,7 @@ export function BookCard({
 	manage,
 }: {
 	book: Book
+	/** 系列里的第几部；没有系列标题的单部作品不给，改在详情里进系列总览。 */
 	part?: number
 	entry?: Entry
 	open: boolean
@@ -165,10 +168,14 @@ export function BookCard({
 	const work = selection(book)
 	const volumeLabel =
 		work.volumeTitle &&
+		(part || work.volumeTitle !== work.title) &&
 		[
 			work.volumeTitle,
-			t('第 {{index}} 部', { ns: 'series', index: part }),
-		].join(' · ')
+			part && t('第 {{index}} 部', { ns: 'series', index: part }),
+		]
+			.filter(Boolean)
+			.join(' · ')
+	const numbered = !data?.chapters.some((c) => chapterPrefix.test(c.title))
 	const doneCount = 'version' in book ? book.playableCount : book.published
 	useEffect(() => {
 		if (!open) return
@@ -378,6 +385,19 @@ export function BookCard({
 					<div className={s.tools}>
 						{!('version' in book) && book.project && (
 							<>
+								{part === undefined && (
+									<Button
+										icon={Library}
+										size="sm"
+										onClick={() =>
+											navigate(
+												`/series?work=${encodeURIComponent(book.workId)}`,
+											)
+										}
+									>
+										{t('系列总览', { ns: 'series' })}
+									</Button>
+								)}
 								<Button icon={Share2} size="sm" onClick={share}>
 									{t('导出与分享')}
 								</Button>
@@ -416,9 +436,14 @@ export function BookCard({
 									key={ch.chapterId}
 									className={s.chapterRow}
 									leading={
-										<span className={s.chapterNumber}>
-											{t('第 {{index}} 章', { ns: 'format', index: index + 1 })}
-										</span>
+										numbered && (
+											<span className={s.chapterNumber}>
+												{t('第 {{index}} 章', {
+													ns: 'format',
+													index: index + 1,
+												})}
+											</span>
+										)
 									}
 									title={ch.title}
 									trailing={

@@ -31,7 +31,7 @@ function decodeCursor(cursor: string | undefined): number {
 	return offset
 }
 
-export function readChapterParagraphs(
+function readChapterParagraphs(
 	body: string,
 	paragraphIds: readonly string[],
 ): SourceIndexParagraph[] {

@@ -7,12 +7,8 @@ import { reviewStepExecutor } from './review'
 import type { StepExecutor } from './types'
 import { writeStepExecutor } from './write'
 
-export {
-	buildOutlinePrompt,
-	checkStepExecutor,
-	hasPersistedOutline,
-} from './check'
-export { directStepExecutor } from './direct'
+export { checkStepExecutor } from './check'
+
 export {
 	assetRecordToPoolTask,
 	checkStepGate,
@@ -21,19 +17,12 @@ export {
 	computeStepInputHash,
 	computeWorkflowStepHash,
 	defaultAnchorForRole,
-	emitStepResult,
 	extractTextFromAssistantMessage,
 	findOrCreateAnchoredSession,
 } from './helpers'
-export {
-	defaultInspectAsset,
-	inspectStepExecutor,
-	runStyleVisualInspection,
-} from './inspect'
+export { runStyleVisualInspection } from './inspect'
 export {
 	defaultPaintAsset,
-	executeAssetBatch,
-	paintStepExecutor,
 	runSingleAsset,
 	runStyleVisualPaint,
 } from './paint'
@@ -41,12 +30,7 @@ export {
 	isChapterAlreadyPublishedAndSettled,
 	publishStepExecutor,
 } from './publish'
-export {
-	extractLatestReviewVerdict,
-	formatReviewRevisionPrompt,
-	type ReviewRoundOutcome,
-	reviewStepExecutor,
-} from './review'
+export type { ReviewRoundOutcome } from './review'
 export type {
 	CrewWorkflowSchedulerOptions,
 	DirectRoleChatInput,
@@ -62,8 +46,6 @@ export type {
 export {
 	type PreparedWriterExecution,
 	prepareWriterExecution,
-	runWriterRevision,
-	writeStepExecutor,
 } from './write'
 
 export function createDefaultStepExecutors(): StepExecutor[] {

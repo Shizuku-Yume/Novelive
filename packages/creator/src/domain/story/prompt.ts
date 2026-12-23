@@ -4,8 +4,8 @@ import type {
 	StoryNow,
 	StoryRole,
 } from '../../contract/story'
-import { characterText, examples, type SpokenLine, type World } from '../tavern'
 import type { StoryVocabulary } from './parse'
+import { characterText, examples, type SpokenLine, type World } from './world'
 
 type Scene = World['scenes'][number]
 export type StoryHooks = ReadonlyMap<string, { hook: string }>
@@ -14,7 +14,7 @@ const clip = (text: string, size: number) =>
 	text.length > size ? text.slice(-size) : text
 
 /** 剧本里这句话显示谁的名字。 */
-export const labelOf = (world: World, line: SpokenLine) =>
+const labelOf = (world: World, line: SpokenLine) =>
 	line.alias ??
 	world.bible.character.find((c) => c.id === line.speaker)?.name ??
 	line.speaker ??
@@ -228,9 +228,14 @@ export function turnPrompt({
 	const me = role.characterId ? bible.get(role.characterId) : undefined
 	const mine = vocabulary.cast.find((c) => c.id === role.characterId)
 	const lore = world.entries.filter(
-		(e) =>
-			!e.id.startsWith('character:') &&
-			(!e.keys.length || e.keys.some((k) => scan.includes(k))),
+		(e) => !e.keys.length || e.keys.some((k) => scan.includes(k)),
+	)
+	// 玩家和别人的关系跟着这一局走，这里只给其他人彼此的。
+	const here = new Map(people.map((c) => [c.id, c.name]))
+	const bonds = world.bible.relation.flatMap(({ from, to, description }) =>
+		here.has(from) && here.has(to)
+			? [`- ${here.get(from)}、${here.get(to)}：${description}`]
+			: [],
 	)
 	const name = role.name
 	const faces = vocabulary.cast.filter((c) => c.faces.length > 1)
@@ -245,15 +250,11 @@ ${people
 		const card = bible.get(c.id)
 		return `## ${c.name}（${c.id}）${c.alias && c.alias !== c.name ? `——此刻只知道叫「${c.alias}」` : ''}
 ${card ? characterText(card) : ''}
-${examples(world, c.id)
-	.replaceAll('{{char}}', c.name)
-	.replaceAll('{{user}}', '对方')
-	.replaceAll('<START>\n', '')
-	.slice(0, 500)}`
+${examples(world, c.id, c.name).slice(0, 500)}`
 	})
 	.join('\n\n')}
 
-# 世界
+${bonds.length ? `# 他们彼此的关系（按整本书写的，此刻还没发生的不要当成已经发生）\n${bonds.join('\n')}\n\n` : ''}# 世界
 ${lore.map((e) => `- ${e.content.replaceAll('\n', ' ').slice(0, 300)}`).join('\n')}
 
 ${earlier ? `# 前几卷（早已发生、已经了结的事，不要当成眼下的事重演）\n${earlier}\n\n` : ''}# 之前的场次（依次）

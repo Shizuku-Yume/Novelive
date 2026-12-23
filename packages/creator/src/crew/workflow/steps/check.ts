@@ -44,7 +44,7 @@ import type {
 	StepExecutor,
 } from './types'
 
-export function buildOutlinePrompt(
+function buildOutlinePrompt(
 	workId: string,
 	volumeId: string,
 	title: string,
@@ -100,7 +100,7 @@ async function screeningPrompt(
 }
 
 /** 大纲骨架和分卷摘要均已落盘且非空，才能打开目录确认卡。 */
-export async function hasPersistedOutline(
+async function hasPersistedOutline(
 	project: DomainProject,
 	volumeId: string,
 ): Promise<boolean> {

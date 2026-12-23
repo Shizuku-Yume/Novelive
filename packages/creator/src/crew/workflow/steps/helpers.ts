@@ -42,11 +42,7 @@ export function isPlainRecord(
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export {
-	canonicalizeValue,
-	computeStepInputHash,
-	hashUtf8,
-} from '../fingerprints'
+export { computeStepInputHash } from '../fingerprints'
 
 export function findOrCreateAnchoredSession(
 	project: DomainProject,

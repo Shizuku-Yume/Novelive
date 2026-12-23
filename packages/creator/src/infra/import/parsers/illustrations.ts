@@ -1,7 +1,7 @@
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js'
 import sharp from 'sharp'
 import { DocxImportError } from './docx'
-import type { EpubBook, EpubExtraction } from './epub'
+import type { EpubBook } from './epub'
 import { EpubImportError } from './errors'
 import { assertSafeZipEntries } from './paths'
 import type { ExtractedBook } from './types'
@@ -24,7 +24,7 @@ export interface IllustrationExtractionFinding {
 
 /** Thumbnails are generated for at most this many illustrations (document
  * order); every illustration is still extracted and selectable. */
-export const ILLUSTRATION_PREVIEW_LIMIT = 120
+const ILLUSTRATION_PREVIEW_LIMIT = 120
 
 export async function extractBookIllustrations(
 	bytes: Uint8Array,
@@ -147,35 +147,4 @@ export interface ScreeningImage {
 	png: Uint8Array
 	chapter: string | null
 	nearby: string
-}
-
-export async function decodeScreeningImages(
-	extraction: EpubExtraction,
-): Promise<ScreeningImage[]> {
-	const images: ScreeningImage[] = []
-	for (const location of extraction.book.illustrations) {
-		const chapter =
-			extraction.book.volumes[location.volume].chapters[location.chapter]
-		const paragraph = location.paragraph ?? 0
-		const nearby =
-			location.paragraph === undefined
-				? ''
-				: chapter.paragraphs
-						.slice(Math.max(0, paragraph - 1), paragraph + 2)
-						.join('\n')
-		const bytes = extraction.images.get(location.archivePath)
-		if (!bytes)
-			throw new EpubImportError(
-				'invalid_epub',
-				`Missing EPUB image: ${location.archivePath}`,
-			)
-		const png = await sharp(bytes).png().toBuffer()
-		images.push({
-			location,
-			png,
-			chapter: location.paragraph === undefined ? null : chapter.title,
-			nearby,
-		})
-	}
-	return images
 }

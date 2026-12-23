@@ -166,15 +166,7 @@ pnpm --filter @novelive/desktop run package:macos
 ## Documentation
 
 - [Changelog](./CHANGELOG.md) (new entries: English first, then Simplified Chinese)
-- [Product Overview](./docs/product.md) (Chinese)
-- [UX & Flows](./docs/ux.md) (Chinese)
-- [Creation Pipeline](./docs/creation-pipeline.md) (Chinese)
-- [Visual Pipeline](./docs/visuals.md) (Chinese)
-- [Work Format & Projects](./docs/work-format.md) (Chinese)
-- [Story Bible & Glossary](./docs/bible.md) (Chinese)
-- [Player](./docs/player.md) (Chinese)
-- [Architecture](./docs/architecture.md) (Chinese)
-- [Agent Runtime](./docs/agent-runtime.md) (Chinese)
+- [Work Format](./docs/work-format.md) (Chinese): the `.novelive` package and script language
 
 ## License
 

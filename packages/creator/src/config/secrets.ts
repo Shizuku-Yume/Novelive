@@ -2,7 +2,7 @@ import type { Config } from '../contract/config-schema'
 import { type ConfigCipher, isDecryptError } from './cipher'
 import { isLegacySealed, openLegacy } from './legacy-secrets'
 
-export function collectKeys(
+function collectKeys(
 	config: Config,
 	each: (apiKey: string, set: (next: string) => void) => void,
 ): Config {

@@ -7,13 +7,9 @@ import type {
 	ProviderModel,
 	TextSlot,
 } from '@novelive/creator/contract'
-import { msg, scoped } from '../i18n'
-
-const t = scoped('format')
 
 export const defaultImageQuality: MaskedConfig['models']['image']['quality'] =
 	'high'
-export const defaultImageMaxEdge: MaskedConfig['models']['image']['nativeMaxEdge'] = 1536
 
 export const textSlotOrder: readonly TextSlot[] = [
 	'fast',
@@ -69,17 +65,6 @@ export function modelDisplayName(model: ProviderModel): string {
 	return model.label?.trim() || model.name
 }
 
-export function hasLegacyModels(config: MaskedConfig): boolean {
-	if (config.providers.length > 0) return false
-	return (
-		Boolean(config.models.fast.model.trim()) ||
-		Boolean(config.models.main.model.trim()) ||
-		Boolean(config.models.writing.model.trim()) ||
-		Boolean(config.models.visual.model.trim()) ||
-		Boolean(config.models.image.model.trim())
-	)
-}
-
 export function findAssignedModel(
 	config: MaskedConfig,
 	slot: ModelSlot,
@@ -105,32 +90,6 @@ export function assignedSlotsForModel(
 	}
 	return slots
 }
-
-export function countConfiguredSlots(config: MaskedConfig): number {
-	let count = 0
-	for (const slot of ['fast', 'main', 'writing', 'visual', 'image'] as const) {
-		if (findAssignedModel(config, slot)) {
-			count++
-		} else if (config.models[slot].model.trim()) {
-			count++
-		}
-	}
-	return count
-}
-
-const formats = [
-	['openai-completions', msg('OpenAI 兼容')],
-	['openai-responses', 'OpenAI Responses'],
-	['anthropic-messages', msg('Anthropic 格式')],
-] as const
-
-export const formatLabel = (format: string) => {
-	const hit = formats.find(([name]) => name === format)?.[1]
-	return hit ? t(hit) : t('未知格式')
-}
-
-/** 接入点格式下拉选项（welcome 与设置共用） */
-export const formatOptions = formats
 
 // 带思考量的槽位仍依赖槽位分配，只有直接绑定的文本模型可独立用于创作。
 export function hasWorkingTextModel(

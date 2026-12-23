@@ -28,10 +28,6 @@ export type RedrawUpdate =
 
 const redrawUpdatePrefix = 'redraw-update\n'
 
-export function encodeRedrawUpdate(update: RedrawUpdate): string {
-	return redrawUpdatePrefix + JSON.stringify(update)
-}
-
 export function contentRevision(value: unknown): string {
 	return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
@@ -88,7 +84,7 @@ function latestIntent(db: DatabaseSync) {
 		WHERE path = ? ORDER BY rowid DESC LIMIT 1`)
 }
 
-export async function intentContent(
+async function intentContent(
 	project: AuditedFileProject,
 	{ path, content, ownerOnly }: FileWriteIntent,
 ): Promise<FileWriteIntent['content']> {
@@ -125,7 +121,7 @@ export async function intentContent(
 	return `${JSON.stringify(registry, null, '\t')}\n`
 }
 
-export async function materializeIntent(
+async function materializeIntent(
 	project: AuditedFileProject,
 	intent: FileWriteIntent,
 ): Promise<void> {

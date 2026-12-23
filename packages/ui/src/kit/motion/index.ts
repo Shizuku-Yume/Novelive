@@ -1,1 +1,1 @@
-export { useDelayedVisible, usePresence, useRetained } from './Motion'
+export { usePresence, useRetained } from './Motion'

@@ -33,11 +33,3 @@ export function isChapterLocked(
 ): boolean {
 	return project.locks.isLocked(chapterLockKey(workId, chapterId))
 }
-
-export function isAssetLocked(
-	project: DomainProject,
-	workId: string,
-	assetId: string,
-): boolean {
-	return project.locks.isLocked(assetLockKey(workId, assetId))
-}

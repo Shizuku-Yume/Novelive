@@ -33,7 +33,7 @@ export function resolvedChapterRanges(
 	return [{ start: chapter.start, end }]
 }
 
-export function suggestedLayout(
+function suggestedLayout(
 	structure: TxtStructure,
 	title: string,
 	language: string,

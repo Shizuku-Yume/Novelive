@@ -148,7 +148,7 @@ export function withSource(scene: Scene, sourceIds: string[]) {
 		),
 	}
 }
-export function withTitle(scene: Scene, title: string) {
+function withTitle(scene: Scene, title: string) {
 	return {
 		...scene,
 		title,
@@ -193,7 +193,7 @@ export function joinLines(lines: Line[], extra: Line[]) {
 		)
 	return result
 }
-export function options(editor: Editor) {
+function options(editor: Editor) {
 	return {
 		assets: editor.registry.entries,
 		paragraphIds: editor.chapter.paragraphs.map((p) => p.id),
@@ -271,10 +271,7 @@ export function parseMarks(body: string): {
 	}
 }
 
-export function serializeMarks(
-	text: string,
-	marks: readonly InlineMark[],
-): string {
+function serializeMarks(text: string, marks: readonly InlineMark[]): string {
 	if (!marks.length) return text
 	const ordered: OrderedMark[] = marks.map((m, order) => ({
 		...m,

@@ -32,18 +32,7 @@ export type StandardWorkflowStepId =
 	| 'chapter_paint'
 	| 'chapter_inspect'
 
-export const STANDARD_WORKFLOW_STEP_IDS: readonly StandardWorkflowStepId[] = [
-	'outline',
-	'first_chapter_visual',
-	'ch1_playtest',
-	'chapter_write',
-	'chapter_review',
-	'chapter_direct',
-	'chapter_paint',
-	'chapter_inspect',
-]
-
-export const CHAPTER_PIPELINE_STEP_IDS: readonly StandardWorkflowStepId[] = [
+const CHAPTER_PIPELINE_STEP_IDS: readonly StandardWorkflowStepId[] = [
 	'chapter_write',
 	'chapter_review',
 	'chapter_direct',

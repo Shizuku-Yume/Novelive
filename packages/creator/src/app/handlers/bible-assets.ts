@@ -33,6 +33,7 @@ import { bibleCitations } from '../../domain/source'
 import { receipt, refreshAssetPublications } from './assets'
 import { toBibleAssetDto } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
+import { continueMovedPictures } from './workflow'
 
 async function referenceDto(
 	ctx: CrewHandlerContext,
@@ -272,6 +273,7 @@ async function finishFormalWrite(
 			...(asset.cachePath ? { cachePath: asset.cachePath } : {}),
 		},
 	})
+	continueMovedPictures(ctx, project, asset.workId)
 	return {
 		asset,
 		currentContent: result.currentContent,
@@ -560,6 +562,7 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(input.workId)
 					const candidate = rejectCandidateByUser(project, input)
+					continueMovedPictures(ctx, project, input.workId)
 					return candidateDto(
 						ctx,
 						project,

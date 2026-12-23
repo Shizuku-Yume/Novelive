@@ -4,15 +4,12 @@ export type {
 	SpendQuoteOptions,
 } from '../infra/usage'
 export {
-	isResponsesTerminal,
 	quoteSpend,
-	requestedOutputTokens,
 	SpendBudgetError,
 } from '../infra/usage'
 export {
 	chapterImageBudget,
 	noteReplayedImage,
-	settledChapterImageBudget,
 } from './spend-ledger'
 
 import type { DatabaseSync } from 'node:sqlite'

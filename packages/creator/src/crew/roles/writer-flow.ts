@@ -38,7 +38,6 @@ import { alike, letterPairs, lettersOf } from '../alike'
 import { replaceDraft as applyDraftReplacements } from '../writer'
 import { earlierExtras, earlierStory } from './extras'
 
-export { applyDraftReplacements }
 export type WriterReplacementRule =
 	import('../../contract/config-schema').WriterReplacement
 
@@ -303,7 +302,7 @@ export function alignDraftSources(
 	}
 }
 
-export function parseDraftScenes(rawAssistantText: string): ParsedDraftScenes {
+function parseDraftScenes(rawAssistantText: string): ParsedDraftScenes {
 	const { text, strippedFences } = stripOuterCodeFences(rawAssistantText)
 	if (!text) {
 		return { scenes: [], strippedFences }

@@ -1,14 +1,8 @@
 import {
 	type BiblePatch,
-	type Character,
-	type ForeshadowingEntry,
 	formatVersion,
 	type GlossaryPatch,
-	type Location,
 	projectFiles,
-	type Relation,
-	type Style,
-	type TimelineEntry,
 } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
 import {
@@ -18,7 +12,7 @@ import {
 } from '../../domain/project'
 import { isFsError } from '../../fs-error'
 import type { Project } from '../../project'
-import { type Bible, readCommittedBible, validatePatch } from '../patch'
+import { type Bible, readCommittedBible } from '../patch'
 import { bibleRevision } from './index'
 import { fileFor } from './sources'
 
@@ -37,14 +31,6 @@ export type BiblePatchPayload =
 	  }
 
 type Kind = keyof Bible
-type Entry =
-	| Character
-	| Location
-	| Relation
-	| TimelineEntry
-	| ForeshadowingEntry
-	| Style
-	| GlossaryPatch[number]
 type Payload = BiblePatchPayload
 type MutableEntry = Record<string, unknown>
 type ConfirmInput = CommandInput<'bible.confirmBatch'>
@@ -55,7 +41,7 @@ type Category = NonNullable<ConfirmInput['category']>
  * 输出分类（复数）到设定集内部 kind（单数）的映射，与 patch-entry 共用。
  * 设定集文件按 kind 组织；契约面向创作者用分类名。
  */
-export const kindFor = {
+const kindFor = {
 	characters: 'character',
 	locations: 'location',
 	relations: 'relation',
@@ -64,70 +50,6 @@ export const kindFor = {
 	styles: 'style',
 	glossary: 'glossary',
 } as const satisfies Record<Category, string>
-
-export function prepareBiblePatch(
-	bible: Bible,
-	payload: Payload,
-	chapters: ReadonlySet<string>,
-) {
-	const patch = payload.kind === 'bible' ? payload.changes : []
-	const scoped = patch.find(
-		(change) => change.op !== 'none' && change.observedChapter,
-	)
-	if (scoped)
-		throw new Error(
-			`此候选限定于章节 ${scoped.observedChapter}，暂不支持按章应用；仅可拒绝，不能覆盖全局设定。`,
-		)
-	validatePatch(
-		bible,
-		patch,
-		payload.kind === 'glossary' ? payload.changes : [],
-		chapters,
-		chapters,
-		false,
-	)
-	const after = structuredClone(bible)
-	const touched = new Set<Kind>()
-	const changes =
-		payload.kind === 'bible'
-			? payload.changes
-			: payload.changes.map((entry) => ({
-					kind: 'glossary' as const,
-					op: 'update' as const,
-					entry,
-				}))
-	for (const { kind, op, entry } of changes) {
-		if (op === 'none') continue
-		touched.add(kind)
-		const entries = after[kind] as Entry[]
-		const index = entries.findIndex(({ id }) => id === entry.id)
-		if (op === 'delete') {
-			if (index >= 0) entries.splice(index, 1)
-			continue
-		}
-		let confirmed: Entry
-		if (kind === 'character') {
-			const { conflict: _, ...fields } = entry
-			confirmed = {
-				...fields,
-				aliases: entry.aliases ?? after.character[index]?.aliases ?? [],
-				status: 'confirmed',
-			}
-		} else {
-			const { conflict: _, ...fields } = entry
-			confirmed = { ...fields, status: 'confirmed' }
-		}
-		if (index >= 0) entries[index] = confirmed
-		else entries.push(confirmed)
-	}
-	const remaining = (Object.keys(after) as Kind[]).flatMap((kind) =>
-		kind === 'glossary'
-			? []
-			: after[kind].map((entry) => ({ kind, op: 'update', entry })),
-	) as BiblePatch
-	validatePatch(after, remaining, after.glossary, chapters, chapters, false)
-	return { after, touched }
-}
 
 /**
  * 条目「未决冲突」的判定：这部作品当前卷下存在未处置（pending）的设定/术语
@@ -139,7 +61,7 @@ export function prepareBiblePatch(
  * 恢复可确认；synthesis.json 里的冲突记录是历史快照、不随处置变化，不能作为
  * 判定来源。
  */
-export async function pendingConflictTargets(
+async function pendingConflictTargets(
 	project: Project,
 	workId: string,
 	volumeId: string,

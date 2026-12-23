@@ -1,8 +1,5 @@
 import type { ExtractedBook } from '../../contract/import'
-import {
-	extractBookIllustrations,
-	ILLUSTRATION_PREVIEW_LIMIT,
-} from '../../infra/import'
+import { extractBookIllustrations } from '../../infra/import'
 import type { Project } from '../../project'
 
 export interface WizardIllustration {
@@ -22,8 +19,6 @@ export interface StoredIllustration extends WizardIllustration {
 export interface IllustrationImportFinding {
 	note: string
 }
-
-export { ILLUSTRATION_PREVIEW_LIMIT }
 
 export async function importIllustrations(
 	project: Project,

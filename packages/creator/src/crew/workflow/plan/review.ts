@@ -104,7 +104,7 @@ function resultForVisual(
 		kind: style ? 'style' : 'outfit',
 		manual,
 		label: style
-			? '首章视觉与画风定调'
+			? '主视觉与画风'
 			: workAssetLabel(project, asset.workId, `${characterId}/${outfitId}`),
 		summary: flagged
 			? '监修对这些候选仍有意见，已附在图旁。可以直接选用一张，也可以退回重画。'

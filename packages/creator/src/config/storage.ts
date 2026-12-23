@@ -14,7 +14,7 @@ import { isFsError } from '../fs-error'
 import { type ConfigCipher, isDecryptError } from './cipher'
 import { fileContainsLegacySecrets, mapKeys, migrateKeys } from './secrets'
 
-export async function backupEntries(userData: string): Promise<string[]> {
+async function backupEntries(userData: string): Promise<string[]> {
 	try {
 		return (await readdir(userData)).filter((entry) =>
 			entry.startsWith('config.json.bak-'),

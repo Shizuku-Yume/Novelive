@@ -89,7 +89,7 @@ function serializeCanonical(value: unknown, seen: WeakSet<object>): string {
 	}
 }
 
-export function canonicalArgsKey(value: unknown): string {
+function canonicalArgsKey(value: unknown): string {
 	return serializeCanonical(value, new WeakSet())
 }
 
@@ -117,9 +117,7 @@ function buildToolLoopStallError(
 	})
 }
 
-export function createToolLoopGuard(
-	options?: StallGuardOptions,
-): ToolLoopGuard {
+function createToolLoopGuard(options?: StallGuardOptions): ToolLoopGuard {
 	const repeatToolThreshold = Math.max(
 		1,
 		options?.repeatToolThreshold ?? DEFAULT_REPEAT_TOOL_THRESHOLD,
@@ -258,7 +256,7 @@ export function createToolLoopGuard(
 	return { recordToolCall, reset }
 }
 
-export function detectTextRepetition(
+function detectTextRepetition(
 	text: string,
 	options?: {
 		minUnitChars?: number

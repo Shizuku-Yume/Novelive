@@ -16,7 +16,7 @@ function endpoint({ role, sessionId }: SessionRecord) {
 
 // Only for an actual start; proposals and reports use their existing sync receipts.
 // Both timelines are updated together. No Pi message is appended.
-export function recordHandoff(
+function recordHandoff(
 	project: DomainProject,
 	fromSessionId: string,
 	toSessionId: string,

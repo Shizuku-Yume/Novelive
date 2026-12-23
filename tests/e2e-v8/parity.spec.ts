@@ -2,7 +2,7 @@ import { ok } from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
-import { recordW3, verifyW3Shots } from './support/parity-evidence'
+import { recordW3 } from './support/parity-evidence'
 import { callCreator, publishV8Chapter } from './support/project'
 import { namedButton, renderAudit, visit } from './support/render-audit'
 import { setTheme, V8_THEMES, waitFontsAndImages } from './support/shoot'
@@ -476,10 +476,3 @@ for (const mode of ['normal', 'reduced'] as const) {
 		)
 	})
 }
-
-test('W3 S02 · 逐个验证 88 组 × 三档 × 亮暗实拍 PNG', async () => {
-	const dir = process.env.NL_SHOTS_DIR
-	if (!dir)
-		return test.skip(true, 'S02 专项检查需要 NL_SHOTS_DIR 中已有 47 全套截图')
-	await verifyW3Shots(dir)
-})

@@ -93,32 +93,6 @@ export async function openChapter(book: Book, chapterId: string) {
 		chapterId,
 	}).promise
 }
-export async function shareBook(book: LibraryWork) {
-	const host = window.novelive.host.share
-	if (!book.project || !host || !window.novelive.pickPackageDestination)
-		throw new Error('Share unavailable')
-	const preview = await host.call({
-		operation: 'previewExport',
-		projectRoot: book.project.directory,
-		scope: {
-			level: 'work',
-			workId: book.workId,
-			volumeId: book.project.volumeId,
-		},
-		includeSource: false,
-	})
-	if (!preview.ok) throw new Error(preview.error.code)
-	const destination = await window.novelive.pickPackageDestination(book.title)
-	if (!destination) return false
-	const saved = await host.call({
-		operation: 'export',
-		manifestId: preview.result.manifestId,
-		destination,
-		operationId: crypto.randomUUID(),
-	})
-	if (!saved.ok) throw new Error(saved.error.code)
-	return true
-}
 export async function relocate(workId: string) {
 	const directory = await window.novelive.pickFolder()
 	if (directory)

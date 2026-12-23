@@ -19,11 +19,10 @@ const figure = (...boxes: [number, number, number, number][]) =>
 const check = async (input: Buffer, base: Buffer) =>
 	runDeterministicImageChecks(input, size, {
 		transparent: true,
-		variant: false,
 		base,
 	})
 
-it('表情只和基准比对齐：基准顶到两侧时照画算合格，画外杂线清掉，画小了退回', async () => {
+it('表情以基准的轮廓为准：画外杂线清掉，稍微画小画偏放回原位，差太多退回', async () => {
 	const base = await figure([0, 60, 200, 240])
 	const lined = await check(
 		await figure([0, 60, 200, 240], [0, 0, 2, 50]),
@@ -35,8 +34,20 @@ it('表情只和基准比对齐：基准顶到两侧时照画算合格，画外�
 		.raw()
 		.toBuffer({ resolveWithObject: true })
 	expect(data[3]).toBe(0)
+
+	const alpha = async (image: Buffer) =>
+		(await sharp(image).extractChannel('alpha').raw().toBuffer()).toString(
+			'base64',
+		)
+	const person = await figure([60, 40, 80, 60], [30, 100, 140, 200])
+	const shifted = await check(
+		await figure([65, 48, 76, 57], [36, 105, 133, 195]),
+		person,
+	)
+	if (!shifted.ok) throw new Error(shifted.issue)
+	expect(await alpha(shifted.png)).toBe(await alpha(person))
 	expect(await check(await figure([40, 100, 120, 200]), base)).toMatchObject({
 		ok: false,
-		issue: expect.stringContaining('对不齐'),
+		issue: expect.stringContaining('对不上'),
 	})
 })

@@ -45,7 +45,6 @@ import { chapterAssetIds } from '../../domain/board'
 import { resolveAssetAnchor } from '../../domain/sessions'
 import {
 	CREW_TOOL_DISPLAY_OPTIONS,
-	inferAssetKindFromId,
 	resolveCardDisplayText,
 	sanitizeFocus,
 	sessionActivity,
@@ -54,12 +53,7 @@ import {
 import { toolActivity } from './tool-activity'
 import type { CrewHandlerContext } from './types'
 
-export {
-	CREW_TOOL_DISPLAY_OPTIONS,
-	inferAssetKindFromId,
-	resolveCardDisplayText,
-	stripRawErrorFromCard,
-}
+export { CREW_TOOL_DISPLAY_OPTIONS }
 
 export const IMAGE_EXT_TO_MIME: Record<string, ImageContent['mimeType']> = {
 	'.png': 'image/png',

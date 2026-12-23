@@ -18,7 +18,6 @@ export {
 	visualSelection,
 } from './oral'
 export {
-	checkBinding,
 	conflict,
 	payloadFor,
 	proposalFor,

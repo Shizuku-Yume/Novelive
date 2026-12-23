@@ -5,7 +5,7 @@ export {
 	type UsageScope,
 	usageContext,
 } from './context'
-export { estimateTokens, reserveTokenFields } from './reservation'
+
 export { observeUsage } from './spend-observe'
 export {
 	cap,
@@ -13,7 +13,6 @@ export {
 	object,
 	quoteSpend,
 	type RunBudget,
-	requestedOutputTokens,
 	SpendBudgetError,
 	type SpendGuard,
 	type SpendModelBilling,

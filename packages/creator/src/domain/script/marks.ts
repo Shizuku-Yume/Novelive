@@ -12,7 +12,7 @@ export type ProposedMark = {
 
 export type MarkSuggestion = ProposedMark & { id: string }
 
-export const markProposalKind = 'custom-mark'
+const markProposalKind = 'custom-mark'
 const RESERVED_MARKS = new Set<string>([
 	...builtInMarks,
 	'wait',
@@ -27,7 +27,7 @@ type MarkProjectReader = {
 	read<T>(file: ProjectDocument<T>): Promise<T>
 }
 
-export function isReservedMarkName(name: string): boolean {
+function isReservedMarkName(name: string): boolean {
 	return RESERVED_MARKS.has(name)
 }
 

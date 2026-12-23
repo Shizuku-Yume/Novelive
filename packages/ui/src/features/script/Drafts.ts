@@ -104,7 +104,7 @@ export function applied(at: Position) {
 
 // Rebase only independent stable text and portrait fields. A structural collision or
 // changing the very same field always comes back for explicit comparison.
-export function rebase(base: Scene[], current: Scene[], ours: Scene[]) {
+function rebase(base: Scene[], current: Scene[], ours: Scene[]) {
 	if ([current, ours].some((pair) => pair.length !== base.length)) return
 	const merged: Scene[] = []
 	for (const [i, prev] of base.entries()) {

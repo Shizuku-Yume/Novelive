@@ -1,13 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 import {
-	DOMAIN_DB_VERSION,
 	DomainProjectError,
 	openDomainDatabase,
 	type WorkStatus,
 } from '../domain/project'
 import { ProjectError } from './error'
-
-export const projectDatabaseVersion = DOMAIN_DB_VERSION
 
 export function openProjectDatabase(path: string, create: boolean) {
 	try {

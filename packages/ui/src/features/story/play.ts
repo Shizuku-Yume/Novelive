@@ -17,7 +17,6 @@ import {
 	type Cursor,
 	enter,
 	leave,
-	newRun,
 	onStage,
 	type Run,
 	record,
@@ -90,6 +89,10 @@ export class Play {
 	/** 模型正在写，而写好的都已经看完。 */
 	waiting = false
 	busy = false
+	/** 每个人眼下该是什么表情。 */
+	private readonly moods = new Map<string, string>()
+	private readonly sketched = new Set<string>()
+	private sketching = Promise.resolve()
 	/** 正在画什么；没在画时是空的。 */
 	painting = ''
 	error: unknown
@@ -532,6 +535,51 @@ export class Play {
 		)
 	}
 
+	/** 补画的人缺这副表情时先用常态，同时照他的立绘画一张，画好自动换上。 */
+	private expression(characterId: string, face: string) {
+		this.moods.set(characterId, face)
+		const id = `${characterId}/story/${face}`
+		const { assets } = this.o.world
+		const neutral = `${characterId}/story/neutral`
+		if (!assets.some((a) => a.id === neutral))
+			return this.portraitOf(characterId, face)
+		if (assets.some((a) => a.id === id)) return id
+		if (!this.sketched.has(id)) {
+			this.sketched.add(id)
+			this.sketching = this.sketching.then(() =>
+				this.sketchFace(characterId, face),
+			)
+		}
+		return neutral
+	}
+
+	private async sketchFace(characterId: string, face: string) {
+		if (this.closed) return
+		const { run } = this
+		try {
+			const picture = await api.paint({
+				...this.o.work,
+				target: { kind: 'face', characterId, face },
+				role: run.role,
+				beats: [],
+				now: told(run, this.nameOf).now,
+				looks: [],
+			})
+			this.o.world.assets.push(picture)
+			this.o.picture(picture)
+			const { stage } = this.state
+			const here = onStage(stage).find((c) => c.characterId === characterId)
+			const sprite = here && stage.sprites[here.slot]
+			if (this.closed || !sprite || this.moods.get(characterId) !== face) return
+			sprite.assetId = picture.id
+			this.draw([fade('face', picture.id)])
+			this.save()
+		} catch (error) {
+			// 少一副表情不影响往下玩，常态立绘照用，这次不再重画。
+			console.warn('Story expression was not drawn', error)
+		}
+	}
+
 	private apply(
 		step: Exclude<StoryStep, { type: 'say' }>,
 		actions: CompiledAction[],
@@ -560,7 +608,7 @@ export class Play {
 				actions.push(fade('hide'))
 				return
 			case 'face': {
-				const asset = this.portraitOf(step.characterId, step.face)
+				const asset = this.expression(step.characterId, step.face)
 				const here = onStage(stage).find(
 					(c) => c.characterId === step.characterId,
 				)
@@ -792,5 +840,3 @@ export class Play {
 		for (const view of this.views.values()) view.waiting?.()
 	}
 }
-
-export { newRun }

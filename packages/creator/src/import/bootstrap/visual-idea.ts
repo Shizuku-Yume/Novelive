@@ -2,13 +2,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { ImportFailureError } from '../../app/import-errors'
 import { isFsError } from '../../fs-error'
-import type {
-	IllustrationCropIndex,
-	VisualIdea,
-	VisualIdeaUploadClassification,
-	VisualIdeaUploadKind,
-	WizardReport,
-} from './types'
+import type { VisualIdea, WizardReport } from './types'
 
 const referenceTypes = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 
@@ -20,7 +14,7 @@ const referenceTypes = new Set(['.png', '.jpg', '.jpeg', '.webp'])
  * 由 selectedIllustrations 现算、不属上传，按命名剔除后剩下的才是
  * 创作者上传——不迁移这批图等于把旧工程创作者给的参考图静默丢掉。
  */
-export function visualIdeaReferences(report: WizardReport): string[] {
+function visualIdeaReferences(report: WizardReport): string[] {
 	return [
 		...new Set([
 			...(report.visualIdea?.references ?? []),
@@ -47,13 +41,13 @@ export function reportVisualIdea(report: WizardReport): VisualIdea {
 /** 视觉想法参考图的工程内落点：`source/references/visual-NN.<ext>`。
  * 与插图副本（`illustration-N.png`）和旧上传（`NN.ext`）命名错开，
  * 下游按清单成员关系分类，不靠文件名猜。 */
-export function visualReferencePath(index: number, extension: string) {
+function visualReferencePath(index: number, extension: string) {
 	return `source/references/visual-${String(index + 1).padStart(2, '0')}${extension}`
 }
 
 /** 判断一个 visualIdea 参考路径是否已经在工程内（恢复向导重新核对时
  * 已入库的参考图不再复制一遍）。 */
-export const isStoredVisualReference = (path: string) =>
+const isStoredVisualReference = (path: string) =>
 	path.startsWith('source/references/')
 
 /** 同一参考图路径的判定（名单去重）：逐字相同，或同一本机文件的不同
@@ -63,41 +57,6 @@ function sameVisualReference(a: string, b: string) {
 	if (a === b) return true
 	if (isStoredVisualReference(a) || isStoredVisualReference(b)) return false
 	return resolve(a) === resolve(b)
-}
-
-/**
- * Classify one visual-idea upload from the crop index (spec「导入向导的
- * 视觉想法」): recognizing any known bible character (regardless of `major`
- * or first-seen volume) marks it as `'character'`, a monochrome image with
- * no recognized characters marks it as `'mono'` (excluded from style), and
- * any remaining colour or unindexed image is `'style'`.
- */
-export function classifyVisualIdeaUpload(
-	path: string,
-	cropIndex: IllustrationCropIndex | undefined,
-): VisualIdeaUploadKind {
-	const entry = cropIndex?.illustrations.find(({ id }) => id === path)
-	if (entry && entry.sightings.length > 0) return 'character'
-	if (entry?.colorMode === 'mono') return 'mono'
-	return 'style'
-}
-
-/** Partition visual-idea uploads into style references, character
- * references, and monochrome non-style images using the crop index. */
-export function classifyVisualIdeaUploads(
-	references: readonly string[],
-	cropIndex: IllustrationCropIndex | undefined,
-): VisualIdeaUploadClassification {
-	const style: string[] = []
-	const character: string[] = []
-	const mono: string[] = []
-	for (const path of references) {
-		const kind = classifyVisualIdeaUpload(path, cropIndex)
-		if (kind === 'character') character.push(path)
-		else if (kind === 'mono') mono.push(path)
-		else style.push(path)
-	}
-	return { style, character, mono }
 }
 
 export async function stageVisualIdeaUploads(

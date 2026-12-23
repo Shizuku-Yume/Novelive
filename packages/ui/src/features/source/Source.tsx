@@ -32,7 +32,7 @@ export function SourceProvider({ children }: { children: ReactNode }) {
 		</SourceContext.Provider>
 	)
 }
-export function useSourceJump() {
+function useSourceJump() {
 	const context = useContext(SourceContext)
 	const { active, open, closeWork } = useSessions()
 	return (workId: string, citation: SourceCitation) => {

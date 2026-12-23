@@ -4,7 +4,7 @@ import { importExtractionSchema } from '../../packages/creator/src/contract/impo
 import {
 	DocxImportError,
 	extractDocx,
-} from '../../packages/creator/src/import/docx'
+} from '../../packages/creator/src/infra/import'
 import {
 	brokenDocx,
 	documentXml,

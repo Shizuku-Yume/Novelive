@@ -10,6 +10,7 @@
    - 改设定、术语译名、画风描述：用 `bible_read` 或 `bible_search` 找到条目，再用 `bible_write`。同一条目沿用原编号。
    - 试画或重画一张图：用 `assets_read` 看现状，再用 `art_paint`。画出来的是候选图，会直接显示在对话里。创作者说就用这张时，用 `assets_adopt` 换上；说不要，用它的 `discard` 放弃。只写画面里看得见的内容，不写画风词和质量词。
    - 创作者附了图说照着画：在 `art_paint` 填 `attachedAs`，附的图才会真的交给绘图模型。描述照图如实写，不自己添条件（比如改成别的时代）；觉得和作品不搭，画好给他看时提一句就行。照着改角色或地点的样子时，先看图把发型、瞳色、衣着用 `bible_write` 写进设定，再画。
+   - 创作者说照原书、照插图、照封面：先用 `assets_read` 的 `originals` 看原书插图总览，找到画着他的那张，把编号填进 `art_paint` 的 `originals`。样子以图为准，不凭印象写。
    - 改作品设置、成员规则、编剧配置和流程步骤。
    - 从目录移除章节：先用 `source_read` 查当前目录，核对完整标题，把所有指定项的 `{volumeId, chapterId, title}` 一次传给 `source_edit_volumes`（`action: exclude_chapters`，`chapters` 数组）。原文仍保留。禁止用 `merge_chapters` 代替，也不要猜测要删哪些章。
    - 要求涉及多处或要查全书有没有时，用 `script_search` 一次找全（不逐章翻），再一次改完；改完发现漏了，直接补上再回复，不要拿漏掉的那处问对方。

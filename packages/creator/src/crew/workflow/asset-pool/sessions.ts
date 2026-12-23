@@ -9,7 +9,7 @@ import type {
 	AssetPoolTask,
 } from './types'
 
-export function resolveAssetSessionAnchor(
+function resolveAssetSessionAnchor(
 	task: AssetPoolTask,
 	workId: string,
 ): AssetPoolSessionAnchor {

@@ -71,7 +71,7 @@ function sameUnreadable(
  * 一拍都不动。长度变化时按 key 对齐旧行：新增 / 移除一部作品不连带
  * 其余行的引用。
  */
-export function reconcileLibraryRows<T>(
+function reconcileLibraryRows<T>(
 	previous: readonly T[],
 	next: readonly T[],
 	equal: (a: T, b: T) => boolean,

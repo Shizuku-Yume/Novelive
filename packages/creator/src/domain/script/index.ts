@@ -15,7 +15,6 @@ export { applyHunks } from './hunks'
 export {
 	assetLockKey,
 	chapterLockKey,
-	isAssetLocked,
 	isChapterLocked,
 	withAssetWriteLock,
 	withChapterWriteLock,
@@ -23,9 +22,7 @@ export {
 export {
 	discardAcceptedMarks,
 	discardMark,
-	isReservedMarkName,
 	type MarkSuggestion,
-	markProposalKind,
 	type ProposedMark,
 	pendingMarks,
 	prepareMarkSuggestions,

@@ -82,17 +82,14 @@ const genderLabels: Record<Gender, string> = {
 const spriteConversionLighting =
 	'Light the character with even, neutral light from the front, with no strong directional shadows or colored cast, so the sprite sits naturally on any background.'
 
-export function convertSpritePrompt(
-	locator: string,
-	retryNote?: string,
-): string {
+function convertSpritePrompt(locator: string, retryNote?: string): string {
 	const base = `Image 1 is the source illustration. Redraw ${locator} from Image 1 as a standing character sprite of the same character. Keep the character exactly as in Image 1: face, hairstyle, hair and eye color, outfit, accessories and every design detail, including small ornaments, lace, trims and patterns; draw any part of the outfit that Image 1 hides so it matches the visible parts. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, highlights, the way eyes and hair are rendered, color saturation and level of detail. Do not simplify, restyle or redesign anything. The character stands on their own feet in a natural standing pose facing the viewer: remove the chair, furniture, wall or anything else the character sits on, kneels on or leans against, every object the character holds, and the whole scene around the character. ${spriteConversionLighting} Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. ${spriteMargins} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
 	return retryNote
 		? `${base} Fix these issues from the previous attempt: ${retryNote}`
 		: base
 }
 
-export function convertScenePrompt(retryNote?: string): string {
+function convertScenePrompt(retryNote?: string): string {
 	const base =
 		'Image 1 is the source background illustration. Redraw the exact same place from Image 1 as a 16:9 empty background. Keep the location, architecture, furniture, props, time of day, weather, lighting, color palette and composition from Image 1, extending the surroundings naturally to the left and right edges if needed to fill the 16:9 canvas. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, brushwork, perspective and level of detail. Do not simplify, restyle or redesign anything. Remove all people and characters from the scene, filling in what is behind them naturally.'
 	return retryNote
@@ -100,7 +97,7 @@ export function convertScenePrompt(retryNote?: string): string {
 		: base
 }
 
-export function convertCgPrompt(retryNote?: string): string {
+function convertCgPrompt(retryNote?: string): string {
 	const base =
 		'Image 1 is the source illustration. Redraw the exact same picture from Image 1 as a 16:9 full scene illustration. Keep every character (face, hairstyle, outfit, pose, expression), object, background, lighting, color palette and overall composition from Image 1, extending the surroundings naturally to the left and right edges if needed to fill the 16:9 canvas. Keep the drawing exactly as in Image 1: line weight and line color, coloring, shading, highlights, brushwork and level of detail. Do not simplify, restyle or redesign anything.'
 	return retryNote

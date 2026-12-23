@@ -22,12 +22,9 @@ export function createArtTools(ctx: ArtToolsContext): CrewTool[] {
 }
 
 export type { AssetsAdoptDetails } from './adopt'
-export { mergeSynonymousExpressions } from './directives'
+
 export { depictedCharacters, designReference, mentions } from './figures'
 export {
-	ART_FINISH_SENTENCE,
-	ART_SPRITE_LIGHTING,
-	ART_SPRITE_MARGINS,
 	buildAppearanceLock,
 	buildColorLock,
 	compileArtPrompt,

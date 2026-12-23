@@ -49,6 +49,10 @@ import type {
 	BibleCollectionName,
 	BibleEntryByCollection,
 } from '../../domain/bible'
+import {
+	illustrationFiles,
+	type OriginalPicture,
+} from '../../domain/illustrations'
 import type {
 	AssetRecord,
 	CrewRole,
@@ -68,10 +72,11 @@ type Projection = (
 	details: Record<string, unknown>,
 	context: Context,
 ) => Activity | undefined
+type Picture = AssetRecord | AssetCandidate | OriginalPicture
 type Context = {
 	chapter: (id: string) => string
 	asset: (id: string) => string
-	image?: (row: Row, asset: AssetRecord | AssetCandidate) => void
+	image?: (row: Row, asset: Picture) => void
 	candidate: (id: string) => AssetCandidate | undefined
 }
 const row = (
@@ -244,7 +249,14 @@ function readBible(d: BibleReadDetails, c: Context): View {
 }
 
 type Assets = {
-	action: 'list' | 'search' | 'look' | 'list_candidates' | 'list_styles'
+	action:
+		| 'list'
+		| 'search'
+		| 'look'
+		| 'originals'
+		| 'list_candidates'
+		| 'list_styles'
+	originals?: OriginalPicture[]
 	styles?: CrewStyleSummary[]
 	assets: AssetRecord[]
 	candidates?: AssetCandidate[]
@@ -285,6 +297,17 @@ function assets(d: Assets, c: Context): View {
 			rows,
 		}
 	}
+	const originals = (d.originals ?? []).map((original) => {
+		const result = row(original.id, original.chapterTitle)
+		c.image?.(result, original)
+		return result
+	})
+	if (d.action === 'originals')
+		return {
+			layout: originals.length ? 'media' : 'list',
+			title: `查看原书插图 · ${originals.length} 张`,
+			rows: originals,
+		}
 	const rows = d.assets.map((asset) => {
 		const { metadata, kind } = asset
 		const name = c.asset(asset.assetId)
@@ -321,6 +344,7 @@ function assets(d: Assets, c: Context): View {
 		c.image?.(result, candidate)
 		rows.push(result)
 	}
+	rows.push(...originals)
 	if (d.action === 'look')
 		return { layout: 'media', title: `看图 · ${rows.length} 张`, rows }
 	return {
@@ -893,7 +917,20 @@ export function activityImages(
 	copy: CrewHandlerContext['copyProjectImageToCache'],
 ) {
 	const pending: Promise<void>[] = []
-	function add(row: Row, item: AssetRecord | AssetCandidate) {
+	const load = (row: Row, path: string) =>
+		pending.push(
+			copy(project, path).then((cached) => {
+				if (cached) row.cachePath = cached
+			}),
+		)
+	function add(row: Row, item: Picture) {
+		if ('source' in item) {
+			const file = illustrationFiles(project, workId).get(
+				item.source.illustrationId,
+			)
+			if (file) load(row, file.cachePath)
+			return
+		}
 		const isCandidate = 'candidateId' in item
 		const stored = isCandidate
 			? getAssetCandidate(project, item.candidateId)
@@ -906,11 +943,7 @@ export function activityImages(
 			stored.currentContent?.contentId !== item.currentContent?.contentId
 		)
 			return
-		pending.push(
-			copy(project, stored.filePath).then((path) => {
-				if (path) row.cachePath = path
-			}),
-		)
+		load(row, stored.filePath)
 	}
 	return { add, load: () => Promise.all(pending) }
 }

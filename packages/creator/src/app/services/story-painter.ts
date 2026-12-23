@@ -4,6 +4,7 @@ import type { CommandInput } from '../../contract'
 import { compileArtPrompt, runDeterministicImageChecks } from '../../crew/tools'
 import { DomainProjectError } from '../../domain/project'
 import {
+	guestFaces,
 	parsePicture,
 	personPrompt,
 	picturePrompt,
@@ -94,6 +95,53 @@ export async function paintStory(
 		return { id, kind: 'location' as const }
 	}
 
+	if (target?.kind === 'face') {
+		const { characterId, face } = target
+		const person = (await shelf.extras()).people[characterId]
+		const cue = guestFaces[face]
+		if (!person || !cue)
+			throw new DomainProjectError('not_found', '这个人没有可以换的表情。')
+		const base = await shelf.readFile(shelf.pictureFile(characterId))
+		let issue = ''
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const checked = await runDeterministicImageChecks(
+				await draw({
+					prompt: compileArtPrompt({
+						kind: 'expression',
+						description: person.name,
+						style,
+						slots: {
+							subject: person.name,
+							pose: 'fixed',
+							mood: '',
+							expressionCue: cue,
+						},
+						references: [{ path: '', role: 'identity', label: person.name }],
+						retryNote: issue,
+					}),
+					references: [base],
+					transparent: true,
+				}),
+				portraitSize,
+				{
+					transparent: true,
+					base: await sharp(base).png().toBuffer(),
+				},
+			)
+			if (checked.ok) {
+				await save(`${characterId}-${face}`, checked.png)
+				// 画的这会儿可能又补画了别人，画完再读一遍。
+				const extras = await shelf.extras()
+				const { faces = [] } = extras.people[characterId]
+				extras.people[characterId].faces = [...new Set([...faces, face])]
+				await shelf.addExtras(extras)
+				return { id: characterId, kind: 'character' as const, face }
+			}
+			issue = checked.issue
+		}
+		throw new DomainProjectError('conflict', issue)
+	}
+
 	if (target?.kind === 'person') {
 		const card = world.bible.character.find((c) => c.id === target.characterId)
 		const drawn = world.bible.character.filter((c) =>
@@ -133,7 +181,6 @@ export async function paintStory(
 				portraitSize,
 				{
 					transparent: true,
-					variant: false,
 					cutAtKnees: (stature ?? 1) >= 0.5,
 				},
 			)

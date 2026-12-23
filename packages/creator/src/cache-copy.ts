@@ -1,11 +1,5 @@
 import { createHash } from 'node:crypto'
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	statSync,
-	writeFileSync,
-} from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isFsError } from './fs-error'
@@ -29,42 +23,6 @@ import { isFsError } from './fs-error'
  * 没有文件的键没有成立依据，文件随后出现自然产生新键。
  */
 export type CacheCopyMemo = Map<string, string>
-
-/**
- * Content-addressed copy of one project-internal file, sync flavor. The
- * extension comes from the caller: candidates are always `.webp`; bible
- * references keep their source extension (`extname(path)`). Returns the
- * cache-relative file path, or undefined when the source file is missing
- * (ENOENT — callers decide whether the projection keeps the original
- * value); every other failure propagates.
- */
-export function contentCopySync(
-	memo: CacheCopyMemo,
-	cacheDir: string,
-	absolutePath: string,
-	path: string,
-	extension: string,
-): string | undefined {
-	let key: string
-	try {
-		const stats = statSync(absolutePath)
-		key = `${path}:${stats.mtimeMs}:${stats.size}`
-	} catch (error) {
-		if (isFsError(error, 'ENOENT')) return undefined
-		throw error
-	}
-	const memoized = memo.get(key)
-	if (memoized) return memoized
-	const bytes = readFileSync(absolutePath)
-	const file = `production/${createHash('sha256').update(bytes).digest('hex')}${extension}`
-	const destination = join(cacheDir, file)
-	if (!existsSync(destination)) {
-		mkdirSync(dirname(destination), { recursive: true })
-		writeFileSync(destination, bytes)
-	}
-	memo.set(key, file)
-	return file
-}
 
 /**
  * Async twin of contentCopySync for projections that already read through

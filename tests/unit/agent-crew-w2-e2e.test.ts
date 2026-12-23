@@ -43,7 +43,6 @@ import {
 	assertRoleToolAllowed,
 	assertRoleWriteAllowed,
 	ConcurrentAssetPool,
-	type CrewConfigLike,
 	CrewWorkflowScheduler,
 	evaluateWorkflowPlan,
 	findOrCreateAssetSessions,
@@ -64,10 +63,6 @@ import {
 	type ProposalRecord,
 	registerPainterCandidate,
 } from '../../packages/creator/src/domain'
-import {
-	bootstrapCrewProject,
-	checkBootstrapModelReadiness,
-} from '../../packages/creator/src/import/bootstrap'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
@@ -87,6 +82,7 @@ import {
 	proposalInput,
 	resolvePendingGate,
 } from '../fixtures/crew-decisions'
+import { createCrewProject } from '../fixtures/crew-project'
 import { kernelSse, kernelSseTurn, textSse } from '../fixtures/kernel-sse'
 import { collectDtoStrings, type Jsonish, scanDtoForLeaks } from './leak-scan'
 
@@ -405,39 +401,6 @@ function createSyntheticImageEngine(
 	}
 }
 
-function makeReadyCrewConfig(options?: {
-	withVision?: boolean
-}): CrewConfigLike {
-	return {
-		providers: [
-			{
-				id: 'p-main',
-				name: 'Main Relay',
-				baseUrl: 'https://relay.invalid/v1',
-				format: 'openai-completions',
-				compat: 'openai',
-				models: [
-					{
-						id: 'text-main',
-						name: 'Text Main',
-						kind: 'text',
-						vision: options?.withVision ?? true,
-					},
-					{
-						id: 'img-gen',
-						name: 'Image Gen',
-						kind: 'image',
-					},
-				],
-			},
-		],
-		assignments: {
-			main: { providerId: 'p-main', modelId: 'text-main' },
-			image: { providerId: 'p-main', modelId: 'img-gen' },
-		},
-	}
-}
-
 function assertNoRawJsonInCards(project: DomainProject, workId: string): void {
 	const sessions = project.store.listSessions(workId)
 	for (const session of sessions) {
@@ -573,62 +536,21 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 			options?.content ??
 			(sourceExt === 'md' ? SAMPLE_TWO_CHAPTER_MD : SAMPLE_TWO_CHAPTER_TXT)
 		await writeFile(sourcePath, content, 'utf8')
-		const res = await bootstrapCrewProject({
+		const res = await createCrewProject({
 			sourcePath,
 			folder,
 			projectDirName: name,
 			title: options?.title ?? `测试作品_${name}`,
 			workId: options?.workId ?? FIXED_WORK_ID,
 			preset: options?.preset ?? 'default',
-			config: makeReadyCrewConfig({ withVision: true }),
 		})
-		if (!res.ok) {
-			throw new Error(`bootstrapCrewProject failed: ${res.userMessage}`)
-		}
 		openProjects.push(res.project)
 		return res
 	}
 
 	describe('Scenario 0: bootstrap readiness, clean project.db schema, single-slot queue & hard stop, and honest provenance', () => {
-		it('blocks incomplete model config without creating files, warns when vision model missing, and creates clean project.db with notes stripped', async () => {
-			// 1. Empty config fails up front with Chinese guidance pointing to settings.models
-			const emptyCheck = checkBootstrapModelReadiness(undefined)
-			expect(emptyCheck.ready).toBe(false)
-			expect(emptyCheck.redirectTarget).toBe('settings.models')
-			expect(emptyCheck.summary).toContain('设置 → 模型')
-			expect(emptyCheck.blockingIssues.length).toBeGreaterThanOrEqual(2)
-			for (const issue of emptyCheck.blockingIssues) {
-				expect(issue.redirectTarget).toBe('settings.models')
-				expect(issue.message).toContain('设置 → 模型')
-			}
-
-			// bootstrapCrewProject creates ZERO files when model readiness fails
-			const sourcePath = join(scratchDir, 'novel.txt')
-			await writeFile(sourcePath, SAMPLE_TWO_CHAPTER_TXT, 'utf8')
-			const blockedFolder = join(scratchDir, 'blocked-folder')
-			await mkdir(blockedFolder, { recursive: true })
-			const blockedRes = await bootstrapCrewProject({
-				sourcePath,
-				folder: blockedFolder,
-				projectDirName: 'should-not-exist',
-				config: {},
-			})
-			expect(blockedRes.ok).toBe(false)
-			if (!blockedRes.ok) {
-				expect(blockedRes.reason).toBe('models_not_configured')
-				expect(blockedRes.userMessage).toContain('设置 → 模型')
-			}
-			expect(await readdir(blockedFolder)).toEqual([])
-
-			// 2. Missing vision model produces warning with canSkipSupervisor: true
-			const noVisionConfig = makeReadyCrewConfig({ withVision: false })
-			const warnCheck = checkBootstrapModelReadiness(noVisionConfig)
-			expect(warnCheck.ready).toBe(true)
-			expect(warnCheck.warnings).toHaveLength(1)
-			expect(warnCheck.warnings[0].role).toBe('art_supervisor')
-			expect(warnCheck.warnings[0].canSkipSupervisor).toBe(true)
-
-			// 3. Bootstrap TXT (notes stripped) and Markdown into clean DomainProject
+		it('creates a clean project.db with notes stripped', async () => {
+			// Bootstrap TXT (notes stripped) and Markdown into clean DomainProject
 			const txtBoot = await bootstrapFromText('txt-clean', { format: 'txt' })
 			const mdBoot = await bootstrapFromText('md-clean', {
 				format: 'md',

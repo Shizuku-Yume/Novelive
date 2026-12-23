@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { compile } from '@earendil-works/pi-schema'
 import { importExtractionSchema } from '../../../../packages/creator/src/contract/import'
-import { extractMarkdown } from '../../../../packages/creator/src/import/markdown'
+import { extractMarkdown } from '../../../../packages/creator/src/infra/import'
 
 const [path] = process.argv.slice(2)
 if (!path) throw new Error('Usage: extract <file.md>')

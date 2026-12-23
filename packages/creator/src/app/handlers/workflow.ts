@@ -19,6 +19,7 @@ import {
 } from '../../domain'
 import { chapterAssetIds } from '../../domain/board'
 import { intent, productionDemand, resumePoints } from '../../domain/execution'
+import { settleMovedPictures } from '../../domain/gates'
 import { adaptationChapters } from '../../domain/outline'
 import { resolveAssetAnchor } from '../../domain/sessions'
 import {
@@ -37,7 +38,23 @@ function refreshReview(
 	project: DomainProject,
 	workId: string,
 ) {
-	if (!retireChangedReviews(project, workId)) return
+	if (retireChangedReviews(project, workId)) carryOn(ctx, project, workId)
+}
+
+/** 确认卡等着的图换过或过时了，就接着往下做，不再空等那张卡。 */
+export function continueMovedPictures(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	workId: string,
+) {
+	if (settleMovedPictures(project, workId)) carryOn(ctx, project, workId)
+}
+
+function carryOn(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	workId: string,
+) {
 	const saved = intent(project, workId)
 	if (saved.productionRequested) {
 		const scheduler = ctx.ensureScheduler(workId, project)

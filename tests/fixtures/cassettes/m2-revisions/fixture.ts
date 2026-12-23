@@ -4,7 +4,7 @@ import { projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import { CreativeRevisions } from '../../../../packages/creator/src/editor/revisions'
 import { ProjectEditor } from '../../../../packages/creator/src/editor/revisions/editor'
-import { importTxtProject } from '../../../../packages/creator/src/import/wizard'
+import { importTxtProject } from '../../../../packages/creator/src/import/bootstrap'
 import { Project } from '../../../../packages/creator/src/project'
 import type { ReplayOptions } from '../../../../packages/creator/src/replay'
 

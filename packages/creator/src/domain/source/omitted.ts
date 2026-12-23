@@ -33,7 +33,7 @@ export interface OmittedSourceSection {
 	volumeIndex: number
 }
 
-export const OMITTED_CHAPTER_PREFIX = 'orig'
+const OMITTED_CHAPTER_PREFIX = 'orig'
 
 function resolveRanges(
 	chapters: readonly OmittedLayoutChapter[],

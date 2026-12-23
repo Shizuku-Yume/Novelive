@@ -10,7 +10,7 @@ import {
 
 export { DOMAIN_CORE_TABLES, DOMAIN_DB_VERSION } from './schema'
 
-export function ensureDomainAuxiliaryTables(database: DatabaseSync): void {
+function ensureDomainAuxiliaryTables(database: DatabaseSync): void {
 	for (const statement of DOMAIN_AUXILIARY_STATEMENTS) {
 		database.exec(statement)
 	}

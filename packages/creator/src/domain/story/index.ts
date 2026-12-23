@@ -2,11 +2,13 @@ import type { StoryAnchor, StoryRole, StoryWorld } from '../../contract/story'
 import { resolveInheritedAssetRegistry } from '../assets'
 import type { DomainProject } from '../project'
 import { earlierDigests } from '../series'
-import { lineCounts, readWorld, type World } from '../tavern'
+import { guestFaces } from './faces'
 import type { StoryCast, StoryVocabulary } from './parse'
 import { callings } from './prompt'
 import type { StoryExtras } from './shelf'
+import { lineCounts, readWorld, type World } from './world'
 
+export { guestFaces } from './faces'
 export { introduce, parseStoryLine, type StoryVocabulary } from './parse'
 export {
 	type PictureBrief,
@@ -157,9 +159,10 @@ export function vocabularyOf(
 				...(calling ? [calling] : []),
 			],
 			faces: [
-				...new Set(
-					(looks.get(id) ?? []).map((a) => a.id.split('/').at(-1) ?? ''),
-				),
+				...new Set([
+					...(looks.get(id) ?? []).map((a) => a.id.split('/').at(-1) ?? ''),
+					...(id in people ? ['neutral', ...Object.keys(guestFaces)] : []),
+				]),
 			],
 			portrait: looks.has(id) || id in people,
 		}

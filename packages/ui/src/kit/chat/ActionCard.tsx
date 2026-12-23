@@ -1,4 +1,5 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
+import { diffLines, inlineDiff } from '../../format/diff'
 import { scoped } from '../../i18n'
 import { Card } from '../content/Card'
 import { FadeImage } from '../media/FadeImage'
@@ -44,7 +45,7 @@ export interface ActionCardProps {
 	/** 标题右侧的去向按钮，如「去剧本」 */
 	link?: ReactNode
 	summary?: ReactNode
-	/** 文字交付：改前 / 改后两栏 */
+	/** 文字交付：小改在原文里标出，大改列改前 / 改后两栏 */
 	beforeText?: string
 	afterText?: string
 	/** 图片交付：改前 / 改后预览（object-fit: contain，固定高） */
@@ -74,6 +75,13 @@ export function ActionCard({
 }: ActionCardProps) {
 	const hasImages = Boolean(beforeImage || afterImage)
 	const hasText = !hasImages && Boolean(beforeText || afterText)
+	const changes = useMemo(
+		() =>
+			beforeText && afterText && !beforeLabel && !afterLabel
+				? inlineDiff(beforeText, afterText)
+				: undefined,
+		[beforeText, afterText, beforeLabel, afterLabel],
+	)
 	return (
 		<Card
 			padding="compact"
@@ -110,7 +118,22 @@ export function ActionCard({
 					)}
 				</div>
 			) : null}
-			{hasText ? (
+			{hasText && changes ? (
+				<div className={styles.pane}>
+					{diffLines(changes).map((line, row) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: 交付记录不会再变，行序就是身份。
+						<p key={row} className={styles.paneText}>
+							{line.map(({ kind, text }, i) => {
+								const Tag =
+									kind === 'removed' ? 'del' : kind === 'added' ? 'ins' : 'span'
+								// biome-ignore lint/suspicious/noArrayIndexKey: 同上。
+								return <Tag key={i}>{text}</Tag>
+							})}
+						</p>
+					))}
+				</div>
+			) : null}
+			{hasText && !changes ? (
 				<div className={styles.compare}>
 					{beforeText ? (
 						<div className={styles.pane} data-side="before">

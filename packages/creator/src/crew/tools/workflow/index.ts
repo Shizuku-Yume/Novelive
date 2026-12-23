@@ -9,7 +9,6 @@ import {
 import { createWorkflowUpdateWorkSettingsTool } from './settings'
 import type { WorkflowToolsContext } from './types'
 
-export { WORKFLOW_PRESETS } from './presets'
 export type {
 	WorkflowControlHooks,
 	WorkflowPresetName,

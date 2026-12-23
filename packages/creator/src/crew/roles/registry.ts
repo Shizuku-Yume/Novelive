@@ -71,7 +71,7 @@ const FOCUS_KIND_LABELS: Readonly<Record<MessageFocusKind, string>> = {
 	custom: '自定义定位',
 }
 
-export const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
+const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	producer: {
 		id: 'producer',
 		title: '制片',
@@ -244,13 +244,6 @@ export function isAnchorAllowedForRole(
 	anchorKind: AnchorKind,
 ): boolean {
 	return ROLE_DEFINITIONS[role].anchors.includes(anchorKind)
-}
-
-export function isFocusSupportedByRole(
-	role: CrewRole,
-	focusKind: MessageFocusKind,
-): boolean {
-	return ROLE_DEFINITIONS[role].supportedFocusKinds.includes(focusKind)
 }
 
 export function formatMessageFocusContext(focus: MessageFocus): string {

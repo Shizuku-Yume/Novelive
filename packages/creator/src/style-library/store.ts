@@ -60,7 +60,7 @@ function notFound(message: string): never {
  * 画风库存储：`<userData>/styles/<styleId>/` 持久目录（不进 cache，
  * 缓存清理不碰）。`style.json` 是唯一事实来源，原子写（tmp + rename，
  * 同 config/store.ts 的做法）；originals/samples/trials 三个子目录
- * 存图片文件。契约见 `.workflow/evidence/visual-direction/task04/contract.md`。
+ * 存图片文件。
  */
 export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 	// per-style promise 链：update/增删参考在同一张 style.json 上串行。
@@ -462,54 +462,5 @@ export function exportStyleForWork(
 			color: reference.color,
 			origin: reference.origin,
 		})),
-	}
-}
-
-/**
- * 已确认的彩色样本（origin 'sample'、sampleStatus 'confirmed'、非黑白）：
- * 与 exportStyleForWork samples 分支同一套挑选规则。originals 模式绑定
- * 作品时同样复制这批样本——原图不随作品包分发，导入工程靠样本与描述
- * 继续出图（spec「作品包导入后没有原图就用样本和描述」）。
- */
-export function confirmedStyleSamples(
-	style: StyleRecord,
-	stylesDir: string,
-): StyleExportReference[] {
-	return style.references
-		.filter(
-			(reference) =>
-				reference.origin === 'sample' &&
-				reference.sampleStatus === 'confirmed' &&
-				reference.color !== 'mono',
-		)
-		.map((reference) => ({
-			referenceId: reference.id,
-			absolutePath: join(stylesDir, style.id, reference.file),
-			assetType: reference.assetType,
-			...(reference.tags ? { tags: reference.tags } : {}),
-			color: reference.color,
-			origin: reference.origin,
-		}))
-}
-
-/**
- * 删除画风的文件搬运助手：把目录挪进回收站由 runtime 的 trashItems 做；
- * 无回收站时调用方决定拒绝。这里只负责把目录路径交出去。
- */
-export async function trashStyleDirectory(
-	trashItems: ((paths: string[]) => Promise<void>) | undefined,
-	directory: string,
-): Promise<{ trashed: boolean; trashError?: string }> {
-	if (!trashItems) {
-		return { trashed: false, trashError: '这台机器没有可用的回收站' }
-	}
-	try {
-		await trashItems([directory])
-		return { trashed: true }
-	} catch (error) {
-		return {
-			trashed: false,
-			trashError: error instanceof Error ? error.message : String(error),
-		}
 	}
 }

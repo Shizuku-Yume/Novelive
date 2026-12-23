@@ -13,13 +13,6 @@ import {
 } from './deep-links'
 import { notificationPolicy, readNotificationPreferences } from './preferences'
 
-export {
-	inferAttentionRoleFromSnapshot,
-	remapLegacyNotificationPath,
-	resolveCrewAlertDeepLink,
-	resolveSnapshotDeepLink,
-} from './deep-links'
-
 const titles = {
 	confirm: msg('等待确认'),
 	attention: msg('需要处理'),
@@ -34,7 +27,7 @@ const labels = {
 	done: msg('全部章节'),
 } as const
 
-export function cleanText(value: string) {
+function cleanText(value: string) {
 	return value
 		.replace(/<[^>]*>/g, '')
 		.replace(/[\r\n\t]+/g, ' ')

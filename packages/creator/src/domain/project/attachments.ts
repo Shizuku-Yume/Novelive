@@ -4,7 +4,7 @@ import { isProjectRelativePath } from './containment'
 import { DomainProjectError, isFsError } from './errors'
 import type { DomainProject } from './project'
 
-export const ATTACHMENTS_DIR = 'attachments'
+const ATTACHMENTS_DIR = 'attachments'
 
 const EXT_TO_MIME: Record<string, string> = {
 	png: 'image/png',

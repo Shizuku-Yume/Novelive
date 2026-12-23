@@ -10,7 +10,7 @@ import type {
 	BibleEntryByCollection,
 } from '../../../domain/bible'
 
-export function isChapterRevealed(
+function isChapterRevealed(
 	chapterId: string | undefined,
 	seqMap: ReadonlyMap<string, number>,
 	maxSeq: number,

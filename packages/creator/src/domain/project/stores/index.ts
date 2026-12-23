@@ -51,14 +51,14 @@ import type { UpsertChapterInput, UpsertWorkInput } from './works'
 import { WorkStore } from './works'
 
 export type { UpsertAssetInput } from './assets'
-export { AssetStore } from './assets'
+
 export type {
 	ApproveProposalResult,
 	ClaimProposalResult,
 	CreateProposalInput,
 	RejectProposalResult,
 } from './proposals'
-export { ProposalStore } from './proposals'
+
 export type {
 	AppendSessionEntryInput,
 	CreateSessionInput,
@@ -68,9 +68,8 @@ export { SessionStore } from './sessions'
 export type { RecordUsageInput } from './usage'
 export { UsageStore } from './usage'
 export type { AddRoleRuleInput, UpsertWorkflowPlanInput } from './workflow'
-export { WorkflowStore } from './workflow'
+
 export type { UpsertChapterInput, UpsertWorkInput } from './works'
-export { WorkStore } from './works'
 
 export class ProjectStore {
 	readonly works: WorkStore

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type BigIntStats, existsSync, renameSync } from 'node:fs'
+import { type BigIntStats, renameSync } from 'node:fs'
 import {
 	mkdir,
 	readdir as readdirFs,
@@ -10,7 +10,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { compile } from '@earendil-works/pi-schema'
 import {
 	formatVersion,
@@ -128,35 +128,10 @@ async function readDocument<T>(
 	return decode(file, input)
 }
 
-export function encodeProjectDocument<T>(
-	file: ProjectDocument<T>,
-	value: NoInfer<T>,
-) {
+function encodeProjectDocument<T>(file: ProjectDocument<T>, value: NoInfer<T>) {
 	const json = JSON.stringify(value, null, '\t')
 	decode(file, JSON.parse(json))
 	return `${json}\n`
-}
-export function isDomainProjectDatabase(dbPath: string): boolean {
-	if (!existsSync(dbPath)) return false
-	try {
-		const probe = new DatabaseSync(dbPath, { readOnly: true })
-		try {
-			const row = probe.prepare('PRAGMA user_version').get() as
-				| { user_version?: number }
-				| undefined
-			if (row?.user_version !== 1) return false
-			const hasSessionEntry = probe
-				.prepare(
-					"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_entry' LIMIT 1",
-				)
-				.get()
-			return hasSessionEntry !== undefined
-		} finally {
-			probe.close()
-		}
-	} catch {
-		return false
-	}
 }
 
 export class Project {

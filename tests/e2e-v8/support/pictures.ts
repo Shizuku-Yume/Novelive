@@ -10,7 +10,7 @@ import { callCreator } from './project'
 import { configureCrew } from './studio'
 
 export function picture(name: string) {
-	return readFile('.workflow/research/prototype-v4-assets/' + name + '.webp')
+	return readFile('tests/fixtures/pictures/' + name + '.webp')
 }
 // Transport-only fixture. No interception of page IPC, creator commands,
 // events, files or project state. The existing W4 model handles production.

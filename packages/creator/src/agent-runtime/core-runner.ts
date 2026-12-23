@@ -208,19 +208,6 @@ export interface CoreAgentRunResult {
 	stallNudges: number
 }
 
-export function extractTextFromToolContent(
-	content: readonly { type: string; text?: string }[] | undefined,
-): string {
-	if (!content) return ''
-	const parts: string[] = []
-	for (const block of content) {
-		if (block.type === 'text' && typeof block.text === 'string') {
-			parts.push(block.text)
-		}
-	}
-	return parts.join('\n')
-}
-
 function createAbortedError(cause?: unknown): AgentRuntimeError {
 	return new AgentRuntimeError(
 		{

@@ -12,6 +12,7 @@
 /* ---- 固定尺寸图框：data-tile-frame + data-tile-variant 落在此盒上 ---- */
 .frame {
 	position: relative;
+	isolation: isolate;
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -31,7 +32,10 @@
 	pointer-events: none;
 }
 
+/* 压在选中框与焦点框下面：放大的图不会盖住描边 */
 .frame img {
+	position: relative;
+	z-index: -1;
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -145,7 +149,18 @@
 
 /* 可点的图悬停时轻微推近，图框不动 */
 .hit:hover img {
-	transform: scale(1.03);
+	scale: 1.03;
+}
+
+/* 表情只差在脸上：放大到头肩，缩略图里就分得清 */
+.frame[data-tile-variant="expression"]:not([data-image-fit]) {
+	background: var(--stage-light);
+}
+
+.frame[data-tile-variant="expression"]:not([data-image-fit]) img {
+	object-position: top;
+	transform: scale(2) translateY(-4%);
+	transform-origin: 50% 0;
 }
 
 /* 贴着滚动区四边的图格也能看全选框；在图像上层画，不挤压图片。 */

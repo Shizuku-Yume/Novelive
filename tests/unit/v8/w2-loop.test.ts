@@ -14,8 +14,8 @@ import {
 	registerPainterCandidate,
 } from '../../../packages/creator/src/domain'
 import { publishChapter } from '../../../packages/creator/src/domain/publication'
+import { replaceMarkSuggestions } from '../../../packages/creator/src/domain/script'
 import { indexImportedSource } from '../../../packages/creator/src/domain/source'
-import { replaceMarkSuggestions } from '../../../packages/creator/src/editor/marks'
 import { Project } from '../../../packages/creator/src/project'
 import { requestIdentity } from '../../../packages/creator/src/replay/identity'
 import { InstalledPackages } from '../../../packages/creator/src/share/installed'

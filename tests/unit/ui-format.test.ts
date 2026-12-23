@@ -22,7 +22,6 @@ import {
 	formatVolumeLabel,
 	paragraphOrdinal,
 } from '../../packages/ui/src/format/chapter'
-import { formatCost } from '../../packages/ui/src/format/cost'
 import {
 	formatConfigErrorReason,
 	formatUnreadableProjectReason,
@@ -30,18 +29,6 @@ import {
 	localizedMessage,
 } from '../../packages/ui/src/format/errors'
 import { formatLanguage } from '../../packages/ui/src/format/language'
-import {
-	collapseHome,
-	formatPath,
-	middleEllipsis,
-} from '../../packages/ui/src/format/path'
-import { testError } from '../../packages/ui/src/format/test-error'
-import { formatTime } from '../../packages/ui/src/format/time'
-import {
-	formatWorkTitle,
-	workTitlesFromList,
-} from '../../packages/ui/src/format/work'
-import { locales } from '../../packages/ui/src/locales'
 
 describe('chapter labels', () => {
 	it('formats index and title together with half-width spaces', () => {
@@ -151,66 +138,6 @@ describe('volume and scene labels', () => {
 	})
 })
 
-describe('path formatting', () => {
-	it('collapses the home directory', () => {
-		expect(collapseHome('/home/ada/novelive/work', '/home/ada')).toBe(
-			'~/novelive/work',
-		)
-		expect(collapseHome('/home/ada', '/home/ada')).toBe('~')
-		expect(collapseHome('/home/adam/work', '/home/ada')).toBe('/home/adam/work')
-	})
-
-	it('collapses Windows home directories with backslash separators', () => {
-		expect(
-			collapseHome('C:\\Users\\ada\\Documents\\novelive', 'C:\\Users\\ada'),
-		).toBe('~\\Documents\\novelive')
-		expect(collapseHome('C:\\Users\\ada', 'C:\\Users\\ada')).toBe('~')
-		// 兄弟目录（前缀相同但不是同一路径）不折叠
-		expect(collapseHome('C:\\Users\\adam\\work', 'C:\\Users\\ada')).toBe(
-			'C:\\Users\\adam\\work',
-		)
-		// 盘符大小写不敏感
-		expect(collapseHome('c:\\users\\ada\\work', 'C:\\Users\\ada')).toBe(
-			'~\\work',
-		)
-		// 混合分隔符：路径里的斜杠方向决定折叠后的分隔符
-		expect(collapseHome('C:/Users/ada/work', 'C:\\Users\\ada')).toBe('~/work')
-	})
-
-	it('strips trailing slashes', () => {
-		expect(collapseHome('/home/ada/work/')).toBe('/home/ada/work')
-		expect(formatPath('/home/ada/work///')).toBe('/home/ada/work')
-	})
-
-	it('middle-truncates long paths keeping head and tail', () => {
-		const long = '/home/ada/novelive/projects/some-series/volume-one/work'
-		const out = formatPath(long, '/home/ada', 30)
-		expect(out.length).toBeLessThanOrEqual(30)
-		expect(out).toContain('…')
-		expect(out.startsWith('~/')).toBe(true)
-		expect(out.endsWith('work')).toBe(true)
-	})
-
-	it('leaves short paths untouched', () => {
-		expect(formatPath('/tmp/x', '/home/ada')).toBe('/tmp/x')
-		expect(middleEllipsis('short', 20)).toBe('short')
-	})
-})
-
-describe('cost formatting', () => {
-	it('rounds to cents', () => {
-		expect(formatCost(Math.PI)).toBe('$3.14')
-		expect(formatCost(12.5)).toBe('$12.50')
-		expect(formatCost(0)).toBe('$0.00')
-	})
-
-	it('uses the floor for tiny positive amounts', () => {
-		expect(formatCost(0.001)).toBe('< $0.01')
-		expect(formatCost(0.009)).toBe('< $0.01')
-		expect(formatCost(0.01)).not.toContain('<')
-	})
-})
-
 describe('asset labels', () => {
 	const info = {
 		characters: { ada: 'Ada' },
@@ -259,45 +186,6 @@ describe('asset labels', () => {
 		expect(humanizeSlug('school-rooftop')).toBe('School rooftop')
 		expect(humanizeSlug('night_air')).toBe('Night air')
 		expect(humanizeSlug('')).toBe('')
-	})
-})
-
-describe('work titles', () => {
-	const works = [
-		{ workId: 'a', title: '纸飞机', published: 1, chapters: 2 },
-		{ workId: 'b', title: '纸飞机', published: 1, chapters: 2 },
-		{ workId: 'c', title: '夜航', published: 1, chapters: 2 },
-	].map((work) => ({
-		...work,
-		reviewPending: false,
-		imported: false,
-		lastActivityAt: 0,
-	}))
-
-	it('disambiguates duplicate titles by volume when available', () => {
-		const withProject = works.map((work) => ({
-			...work,
-			project: {
-				directory: '/x',
-				seriesId: 's',
-				seriesTitle: '系列',
-				volumeId: 'v',
-				volumeTitle: work.workId === 'a' ? '第一卷' : '第二卷',
-				volumeIndex: 1,
-			},
-		}))
-		const titles = workTitlesFromList(withProject)
-		expect(titles.get('a')).toBe('纸飞机 · 第一卷')
-		expect(titles.get('b')).toBe('纸飞机 · 第二卷')
-		expect(titles.get('c')).toBe('夜航')
-	})
-
-	it('falls back to a localized deleted-work label, never the UUID', () => {
-		const titles = workTitlesFromList(works.map((work) => ({ ...work })))
-		expect(formatWorkTitle(titles, 'c')).toBe('夜航')
-		const missing = formatWorkTitle(titles, 'missing')
-		expect(missing).toBe('已删除的作品')
-		expect(formatWorkTitle(titles, undefined)).toBe('已删除的作品')
 	})
 })
 
@@ -597,126 +485,6 @@ describe('backend reason enums', () => {
 	it('localizes every unreadable project reason without leaking the machine code', () => {
 		expect(formatUnreadableProjectReason('moved')).toBe('项目已移动或删除')
 		expect(formatUnreadableProjectReason('unreadable')).toBe('项目无法读取')
-	})
-})
-
-describe('testError', () => {
-	it('overlays connection-test copy on generic command errors', () => {
-		// 模型测试的连接检查指向接口地址、API Key 和模型名，
-		// 与生成语境的模型口吻文案不同。
-		const network = testError({
-			code: 'network',
-			message: 'Model connection interrupted or unavailable',
-		})
-		expect(network.message).toBe(
-			'连接中断或服务暂不可用，请检查接口地址、API Key 和模型名后重试。',
-		)
-		expect(network.code).toBe('network')
-		expect(network.detail).toBe('Model connection interrupted or unavailable')
-		expect(testError({ code: 'cancelled' }).message).toBe('已取消测试。')
-		expect(testError({ code: 'creator_down', message: 'x' }).message).toBe(
-			'创作端已断开，重新连接后可再测试。',
-		)
-		expect(testError({ code: 'auth', message: 'HTTP 401' }).message).toBe(
-			'鉴权失败，请检查接口地址、API Key 和模型名。',
-		)
-	})
-
-	it('keeps backend-localized messages over the test copy', () => {
-		// 后端按能力给出的具体文案（已本地化）优先于测试语境的通用句。
-		const result = testError({
-			code: 'unsupported',
-			message: '图片编辑能力不支持；请换图片模型或调低原生长边上限。',
-		})
-		expect(result.message).toBe(
-			'图片编辑能力不支持；请换图片模型或调低原生长边上限。',
-		)
-		// 正文与 detail 同源时 detail 不再重复
-		expect(result.detail).toBeUndefined()
-		// 表单校验抛出的 localized 标记文案同样优先
-		const flagged = testError({
-			code: 'invalid_config',
-			localized: true,
-			message: '请输入不小于 1 的整数。',
-		})
-		expect(flagged.message).toBe('请输入不小于 1 的整数。')
-		expect(flagged.detail).toBeUndefined()
-	})
-
-	it('keeps the test copy authoritative for non-passthrough codes', () => {
-		// network 等码即使后端 message 是中文也用测试措辞——与 readableError
-		// 的逐码优先级一致；已本地化的原文只是正文文案的另一种措辞，
-		// 不再进 detail，英文技术细节才进。
-		const result = testError({
-			code: 'network',
-			message: '图片服务暂时不可用，请检查接口地址、Key 和模型名后重试。',
-		})
-		expect(result.message).toBe(
-			'连接中断或服务暂不可用，请检查接口地址、API Key 和模型名后重试。',
-		)
-		expect(result.detail).toBeUndefined()
-		const english = testError({ code: 'network', message: 'socket reset' })
-		expect(english.detail).toBe('socket reset')
-		expect(
-			testError({ code: 'cancelled', message: '图片测试已取消。' }).message,
-		).toBe('已取消测试。')
-	})
-
-	it('falls back to humanizeError copy for codes outside the test table', () => {
-		// 导入／工程错误码不可能出现在模型测试里，真出现时落到通用文案
-		const result = testError({ code: 'invalid_docx', message: 'x' })
-		expect(result.message).toBe('无法读取这份 DOCX，文件可能已损坏。')
-		expect(result.code).toBe('invalid_docx')
-	})
-
-	it('defaults the code to internal for non-command input', () => {
-		expect(testError(undefined).code).toBe('internal')
-		expect(testError(undefined).message).toBe('无法完成操作，请重试。')
-	})
-
-	it('uses humanizeError wording for codes whose copy was a duplicate', () => {
-		// stale_revision 与 internal 的旧设置文案和通用文案同义不同词，
-		// 统一采用 humanizeError 的措辞；vision_unsupported 因行内状态只显示
-		// 一句话而保留合并单句。
-		expect(testError({ code: 'stale_revision', message: 'x' }).message).toBe(
-			'内容刚在别处更新过，请刷新后重试。',
-		)
-		expect(testError({ code: 'internal', message: 'x' }).message).toBe(
-			'无法完成操作，请重试。',
-		)
-		expect(
-			testError({ code: 'vision_unsupported', message: 'x' }).message,
-		).toBe(
-			'该角色所选模型不支持图片输入，请在模型设置中开启识图或更换支持识图的模型。',
-		)
-	})
-})
-
-describe('formatTime', () => {
-	// 24 小时制，按界面语言取 Intl 部件顺序；各语言下都输出
-	// `HH:MM` 形态且不带 12 小时制标记。
-	const afternoon = new Date(2026, 5, 15, 14, 5)
-	const dawn = new Date(2026, 5, 15, 2, 5)
-	const ampm = /[AP]M|上午|下午|午前|午後|오전|오후/i
-
-	for (const locale of locales) {
-		it(`${locale} 输出 24 小时制 HH:MM`, () => {
-			const fmt = formatTime(locale)
-			expect(fmt(afternoon)).toMatch(/(^|\D)14:05/)
-			expect(fmt(dawn)).toMatch(/(^|\D)02:05/)
-			expect(fmt(afternoon)).not.toMatch(ampm)
-		})
-	}
-
-	it('缺省时间戳返回空串，不抛错', () => {
-		const fmt = formatTime('zh-CN')
-		expect(fmt(0)).toBe('')
-		expect(fmt(Number.NaN)).toBe('')
-	})
-
-	it('时间戳与 Date 输入输出一致', () => {
-		const fmt = formatTime('en')
-		expect(fmt(afternoon.getTime())).toBe(fmt(afternoon))
 	})
 })
 

@@ -62,6 +62,7 @@ test('S06–08 · 四语即时切换、两种用途、三种空态与免模型�
 			location.hash = '/welcome'
 		})
 		await button('跳过引导').click()
+		await expect(page.getByTestId('library-page')).toBeVisible()
 		await callCreator(page, 'config.update', {
 			models: {
 				fast: {

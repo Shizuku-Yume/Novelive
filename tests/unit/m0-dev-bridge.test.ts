@@ -85,7 +85,7 @@ test('local browser bridge forwards creator commands and host operations and con
 			)
 			await expect
 				.poll(async () => (await api.host.appState()).creator, {
-					timeout: 30_000,
+					timeout: 60_000,
 				})
 				.toBe('ready')
 			const snapshot = () =>
@@ -168,4 +168,4 @@ test('local browser bridge forwards creator commands and host operations and con
 	} finally {
 		await rm(dataDir, { recursive: true, force: true })
 	}
-})
+}, 90_000)

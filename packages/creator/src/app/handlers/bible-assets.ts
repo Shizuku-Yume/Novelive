@@ -11,7 +11,6 @@ import {
 	type AssetReference,
 	abandonAssetCandidateTarget,
 	adoptFormalAssetCandidate,
-	assetCardLabel,
 	assetUses,
 	biblePage,
 	candidateNumbers,
@@ -28,6 +27,7 @@ import {
 	selectedResolution,
 	uploadAssetReference,
 	validateFailure,
+	workAssetLabel,
 } from '../../domain'
 import { bibleCitations } from '../../domain/source'
 import { receipt, refreshAssetPublications } from './assets'
@@ -198,6 +198,25 @@ async function formalWrite(
 			)
 		: submit()
 }
+export async function adoptCandidate(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	input: CommandInput<'bibleAssets.adoptCandidate'>,
+) {
+	const work = project.store.getWork(input.workId)
+	if (!work)
+		throw new DomainProjectError('not_found', '找不到作品', input.workId)
+	return formalWrite(ctx, project, input, 'adopted', (guard) =>
+		adoptFormalAssetCandidate(project, {
+			...guard,
+			...input,
+			volumeId: work.volumeId,
+			actor: 'user',
+			anyStyle: true,
+		}),
+	)
+}
+
 async function finishFormalWrite(
 	ctx: CrewHandlerContext,
 	project: DomainProject,
@@ -370,7 +389,7 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 					if (assetId && !asset)
 						throw new DomainProjectError(
 							'not_found',
-							`找不到美术资产「${assetCardLabel(assetId)}」`,
+							`找不到美术资产「${workAssetLabel(project, workId, assetId)}」`,
 						)
 					const id = objectId ?? asset?.assetId.split('/')[0]
 					if (id === undefined)
@@ -551,24 +570,13 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 			)
 
 			registry.register('bibleAssets.adoptCandidate', async (input) =>
-				ctx.runWrapped(async () => {
-					const project = await ctx.openProjectForWork(input.workId)
-					const work = project.store.getWork(input.workId)
-					if (!work)
-						throw new DomainProjectError(
-							'not_found',
-							'找不到作品',
-							input.workId,
-						)
-					return formalWrite(ctx, project, input, 'adopted', (guard) =>
-						adoptFormalAssetCandidate(project, {
-							...guard,
-							...input,
-							volumeId: work.volumeId,
-							actor: 'user',
-						}),
-					)
-				}),
+				ctx.runWrapped(async () =>
+					adoptCandidate(
+						ctx,
+						await ctx.openProjectForWork(input.workId),
+						input,
+					),
+				),
 			)
 		},
 	}

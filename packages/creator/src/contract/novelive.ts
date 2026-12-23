@@ -37,7 +37,8 @@ export interface Novelive {
 	filePathForFile?(file: File): string
 	pickFolder(): Promise<string | null>
 	pickFiles(kind: 'source' | 'txt' | 'image' | 'package'): Promise<string[]>
-	pickPackageDestination?(): Promise<string | null>
+	/** title 作为默认文件名。 */
+	pickPackageDestination?(title: string): Promise<string | null>
 	host: {
 		progress?: DesktopProgressApi
 		share?: DesktopShareApi

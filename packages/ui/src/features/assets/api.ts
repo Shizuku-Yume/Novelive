@@ -1,4 +1,5 @@
 import type { CommandOutput, CrewItem } from '@novelive/creator/contract'
+import { lookName } from '@novelive/format/model'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useJob } from '../../hooks/useJob'
@@ -58,7 +59,7 @@ export function usePictures(workId: string) {
 					(type === 'crew.itemsChanged' ||
 						type === 'workflow.assetChanged' ||
 						type === 'asset.changed' ||
-						type === 'asset.candidateCreated') &&
+						type === 'asset.candidatesChanged') &&
 					payload.workId === workId
 				)
 					refresh()
@@ -83,17 +84,20 @@ export function useLabels(data: PictureData) {
 		return shape.chapters.find((c) => c.chapterId === id)?.title
 	}
 	function label(id: string) {
+		const given = book.assets.find((a) => a.assetId === id)?.name
+		if (given) return given
 		const target = targets.find((row) => row.targetId === id)
 		const kind = target?.kind ?? book.assets.find((a) => a.assetId === id)?.kind
 		const [base, look, pose] = id.split('/')
 		const owner = book.bible.character.find((c) => c.id === base)
 		const place = book.bible.location.find((c) => c.id === base)
-		const detail =
-			owner?.costumes?.find((c) => c.id === look)?.description ??
-			place?.variants?.find((v) => v.id === look)?.description
+		const variant =
+			owner?.costumes?.find((c) => c.id === look) ??
+			place?.variants?.find((v) => v.id === look)
+		const detail = variant && lookName(variant)
 		const expression =
 			kind === 'expression'
-				? owner?.expressions?.find((x) => x.id === pose)?.description
+				? lookName(owner?.expressions?.find((x) => x.id === pose) ?? {})
 				: undefined
 		const num =
 			targets
@@ -102,7 +106,7 @@ export function useLabels(data: PictureData) {
 		return [
 			owner?.name ?? place?.name,
 			detail,
-			expression ?? kinds[kind ?? ''] ?? t('画面'),
+			(expression || kinds[kind ?? '']) ?? t('画面'),
 			num > 1 ? num : undefined,
 		]
 			.filter(Boolean)

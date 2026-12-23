@@ -350,7 +350,7 @@ export function attemptIsCurrent(project: DomainProject, attempt: Attempt) {
 	)
 }
 
-// 旧选择的回执始终指向原尝试。仍缺件时，用当前正式依据给同一事项一个新的处理身份。
+// 旧选择的回执始终指向原尝试。仍缺件时，用当前正式依据接着画，不要人再点一次。
 export const assetInputChanged = '创作依据已经更新，请重新处理这张图。'
 export function supersedeAssetTask(
 	project: DomainProject,
@@ -380,6 +380,13 @@ export function supersedeAssetTask(
 				)
 				.get(workId, input.chapterId)
 		: undefined
+	// 这一章还没发布：配图步骤会照新稿画，不用人处理。
+	if (chapter && !chapter.publication_id) {
+		if (asset.status !== 'stale')
+			project.store.updateAssetStatus(workId, assetId, 'pending')
+		finishItem(project, workId, itemId, 'resolved')
+		return
+	}
 	const baseAssetId = asset.baseAssetId ?? input.baseAssetId
 	const next = createAttempt(project, {
 		workId,
@@ -408,7 +415,20 @@ export function supersedeAssetTask(
 			styleSnapshotRef: undefined,
 		},
 	})
-	failAttempt(project, next, assetInputChanged)
+	project.database
+		.prepare(
+			"UPDATE crew_item SET status='in_progress' WHERE work_id=? AND item_id=? AND status='open'",
+		)
+		.run(workId, itemId)
+	transition(project, next, 'queued', {
+		executionId: requestTask(project, {
+			...productionDemand(workId),
+			kind: 'asset',
+			targetId: assetId,
+			taskId: next.taskId,
+			inputRef: next.input,
+		}),
+	})
 }
 
 export function requireCurrentAttempt(
@@ -493,17 +513,14 @@ export function failAttempt(
 			chapterId: chapterId ?? undefined,
 			groupId: groupId ?? undefined,
 			failedAttemptId: attemptId,
-			actions:
-				status === 'unknown'
-					? ['verify']
-					: [
-							'same',
-							'rephrase',
-							'change_visual',
-							'usePlaceholder',
-							'skip',
-							...(attempt.candidateId ? ['choose_asset'] : []),
-						],
+			actions: [
+				'same',
+				'rephrase',
+				'change_visual',
+				'usePlaceholder',
+				'skip',
+				...(attempt.candidateId ? ['choose_asset'] : []),
+			],
 		})
 		return attempt
 	})
@@ -647,17 +664,6 @@ export function validateFailure(project: DomainProject, b: FailureBinding) {
 		asset.revision !== b.expectedRevision
 	)
 		throw new DomainProjectError('conflict', '素材或失败记录已更新。')
-	if (
-		!hasLocalImageDelivery(project, a, asset.revision) &&
-		(a.status === 'unknown' ||
-			(a.requestKey &&
-				project.database
-					.prepare(
-						"SELECT 1 FROM model_request WHERE request_key=? AND state IN ('requested','accepted','unknown')",
-					)
-					.get(a.requestKey)))
-	)
-		throw new DomainProjectError('conflict', '上次请求尚未核实，不能重新发送。')
 	return a
 }
 export function selectedResolution(project: DomainProject, b: FailureBinding) {
@@ -691,6 +697,13 @@ export function claimFailure(
 ) {
 	const a = validateFailure(project, b)
 	const { claimId = randomUUID(), proposalId, currentAttemptId } = options
+	// 选了处理方式，就不再等上次没拿到结果的请求。
+	if (a.requestKey)
+		project.database
+			.prepare(
+				"UPDATE model_request SET retry_approved_at=? WHERE request_key=? AND state='unknown'",
+			)
+			.run(Date.now(), a.requestKey)
 	// 保存这次失效的改画面提案，迟到的批准和回执查询都不能按“同图最近一次”倒推。
 	const proposal =
 		proposalId ??

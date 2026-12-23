@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { scoped } from '../../i18n'
 import { IconButton } from '../controls/IconButton'
 import { usePresence, useRetained } from '../motion/Motion'
+import { FadeImage } from './FadeImage'
 import imageLightboxStyles from './ImageLightbox.module.css'
 import styles from './ZoomImage.module.css'
 
@@ -115,13 +116,7 @@ export function ZoomImage({
 	const [zoomOpen, setZoomOpen] = useState(false)
 
 	const image = (
-		<img
-			src={src}
-			alt={alt}
-			className={styles.img}
-			data-zoom-img=""
-			decoding="async"
-		/>
+		<FadeImage src={src} alt={alt} className={styles.img} data-zoom-img="" />
 	)
 
 	return (

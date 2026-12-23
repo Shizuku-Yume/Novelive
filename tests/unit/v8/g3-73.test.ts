@@ -463,6 +463,28 @@ it('73 · 429 限流、503 服务故障和断网不可混为一类，额度不�
 			new Error('fetch failed', { cause: { code: 'ECONNRESET' } }),
 		),
 	).toMatchObject({ code: 'network_error', actions: ['retry'] })
+	// 中转还在、模型背后没有账号：说清楚要换模型，不混成普通的服务抖动。
+	for (const message of [
+		'auth_unavailable: no auth available (providers=codex)',
+		'当前分组 default 下对于模型 x 无可用渠道',
+		'The gateway found no eligible account for this request.',
+	]) {
+		const info = classifyRuntimeError({ status: 503, message })
+		expect(info).toMatchObject({
+			code: 'service_unavailable',
+			title: '所选模型现在用不了',
+			actions: ['switch_model', 'retry'],
+		})
+		expect(info.message).not.toContain('codex')
+	}
+	// 中转站自己断开时也说 canceled，不能当成用户取消而放弃重试。
+	expect(
+		classifyRuntimeError({ status: 502, errorMessage: 'context canceled' }),
+	).toMatchObject({ code: 'service_unavailable', statusCode: 502 })
+	expect(
+		classifyRuntimeError(new Error('stream aborted'), false, false).code,
+	).toBe('network_error')
+	expect(classifyRuntimeError(new Error('aborted')).code).toBe('aborted')
 })
 
 it('73 · 临时故障只在本次回复内重试，耗尽后卡片指向原执行，401 等用户处理', () =>

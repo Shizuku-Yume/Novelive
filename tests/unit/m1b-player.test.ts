@@ -1,8 +1,10 @@
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { afterEach, expect, test, vi } from 'vitest'
 import { playerProgressRequest } from '../../packages/creator/src/contract/player-progress'
+import { deriveAccentFromImage } from '../../packages/creator/src/models/image'
 import { Project } from '../../packages/creator/src/project'
 import { listLibrary } from '../../packages/creator/src/project/library'
 import {
@@ -691,4 +693,48 @@ test('asset edits change the cache path and cached bytes on the next load', asyn
 	expect(await readFile(join(cache, roomPath(sixth)), 'utf8')).toBe(
 		'bacKground',
 	)
+})
+
+test('作品主色与书库封面都取自当前登记的主视觉，手动主色优先', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'novelive-accent-'))
+	directories.push(directory)
+	const root = join(directory, 'project')
+	await seedPlayerProject(root, Buffer.from('bg'), Buffer.from('sprite'))
+	const dataDir = join(directory, 'data')
+	await mkdir(join(dataDir, 'projects'), { recursive: true })
+	await writeFile(join(dataDir, 'projects', playerWorkId), root)
+	const load = async () =>
+		(await loadPlayerChapter(root, playerWorkId, join(directory, 'cache')))
+			.accent
+	expect(await load()).toBeUndefined()
+	const visual = await sharp({
+		create: { width: 8, height: 8, channels: 3, background: '#2364d2' },
+	})
+		.webp()
+		.toBuffer()
+	using project = await Project.open(root)
+	const path = `volumes/v1/works/${playerWorkId}/assets/main_visual.webp`
+	await project.writeFile(path, visual)
+	project.registerWork({ workId: playerWorkId, title: '测试' })
+	project.database
+		.prepare(
+			"INSERT INTO asset(work_id,asset_id,kind,scope_level,scope_id,file_path,status,current_content_json,revision,metadata_json,created_at,updated_at) VALUES(?,'main_visual','style','work',?,?,'drawn',?,1,'{}',0,0)",
+		)
+		.run(
+			playerWorkId,
+			playerWorkId,
+			path,
+			JSON.stringify({ contentId: 'x', path }),
+		)
+	expect(await load()).toBe(await deriveAccentFromImage(visual))
+	expect((await listLibrary(dataDir)).works[0]?.mainVisual?.src).toMatch(
+		/^production\//,
+	)
+	const file = projectFiles.work('v1', playerWorkId)
+	const work = await project.read(file)
+	await project.write(file, {
+		...work,
+		settings: { ...work.settings, accent: '#C04030' },
+	})
+	expect(await load()).toBe('#c04030')
 })

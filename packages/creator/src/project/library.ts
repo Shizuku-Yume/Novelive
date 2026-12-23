@@ -39,7 +39,7 @@ export type LibraryWorkEntry = {
 	imported: boolean
 	lastActivityAt: number
 	/**
-	 * 作品主视觉（`assets/style/main-visual.webp` 已生成时存在）：
+	 * 作品主视觉（已生成时存在）：
 	 * `src` 为缓存相对路径（界面经 `window.novelive.resourceUrl(mainVisual.src)`
 	 * 转为 `novelive://cache/...` URL），`version` 为版本号（文件 mtimeMs / drawnAt），
 	 * 主视觉重画后随之变化以刷新封面缓存。
@@ -238,7 +238,7 @@ async function resolveLibraryMainVisual(
 	volumeId: string,
 	workId: string,
 ): Promise<LibraryWorkEntry['mainVisual']> {
-	const relPath = await resolveWorkMainVisualPath(project, volumeId, workId)
+	const relPath = resolveWorkMainVisualPath(project, volumeId, workId)
 	const absolutePath = join(project.root, relPath)
 	const stats = await existing(() => stat(absolutePath))
 	if (!stats?.isFile()) return undefined
@@ -500,9 +500,20 @@ export async function relocateLibraryBinding(
 			'所选文件夹不是有效的工程：无法读取工程文件',
 		)
 	}
-	// 与 production/bindings remember() 相同的原子写：临时文件 + rename，
-	// 中途崩溃不会留下半个绑定文件。标题随行（第二行）：之后这条绑定
-	// 不可读时，书库行仍显示作品名而不是裸 UUID。
+	await writeBinding(dataDir, workId, directory, title)
+	return { workId, directory }
+}
+
+/**
+ * 原子写：临时文件 + rename，中途崩溃不会留下半个绑定文件。标题随行（第二行）：
+ * 之后这条绑定不可读时，书库行仍显示作品名而不是裸 UUID。
+ */
+export async function writeBinding(
+	dataDir: string,
+	workId: string,
+	directory: string,
+	title?: string,
+) {
 	const file = join(bindingsDir(dataDir), workId)
 	await mkdir(dirname(file), { recursive: true })
 	const tmp = join(
@@ -511,5 +522,51 @@ export async function relocateLibraryBinding(
 	)
 	await writeFile(tmp, formatBinding(directory, title))
 	await rename(tmp, file)
-	return { workId, directory }
+}
+
+/**
+ * 把已有工程放回书库：选工程文件夹，或装着许多工程的上级文件夹。
+ * 书库里已经有、并且打得开的作品保持原位置。
+ */
+export async function openLibraryProjects(dataDir: string, directory: string) {
+	const isProject = (path: string) =>
+		existsSync(join(path, projectFiles.database))
+	const folders = isProject(directory)
+		? [directory]
+		: (await readdir(directory, { withFileTypes: true }))
+				.filter((entry) => entry.isDirectory())
+				.map((entry) => join(directory, entry.name))
+				.filter(isProject)
+	const present = new Set(
+		(await listLibrary(dataDir)).works.map(({ workId }) => workId),
+	)
+	const added: string[] = []
+	let found = 0
+	let failure: unknown
+	for (const folder of folders) {
+		try {
+			using project = await Project.open(folder)
+			const { volumeIds } = await project.read(projectFiles.series)
+			for (const volumeId of volumeIds) {
+				const { workIds } = await project.read(projectFiles.volume(volumeId))
+				for (const workId of workIds) {
+					found++
+					if (present.has(workId)) continue
+					const { title } = await project.read(
+						projectFiles.work(volumeId, workId),
+					)
+					await writeBinding(dataDir, workId, folder, title)
+					present.add(workId)
+					added.push(workId)
+				}
+			}
+		} catch (error) {
+			failure = error
+		}
+	}
+	if (!found) {
+		if (failure) throw failure
+		throw new LibraryError('not-a-project', '所选文件夹里没有工程')
+	}
+	return { added, found }
 }

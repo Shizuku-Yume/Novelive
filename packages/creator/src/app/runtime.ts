@@ -45,6 +45,7 @@ import {
 	type CrewSchedulerEventService,
 	createCrewAssetCache,
 	createCrewEventProjector,
+	createProducerVoice,
 	createSchedulerEventService,
 	createWorkProjectRegistry,
 	type WorkProjectRegistry,
@@ -64,6 +65,7 @@ export class CrewAppRuntime {
 	private readonly assetCache: CrewAssetCache
 	private readonly eventProjector: CrewEventProjector
 	private readonly schedulerEvents: CrewSchedulerEventService
+	private readonly producerVoice: ReturnType<typeof createProducerVoice>
 	private readonly runtimes = new Map<string, RoleSessionRuntime>()
 	private readonly subscribedSessions = new Map<
 		string,
@@ -106,6 +108,7 @@ export class CrewAppRuntime {
 			getRuntime: (workId) => this.runtimes.get(workId),
 			getOpenProject: (workId) => this.projectRegistry.getOpen(workId),
 		})
+		this.producerVoice = createProducerVoice(this.deps)
 		this.unsubSummary = this.streamBus.subscribeSummary((event) => {
 			this.eventProjector.publishSummaryEvent(event)
 		})
@@ -343,6 +346,7 @@ export class CrewAppRuntime {
 				}),
 			onEvent: (event) => {
 				this.schedulerEvents.handleEvent(event)
+				this.producerVoice.handle(this.runtimes.get(event.workId), event)
 				this.emitItemDeltas()
 			},
 		})
@@ -503,6 +507,7 @@ export class CrewAppRuntime {
 			}
 			await this.scheduler.queue.remove(workId)
 		}
+		await this.producerVoice.clear(workId)
 		const runtime = this.runtimes.get(workId)
 		if (runtime) {
 			runtime.abortWork(workId)
@@ -549,6 +554,7 @@ export class CrewAppRuntime {
 				runtime.registry.listActive().map((entry) => entry.runPromise),
 			),
 		)
+		await this.producerVoice.clear()
 		this.streamBus.flushNow()
 		this.unsubSummary?.()
 		this.unsubSummary = null

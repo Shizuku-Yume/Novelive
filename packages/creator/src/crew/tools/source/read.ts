@@ -10,6 +10,7 @@ import {
 } from '../../../domain/assets'
 import { readOutline } from '../../../domain/outline'
 import { hasSource, paragraphCitation } from '../../../domain/source'
+import { takePage } from '../page'
 import {
 	clampInt,
 	errorCard,
@@ -21,27 +22,26 @@ import {
 	translateSourceError,
 } from './helpers'
 import type {
-	SourceParagraphItem,
 	SourceReadDetails,
 	SourceReadNotesDetails,
 	SourceToolsContext,
 } from './types'
 
-const MAX_READ_LIMIT = 50
-const DEFAULT_READ_LIMIT = 20
+const MAX_NOTES_LIMIT = 50
+const DEFAULT_NOTES_LIMIT = 20
 
 const sourceReadParams = obj({
 	chapterId: opt(str({ minLength: 1 })),
 	fromParagraph: opt(str({ minLength: 1 })),
 	toParagraph: opt(str({ minLength: 1 })),
 	offset: opt(int({ minimum: 0 })),
-	limit: opt(int({ minimum: 1, maximum: MAX_READ_LIMIT })),
+	limit: opt(int({ minimum: 1 })),
 })
 
 const sourceReadNotesParams = obj({
 	chapterId: str({ minLength: 1 }),
 	offset: opt(int({ minimum: 0 })),
-	limit: opt(int({ minimum: 1, maximum: MAX_READ_LIMIT })),
+	limit: opt(int({ minimum: 1, maximum: MAX_NOTES_LIMIT })),
 })
 
 export function createSourceReadTool(ctx: SourceToolsContext) {
@@ -52,12 +52,11 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 		name: 'source_read',
 		label: '读取章节原文或章节清单',
 		description:
-			'不传 chapterId 时返回当前卷章清单（卷名、卷章标识、完整标题和参与状态）；传 chapterId 时返回实际读取的段落序号和标识范围。续读沿用原范围和下一页 offset，不要重复已读段落。',
+			'不传 chapterId 时返回当前卷章清单（卷名、卷章标识、完整标题和参与状态）；传 chapterId 时读取正文，普通章节一次返回全文；超长章节才分页，按返回的下一页 offset 续读。',
 		parameters: sourceReadParams,
 		executionMode: 'parallel',
 		replay: 'safe',
 		async execute(_toolCallId, params) {
-			const limit = clampInt(params.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)
 			const offset = normalizeOffset(params.offset)
 
 			try {
@@ -140,135 +139,65 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					params.chapterId,
 				)
 
+				const ids = ctx.sourceIndex?.hasChapter(ctx.workId, params.chapterId)
+					? ctx.sourceIndex.chapterParagraphIds(ctx.workId, params.chapterId)
+					: undefined
+				const all = ids
+					? (ids.length
+							? (ctx.sourceIndex?.read(
+									ctx.workId,
+									params.chapterId,
+									ids[0],
+									ids[ids.length - 1],
+								) ?? [])
+							: []
+						).map((row) => ({ id: row.paragraphId, text: row.text }))
+					: (
+							await loadChapterParagraphsFromDisk(
+								ctx.project,
+								volumeId,
+								ctx.workId,
+								params.chapterId,
+							)
+						).paragraphs
+				const chapterLength = all.length
+				const reject = (text: string, errorMessage: string) =>
+					errorResult<SourceReadDetails>(text, {
+						ok: false,
+						chapterId: params.chapterId,
+						errorMessage,
+					})
 				let startIdx = 0
-				let chapterLength: number
-				let totalParagraphs = 0
-				let selected: SourceParagraphItem[] = []
-				let hasMore = false
-				let nextOffset: number | undefined
-
-				if (ctx.sourceIndex?.hasChapter(ctx.workId, params.chapterId)) {
-					const allIds = ctx.sourceIndex.chapterParagraphIds(
-						ctx.workId,
-						params.chapterId,
-					)
-					chapterLength = allIds.length
-					let endIdx = chapterLength - 1
-
-					if (params.fromParagraph !== undefined) {
-						startIdx = allIds.indexOf(params.fromParagraph)
-						if (startIdx === -1) {
-							return errorResult(
-								`章节「${params.chapterId}」中不存在起始段落「${params.fromParagraph}」。`,
-								{
-									ok: false,
-									chapterId: params.chapterId,
-									errorMessage: `章节「${title}」中不存在起始段落「${paragraphDisplayLabel(params.fromParagraph)}」。`,
-								},
-							)
-						}
-					}
-					if (params.toParagraph !== undefined) {
-						endIdx = allIds.indexOf(params.toParagraph)
-						if (endIdx === -1) {
-							return errorResult(
-								`章节「${params.chapterId}」中不存在结束段落「${params.toParagraph}」。`,
-								{
-									ok: false,
-									chapterId: params.chapterId,
-									errorMessage: `章节「${title}」中不存在结束段落「${paragraphDisplayLabel(params.toParagraph)}」。`,
-								},
-							)
-						}
-					}
-					if (allIds.length > 0 && endIdx < startIdx) {
-						return errorResult(
-							`段落范围顺序有误：起始段「${params.fromParagraph}」位于结束段「${params.toParagraph}」之后。`,
-							{
-								ok: false,
-								chapterId: params.chapterId,
-								errorMessage: '段落范围起止顺序有误，请检查后重试。',
-							},
+				let endIdx = chapterLength - 1
+				if (params.fromParagraph !== undefined) {
+					startIdx = all.findIndex((p) => p.id === params.fromParagraph)
+					if (startIdx === -1)
+						return reject(
+							`章节「${params.chapterId}」中不存在起始段落「${params.fromParagraph}」。`,
+							`章节「${title}」中不存在起始段落「${paragraphDisplayLabel(params.fromParagraph)}」。`,
 						)
-					}
-
-					const rangedIds =
-						allIds.length === 0 ? [] : allIds.slice(startIdx, endIdx + 1)
-					totalParagraphs = rangedIds.length
-					const pageIds = rangedIds.slice(offset, offset + limit)
-					if (pageIds.length > 0) {
-						const rows = ctx.sourceIndex.read(
-							ctx.workId,
-							params.chapterId,
-							pageIds[0],
-							pageIds[pageIds.length - 1],
-						)
-						selected = rows.map((row) => ({
-							id: row.paragraphId,
-							text: row.text,
-						}))
-					}
-					hasMore = offset + pageIds.length < totalParagraphs
-					nextOffset = hasMore ? offset + pageIds.length : undefined
-				} else {
-					const loaded = await loadChapterParagraphsFromDisk(
-						ctx.project,
-						volumeId,
-						ctx.workId,
-						params.chapterId,
-					)
-					const allParagraphs = loaded.paragraphs
-					chapterLength = allParagraphs.length
-					let endIdx = chapterLength - 1
-
-					if (params.fromParagraph !== undefined) {
-						startIdx = allParagraphs.findIndex(
-							(p) => p.id === params.fromParagraph,
-						)
-						if (startIdx === -1) {
-							return errorResult(
-								`章节「${params.chapterId}」中不存在起始段落「${params.fromParagraph}」。`,
-								{
-									ok: false,
-									chapterId: params.chapterId,
-									errorMessage: `章节「${title}」中不存在起始段落「${paragraphDisplayLabel(params.fromParagraph)}」。`,
-								},
-							)
-						}
-					}
-					if (params.toParagraph !== undefined) {
-						endIdx = allParagraphs.findIndex((p) => p.id === params.toParagraph)
-						if (endIdx === -1) {
-							return errorResult(
-								`章节「${params.chapterId}」中不存在结束段落「${params.toParagraph}」。`,
-								{
-									ok: false,
-									chapterId: params.chapterId,
-									errorMessage: `章节「${title}」中不存在结束段落「${paragraphDisplayLabel(params.toParagraph)}」。`,
-								},
-							)
-						}
-					}
-					if (allParagraphs.length > 0 && endIdx < startIdx) {
-						return errorResult(
-							`段落范围顺序有误：起始段「${params.fromParagraph}」位于结束段「${params.toParagraph}」之后。`,
-							{
-								ok: false,
-								chapterId: params.chapterId,
-								errorMessage: '段落范围起止顺序有误，请检查后重试。',
-							},
-						)
-					}
-
-					const ranged =
-						allParagraphs.length === 0
-							? []
-							: allParagraphs.slice(startIdx, endIdx + 1)
-					totalParagraphs = ranged.length
-					selected = ranged.slice(offset, offset + limit)
-					hasMore = offset + selected.length < totalParagraphs
-					nextOffset = hasMore ? offset + selected.length : undefined
 				}
+				if (params.toParagraph !== undefined) {
+					endIdx = all.findIndex((p) => p.id === params.toParagraph)
+					if (endIdx === -1)
+						return reject(
+							`章节「${params.chapterId}」中不存在结束段落「${params.toParagraph}」。`,
+							`章节「${title}」中不存在结束段落「${paragraphDisplayLabel(params.toParagraph)}」。`,
+						)
+				}
+				if (chapterLength > 0 && endIdx < startIdx)
+					return reject(
+						`段落范围顺序有误：起始段「${params.fromParagraph}」位于结束段「${params.toParagraph}」之后。`,
+						'段落范围起止顺序有误，请检查后重试。',
+					)
+				const ranged = all.slice(startIdx, endIdx + 1)
+				const totalParagraphs = ranged.length
+				const selected = takePage(
+					ranged.slice(offset, params.limit && offset + params.limit),
+					(p) => p.text.length,
+				)
+				const hasMore = offset + selected.length < totalParagraphs
+				const nextOffset = hasMore ? offset + selected.length : undefined
 
 				const isLastChapterInVolume =
 					params.chapterId === volumeChapterIds.at(-1)
@@ -432,7 +361,7 @@ export function createSourceReadNotesTool(ctx: SourceToolsContext) {
 		executionMode: 'parallel',
 		replay: 'safe',
 		async execute(_toolCallId, params) {
-			const limit = clampInt(params.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT)
+			const limit = clampInt(params.limit, DEFAULT_NOTES_LIMIT, MAX_NOTES_LIMIT)
 			const offset = normalizeOffset(params.offset)
 
 			try {

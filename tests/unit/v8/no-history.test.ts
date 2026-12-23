@@ -175,8 +175,8 @@ it('freezes a non-executable text change at commit, survives later edits and re-
 	expect(before).toHaveLength(1)
 	expect(before[0].card?.change).toEqual({
 		kind: 'text',
-		before: original,
-		after: edited,
+		before: original.slice(2),
+		after: edited.slice(2),
 	})
 	expect(before[0].card?.actions ?? []).toEqual([])
 	const third = ': 雨停了。'
@@ -193,8 +193,8 @@ it('freezes a non-executable text change at commit, survives later edits and re-
 	expect(changes[0].card).toEqual(before[0].card)
 	expect(changes[1].card?.change).toEqual({
 		kind: 'text',
-		before: edited,
-		after: third,
+		before: edited.slice(2),
+		after: third.slice(2),
 	})
 	expect(project.store.getChapter(workId, chapterId)?.revision).toBe(3)
 })
@@ -306,8 +306,7 @@ it('commits the writer tool file, revision, sync and display card together, even
 			chapterId,
 			sceneId,
 			mode: 'replace_scene',
-			source: next,
-			expectedRevision: 1,
+			script: next,
 		})
 	const initial = await call('session.get', { workId, sessionId })
 	project.database.exec(
@@ -332,8 +331,8 @@ it('commits the writer tool file, revision, sync and display card together, even
 	expect(changes).toHaveLength(1)
 	expect(changes[0].card?.change).toEqual({
 		kind: 'text',
-		before: original,
-		after: edited,
+		before: original.slice(2),
+		after: edited.slice(2),
 	})
 	expect(
 		project.store.getProposal(changes[0].card?.cardId ?? ''),

@@ -256,7 +256,7 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 					const form = panel.getByTestId('member-settings')
 					await form
 						.getByRole('combobox', { name: '使用模型', exact: true })
-						.selectOption({ label: '本地离线模型 · 备用文字' })
+						.selectOption({ label: '备用文字' })
 					await shot('continue-work-switch')
 					await form.getByRole('button', { name: '切换模型后继续' }).click()
 				} else await action.click()

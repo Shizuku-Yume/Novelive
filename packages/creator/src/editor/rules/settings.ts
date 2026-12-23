@@ -1,10 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { compile } from '@earendil-works/pi-schema'
-import {
-	projectFiles,
-	type WorkSettings,
-	workSettingsSchema,
-} from '@novelive/format/model'
+import { projectFiles, workSettingsSchema } from '@novelive/format/model'
 import type { CommandInput, CommandOutput } from '../../contract'
 import {
 	contentRevision,
@@ -13,9 +9,7 @@ import {
 	withResourceLock,
 	writeAuditedFile,
 } from '../../domain/project'
-import { isFsError } from '../../fs-error'
-import { deriveAccentFromImage } from '../../models'
-import { type Project, resolveWorkMainVisualPath } from '../../project'
+import type { Project } from '../../project'
 
 const validSettings = compile(workSettingsSchema)
 
@@ -110,139 +104,6 @@ export function saveSettings(
 				db.prepare(
 					'UPDATE work SET revision = revision + 1, updated_at = ? WHERE work_id = ?',
 				).run(Date.now(), workId)
-			},
-		)
-		return {
-			revision: contentRevision([version + 1, next]),
-			settings: next,
-		}
-	})
-}
-
-/**
- * 主视觉落盘后提取默认主色并写入 settings.accent（标记 accentSource: 'main-visual'）。
- * 只在尚未设置主色或当前主色来源于主视觉时写回，绝不覆盖创作者手动设定。
- */
-export async function applyDerivedAccent(
-	project: Project,
-	volumeId: string,
-	workId: string,
-	bytes: Buffer | Uint8Array,
-): Promise<{ updated: boolean; settings?: WorkSettings }> {
-	return withResourceLock(project, `settings:${workId}`, async () => {
-		const row = project.database
-			.prepare('SELECT revision FROM work WHERE work_id = ?')
-			.get(workId)
-		if (!row) return { updated: false }
-		const file = projectFiles.work(volumeId, workId)
-		const work = await project.read(file)
-		if (
-			work.settings.accent !== undefined &&
-			work.settings.accentSource !== 'main-visual'
-		)
-			return { updated: false }
-		const derived = await deriveAccentFromImage(bytes)
-		if (
-			work.settings.accent === derived &&
-			work.settings.accentSource === 'main-visual'
-		)
-			return { updated: false }
-		const next: WorkSettings = {
-			...work.settings,
-			accent: derived,
-			accentSource: 'main-visual',
-		}
-		await writeAuditedFile(
-			project,
-			file.path,
-			`${JSON.stringify({ ...work, settings: next }, null, '\t')}\n`,
-			() => {
-				const db = project.database
-				new ProjectStore(db).sessions.recordChange({
-					workId: workId,
-					role: 'producer',
-					anchorKind: 'work',
-					anchorId: workId,
-					title: '更新作品设置',
-					summary: '作品设置已保存',
-					change: settingsChange(work.settings, next),
-				})
-				db.prepare(
-					'UPDATE work SET revision = revision + 1, updated_at = ? WHERE work_id = ?',
-				).run(Date.now(), workId)
-			},
-		)
-		return { updated: true, settings: next }
-	})
-}
-
-/**
- * `work.restoreDerivedAccent`：从当前已生成的主视觉重新提取默认主色，
- * 写入 settings.accent 并标记 accentSource: 'main-visual'。
- */
-export async function restoreDerivedAccent(
-	project: Project,
-	volumeId: string,
-	input: CommandInput<'work.restoreDerivedAccent'>,
-): Promise<CommandOutput<'work.restoreDerivedAccent'>> {
-	const exists = project.database
-		.prepare('SELECT revision FROM work WHERE work_id = ?')
-		.get(input.workId)
-	if (!exists) throw { code: 'not_found', message: '工程中找不到这部作品。' }
-	const mainVisualRelPath = await resolveWorkMainVisualPath(
-		project,
-		volumeId,
-		input.workId,
-	)
-	let bytes: Buffer
-	try {
-		bytes = await project.readFile(mainVisualRelPath)
-	} catch (error) {
-		if (isFsError(error, 'ENOENT'))
-			throw {
-				code: 'invalid_state',
-				message: '还没有生成主视觉，无法恢复默认主色。',
-			}
-		throw error
-	}
-	const derived = await deriveAccentFromImage(bytes)
-	return withResourceLock(project, `settings:${input.workId}`, async () => {
-		const row = project.database
-			.prepare('SELECT revision FROM work WHERE work_id = ?')
-			.get(input.workId)
-		if (!row) throw { code: 'not_found', message: '工程中找不到这部作品。' }
-		const version = Number(row.revision)
-		const file = projectFiles.work(volumeId, input.workId)
-		const work = await project.read(file)
-		const next: WorkSettings = {
-			...work.settings,
-			accent: derived,
-			accentSource: 'main-visual',
-		}
-		if (isDeepStrictEqual(work.settings, next)) {
-			return {
-				revision: contentRevision([version, work.settings]),
-				settings: { ...work.settings },
-			}
-		}
-		await writeAuditedFile(
-			project,
-			file.path,
-			`${JSON.stringify({ ...work, settings: next }, null, '\t')}\n`,
-			() => {
-				const db = project.database
-				new ProjectStore(db).sessions.recordChange({
-					workId: input.workId,
-					role: 'producer',
-					anchorKind: 'work',
-					anchorId: input.workId,
-					title: '更新作品设置',
-					summary: '作品设置已保存',
-					change: settingsChange(work.settings, next),
-				})
-				db.prepare(
-					'UPDATE work SET revision = revision + 1, updated_at = ? WHERE work_id = ?',
-				).run(Date.now(), input.workId)
 			},
 		)
 		return {

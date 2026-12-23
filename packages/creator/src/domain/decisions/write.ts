@@ -15,14 +15,8 @@ import {
 	productionDemand,
 	stopIntent,
 } from '../execution'
-import {
-	commitGatePart,
-	currentGate,
-	illustrationSources,
-	readGate,
-	screenIllustrations,
-	supersedeGate,
-} from '../gates'
+import { commitGatePart, currentGate, readGate, supersedeGate } from '../gates'
+import { illustrationSources, screenIllustrations } from '../illustrations'
 import { finishItem } from '../items'
 import { outlineEntries, prepareOutline } from '../outline'
 import {
@@ -160,7 +154,7 @@ function recordOrdinary(
 				getAttempt(project, workId, String(selected.failed_attempt_id)),
 				String(selected.current_attempt_id),
 				'change_visual',
-				String(payload.proposedVisual),
+				[payload.proposedVisual, row.input.reason].filter(Boolean).join('\n'),
 			)
 			return
 		}

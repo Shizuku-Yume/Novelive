@@ -84,6 +84,57 @@
 	margin-top: var(--space-3);
 }
 
+/* ---------- 开章的章名 ---------- */
+.play-chapter-title {
+	position: absolute;
+	inset: 0 0 auto;
+	z-index: 3;
+	display: grid;
+	gap: var(--space-2);
+	padding: var(--space-8) var(--space-8) calc(var(--space-8) * 2);
+	background: linear-gradient(
+		color-mix(in srgb, var(--stage-scrim) 72%, transparent),
+		transparent
+	);
+	color: var(--stage-text);
+	font-family: var(--font-display);
+	pointer-events: none;
+	opacity: 0;
+	animation: play-chapter-title 5s var(--ease-out) 0.4s;
+}
+
+.play-chapter-title span {
+	font-size: var(--text-14);
+	letter-spacing: 0.22em;
+	opacity: 0.78;
+}
+
+.play-chapter-title strong {
+	font-size: var(--text-32);
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-shadow:
+		0 1px 2px var(--stage-scrim),
+		0 2px 16px var(--stage-scrim);
+}
+
+@keyframes play-chapter-title {
+	0% {
+		opacity: 0;
+		transform: translateX(calc(var(--space-4) * -1));
+	}
+
+	14%,
+	78% {
+		opacity: 1;
+		transform: none;
+	}
+
+	100% {
+		opacity: 0;
+	}
+}
+
 /* ---------- 重看角标 ---------- */
 .play-reread-badge {
 	position: absolute;

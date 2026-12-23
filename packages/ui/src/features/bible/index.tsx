@@ -1,4 +1,5 @@
 import type { MessageFocusDto } from '@novelive/creator/contract'
+import { lookName } from '@novelive/format/model'
 import {
 	BookOpen,
 	Check,
@@ -45,7 +46,9 @@ import {
 	type Scope,
 } from './api'
 import s from './Bible.module.css'
+import { Originals, useOriginals } from './Originals'
 import { useBibleSelection } from './selection'
+import { styleSource } from './styleSource'
 
 const t = scoped('bible')
 const ageLabels = {
@@ -174,7 +177,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			if (
 				(event.type === 'asset.changed' ||
 					event.type === 'bible.changed' ||
-					event.type === 'asset.candidateCreated') &&
+					event.type === 'asset.candidatesChanged') &&
 				event.payload.workId === workId
 			)
 				refresh()
@@ -323,6 +326,9 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			live = false
 		}
 	}, [scope, personAssets])
+	const originals = useOriginals(workId, version, (error) =>
+		fail(humanizeError(error).message),
+	)
 	const [detail, read] = useState<Detail>()
 	useEffect(() => {
 		read(undefined)
@@ -342,22 +348,23 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 	}, [scope, art])
 	const tabName = sections().find((x) => x.value === tab)?.label
 	const artName = (a: Art) => {
+		if (a.name && a.kind !== 'style') return a.name
 		const [owner, look, pose] = a.assetId.split('/')
 		const ownerPerson = data?.bible.character.find((p) => p.id === owner)
 		const ownerPlace = data?.bible.location.find((p) => p.id === owner)
 		if (a.kind === 'expression')
 			return (
-				ownerPerson?.expressions?.find((x) => x.id === pose)?.description ??
+				lookName(ownerPerson?.expressions?.find((x) => x.id === pose) ?? {}) ||
 				t('表情')
 			)
 		if (a.kind === 'character')
 			return (
-				ownerPerson?.costumes?.find((x) => x.id === look)?.description ??
+				lookName(ownerPerson?.costumes?.find((x) => x.id === look) ?? {}) ||
 				t('立绘')
 			)
 		if (a.kind === 'location' || a.kind === 'variant')
 			return (
-				ownerPlace?.variants?.find((x) => x.id === look)?.description ??
+				lookName(ownerPlace?.variants?.find((x) => x.id === look) ?? {}) ||
 				t('地点')
 			)
 		if (a.kind === 'style') return t('画风')
@@ -647,6 +654,15 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			{sideOccurrences}
 		</div>
 	)
+	const entityNames = new Map(
+		[...(body?.character ?? []), ...(body?.location ?? [])].map((x) => [
+			x.id,
+			x.name,
+		]),
+	)
+	const originalsOf = (id?: string) => (
+		<Originals rows={originals} names={entityNames} of={id} />
+	)
 	const mediaRow = (label: string, variant: 'scene' | 'expression') => (
 		<>
 			{(visual.length > 0 || (compact && hasAside)) && (
@@ -687,7 +703,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			{avatar(c)}
 			<span className={s.personLabel}>
 				<strong>{c.name}</strong>
-				<small>{title(c.firstSeenChapter)}</small>
+				<small>{display(c.identity) || title(c.firstSeenChapter)}</small>
 			</span>
 			{c.id === person?.id && <Check size={14} aria-hidden="true" />}
 		</Button>
@@ -1016,6 +1032,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 										</section>
 									)}
 									{!visual.some((a) => a.currentContent) && emptySection}
+									{originalsOf(c.id)}
 								</div>
 								{compact && candidates}
 							</div>
@@ -1115,45 +1132,22 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					{citations(place.id)}
 					{history(place)}
 					{mediaRow(t('变体'), 'scene')}
+					{originalsOf(place.id)}
 				</>
 			)
 		if (tab === 'style' && style) {
-			const origins = {
-				library: t('画风库'),
-				illustration: t('原书插图'),
-				sample: t('画风样张'),
-				none: t('纯文字'),
-			}
 			const scope = data.provenance.style[style.id]
-			const libraryLabel =
-				library &&
-				[origins.library, library.name, `v${library.version}`]
-					.filter(Boolean)
-					.join(' · ')
-			const kind =
-				style.source?.kind ?? (style.noReferenceImage ? 'none' : undefined)
-			const source = kind
-				? kind === 'library' && libraryLabel
-					? libraryLabel
-					: origins[kind]
-				: [
-						scope && levels()[scope],
-						!style.references?.length && t('未记录来源类型'),
-					]
-						.filter(Boolean)
-						.join(' · ')
+			const source = styleSource(style, {
+				library,
+				level: scope && levels()[scope],
+				hasOriginals: originals.length > 0,
+			})
 			return (
 				<>
 					<h2>{t('画风')}</h2>
-					{!kind && libraryLabel ? (
-						<KvRow align="start" label={t('本作所选画风')}>
-							{libraryLabel}
-						</KvRow>
-					) : (
-						<KvRow align="start" label={t('参考来源')}>
-							{source}
-						</KvRow>
-					)}
+					<KvRow align="start" label={source.label}>
+						{source.text}
+					</KvRow>
 					{pictures(visual, 'scene')}
 					<h3>{t('画风描述')}</h3>
 					<p>{text(style.description, t('画风'))}</p>
@@ -1428,8 +1422,9 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 							{references}
 						</>
 					)}
+					{tab === 'gallery' && originalsOf()}
 					{!currentList.length &&
-						(tab === 'gallery' || !data.conflicts.length) &&
+						(tab === 'gallery' ? !originals.length : !data.conflicts.length) &&
 						empty}
 				</>
 			)

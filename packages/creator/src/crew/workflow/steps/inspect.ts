@@ -1,13 +1,16 @@
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { sanitizeUserFacingError } from '../../../agent-runtime'
 import {
-	assetCardLabel,
 	getAssetCandidate,
 	listAssetCandidates,
 	primaryStyle,
+	workAssetLabel,
 } from '../../../domain/assets'
+import { resolveInheritedBible } from '../../../domain/bible'
 import { ExecutionStore } from '../../../domain/execution'
+import { originalFigure, readOriginal } from '../../../domain/illustrations'
 import { defaultSessionTitle } from '../../../domain/session-title'
+import { depictedCharacters, designReference } from '../../tools'
 import type {
 	AssetPoolInspectInput,
 	AssetPoolInspectVerdict,
@@ -19,6 +22,7 @@ import {
 } from '../plan'
 import type { WorkRunOutcome } from '../queue'
 import { isAbortError } from '../recovery'
+import { assetBrief, mainVisualBrief } from './brief'
 import {
 	checkStepGate,
 	computeWorkflowStepHash,
@@ -28,13 +32,15 @@ import {
 	getLatestEntrySeq,
 	isPlainRecord,
 } from './helpers'
-import { preparePortraitReview } from './portrait-review'
+import { portraitPreview, preparePortraitReview } from './portrait-review'
 import type {
 	StepExecutionContext,
 	StepExecutionInput,
 	StepExecutionResult,
 	StepExecutor,
 } from './types'
+
+const inspectTools = ['art_inspect', 'assets_read', 'bible_read'] as const
 
 export async function defaultInspectAsset(
 	ctx: StepExecutionContext,
@@ -66,6 +72,23 @@ export async function defaultInspectAsset(
 		)
 		images = review.images
 		portraitNote = review.note
+		// 首张立绘对着原书插图验收，换脸换发色当场能看出来。
+		const original =
+			!base &&
+			(await originalFigure(project, workId, input.task.assetId.split('/')[0]))
+		if (original) {
+			images.push({
+				type: 'image',
+				mimeType: 'image/webp',
+				data: (
+					await readOriginal(project, original.path, original.box)
+				).toString('base64'),
+			})
+			portraitNote = [
+				portraitNote,
+				`最后一张附图是原书插图里的同一角色${original.color ? '' : '（黑白，颜色以设定为准）'}，发型、五官和服装要对得上；画法、姿势和取景不必相同。`,
+			].join('\n')
+		}
 	} else {
 		try {
 			if (
@@ -84,6 +107,27 @@ export async function defaultInspectAsset(
 		} catch (error) {
 			if (input.task.metadata?.initialVisual === true) throw error
 		}
+		if (input.task.kind === 'cg' && images.length) {
+			// 没有定稿立绘对照，监修只能凭文字猜谁是谁。
+			const { character } = await resolveInheritedBible(project, {
+				level: 'work',
+				volumeId,
+				workId,
+			})
+			const names: string[] = []
+			for (const person of depictedCharacters(
+				character,
+				input.task.depicts?.characters,
+				input.task.promptSummary ?? '',
+			)) {
+				const look = await designReference(project, workId, person)
+				if (!look?.bytes) continue
+				images.push(await portraitPreview(look.bytes))
+				names.push(`图 ${images.length} 为「${person.name}」的参考图`)
+			}
+			if (names.length)
+				portraitNote = `图 1 为本次候选，${names.join('，')}。只核对画面里露出来的部分，动作和取景以画面说明为准。`
+		}
 	}
 
 	const executions = new ExecutionStore(project)
@@ -100,13 +144,14 @@ export async function defaultInspectAsset(
 	const promptText = [
 		`请验收资产「${input.task.assetId}」的候选版本「${input.versionId}」（第 ${input.attempt}/${input.maxAttempts} 次验收）。`,
 		input.task.promptSummary
-			? `预期画面说明：${input.task.promptSummary}`
+			? `预期画面说明（色调和笔法以下面的画风为准，样貌和服装以设定为准）：${input.task.promptSummary}`
 			: undefined,
 		portraitNote,
-		'请对照设定集与候选图像，调用 art_inspect 提交验收结论：',
+		'候选图已附上，画风与设定附在下面。看图后直接调用 art_inspect 提交验收结论：',
 		'- 符合要求则 verdict 设为 pass；',
 		'- 存在偏差需重绘则 verdict 设为 reject，并将 retriesExhausted 设为 false（由调度池统一控制重试与占位回退）；',
 		'- 如需内容降敏调整则 verdict 设为 desensitize_proposal。',
+		await assetBrief(project, { workId, volumeId }, input.task),
 	]
 		.filter(Boolean)
 		.join('\n')
@@ -118,10 +163,12 @@ export async function defaultInspectAsset(
 			workId,
 			volumeId,
 			session: input.supervisorSession,
+			allowedTools: inspectTools,
+			deliverWith: ['art_inspect'],
 			handoffFrom: input.painterSession.sessionId,
 			prompt: {
 				text: promptText,
-				displaySummary: `验收美术资产「${assetCardLabel(input.task.assetId)}」候选版本`,
+				displaySummary: `验收美术资产「${workAssetLabel(project, workId, input.task.assetId)}」候选版本`,
 				...(images.length ? { images } : {}),
 			},
 			chapterId: input.task.chapterId,
@@ -158,7 +205,7 @@ export async function defaultInspectAsset(
 				typeof details.feedback === 'string' &&
 				details.feedback.trim().length > 0
 					? details.feedback
-					: '视觉验收已给出结论。'
+					: '没有发现需要修改的地方。'
 			if (details.verdict === 'pass') {
 				return { approved: true, feedback }
 			}
@@ -176,7 +223,7 @@ export async function defaultInspectAsset(
 			return {
 				approved: false,
 				requestUncertain: true,
-				feedback: '美术验收请求结果尚未核实。',
+				feedback: '美术监修的回复中断了。',
 			}
 		}
 		const assistantText = extractTextFromAssistantMessage(
@@ -197,7 +244,7 @@ export async function defaultInspectAsset(
 			return {
 				approved: false,
 				requestUncertain: true,
-				feedback: '美术验收请求结果尚未核实。',
+				feedback: '美术监修的回复中断了。',
 			}
 		}
 		return {
@@ -301,14 +348,16 @@ export async function runStyleVisualInspection(
 	const isRetry = attempt > 1
 	const multiCandidateNote =
 		pendingCandidates.length > 1
-			? `当前共有 ${pendingCandidates.length} 张未审候选（${pendingCandidates.map((c) => c.candidateId).join('、')}），请逐张对照后对通过的候选判 pass 或对不达标的候选判 reject。`
+			? `当前共有 ${pendingCandidates.length} 张未审候选，请在同一轮里逐张提交结论，通过的判 pass，不达标的判 reject。`
 			: undefined
 	const retryNote = isRetry
 		? `（第 ${attempt}/${maxAttempts} 次验收；若仍需重绘请将 retriesExhausted 设为 false，由流程统一控制重试次数）`
 		: undefined
 	const promptText = [
-		`请验收作品「${workTitle}」的主视觉与首章视觉定调候选资产${styleAsset ? `（${styleAsset.assetId}）` : ''}，调用 assets_read 查看待核对候选版本，对照画风设定与候选图通过 art_inspect 提交验收结论。${retryNote ?? ''}`,
+		`请验收作品「${workTitle}」的主视觉与首章视觉定调候选资产${styleAsset ? `（${styleAsset.assetId}）` : ''}。候选图已附上，编号：${pendingCandidates.map((c) => c.candidateId).join('、')}。看图后直接调用 art_inspect 提交验收结论。${retryNote ?? ''}`,
+		'这是交给创作者挑选画风的样张。只在画错人物、肢体或五官崩坏、出现文字水印、明显不合画风时退回；饰品、服装细节的颜色偏差写进 feedback 供创作者参考，仍判通过。',
 		multiCandidateNote,
+		await mainVisualBrief(ctx.project, { workId, volumeId }),
 	]
 		.filter(Boolean)
 		.join('\n')
@@ -318,6 +367,8 @@ export async function runStyleVisualInspection(
 		workId,
 		volumeId,
 		session: supervisorSession,
+		allowedTools: inspectTools,
+		deliverWith: ['art_inspect'],
 		handoffFrom: painterSessionId,
 		prompt: {
 			text: promptText,

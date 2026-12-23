@@ -9,6 +9,7 @@ import {
 	readModelRequest,
 	requestTask,
 	startModelRequest,
+	unverifiedImageRequests,
 } from '../../../packages/creator/src/domain/execution'
 import type { DomainProject } from '../../../packages/creator/src/domain/project'
 import {
@@ -469,7 +470,7 @@ it('请求凭据：供应方已交付或持久化已交付都直接复用，绝�
 	)
 })
 
-it('状态不明：重启、继续、插队均不能重发；仅显式按原请求键＋执行身份重新核实后重试一次', async () => {
+it('状态不明：重启、插队均不能重发；仅显式按原请求键＋执行身份重新核实后重试一次', async () => {
 	const lookups: string[] = []
 	await replayScenario(
 		async (h, p) => {
@@ -493,7 +494,6 @@ it('状态不明：重启、继续、插队均不能重发；仅显式按原请�
 				executionId: original.executionId,
 				requestKey: 'unknown-a',
 			}
-			await h.call('crew.resume', { workId })
 			const prioritized = await h.call('crew.prioritize', {
 				workId,
 				preemptActive: true,
@@ -801,12 +801,11 @@ it('同一执行前一工具轮已交付，后一轮查凭据出错：仍标不�
 			})
 			expect(
 				(await h.call('crew.item', { workId, itemId: 'turn-2' })).reason,
-			).toContain('暂时无法核实')
+			).toContain('没有拿到结果')
 			expect(productionRows(p)[0]).toMatchObject({
 				status: 'interrupted',
 				result: 'first-result',
 			})
-			await h.call('crew.resume', { workId })
 			expect((await h.restart()).entries[0].eligible).toBe(false)
 			available = true
 			const settled = await h.restart()
@@ -876,7 +875,7 @@ it('S31：收到完成快照就关闭运行时，也必须等本轮真实图片�
 	})
 })
 
-it('G2 B1：制作复用先打开的资料员会话，重启继续不能重发未知请求', async () => {
+it('G2 B1：制作复用先打开的资料员会话；重启不自动重发，点继续只补发一次断掉的文字回复', async () => {
 	await replayScenario(
 		async (h, p) => {
 			const { items } = await h.call('bibleAssets.sourcePage', { workId })
@@ -896,28 +895,27 @@ it('G2 B1：制作复用先打开的资料员会话，重启继续不能重发�
 			const requests = () =>
 				p.database
 					.prepare(
-						`SELECT r.state,e.session_id FROM model_request r JOIN task_execution e USING(execution_id) WHERE e.work_id=?`,
+						`SELECT r.state,e.session_id FROM model_request r JOIN task_execution e USING(execution_id) WHERE e.work_id=? ORDER BY r.rowid`,
 					)
 					.all(workId)
 			expect(requests()).toEqual([
 				{ state: 'unknown', session_id: session.sessionId },
 			])
 			await h.restart()
-			await h.call('crew.resume', { workId })
-			const queue = await h.idle()
 			expect(h.requests).toHaveLength(1)
+			expect((await h.call('crew.resume', { workId })).resumed).toBe(true)
+			await h.idle()
+			expect(h.requests).toHaveLength(2)
 			expect(requests()).toEqual([
 				{ state: 'unknown', session_id: session.sessionId },
+				{ state: 'delivered', session_id: session.sessionId },
 			])
-			expect(queue.entries.find((e) => e.workId === workId)).toMatchObject({
-				eligible: false,
-			})
 		},
 		() => ({ statuses: [401, 200] }),
 	)
 })
 
-it('G2R2 N1：停止中的改画面请求未核实，重启后 held 常规制作也不能重发', async () => {
+it('G2R2 N1：停止中的改画面请求没有结果，重启不重发，点继续重画一次并采用', async () => {
 	let entered = Promise.withResolvers<void>()
 	let release = Promise.withResolvers<void>()
 	let images: string[] = []
@@ -964,9 +962,10 @@ it('G2R2 N1：停止中的改画面请求未核实，重启后 held 常规制作
 			)
 			expect(images).toHaveLength(2)
 			await h.restart()
+			expect(images).toHaveLength(2)
 			await h.call('crew.resume', { workId })
 			await h.idle()
-			expect(images).toHaveLength(2)
+			expect(images).toHaveLength(3)
 			expect(
 				p.database
 					.prepare(
@@ -975,9 +974,10 @@ it('G2R2 N1：停止中的改画面请求未核实，重启后 held 常规制作
 					.all(assetId),
 			).toEqual([
 				{ state: 'delivered', retry_approved_at: null },
-				{ state: 'unknown', retry_approved_at: null },
+				{ state: 'unknown', retry_approved_at: expect.any(Number) },
+				{ state: 'delivered', retry_approved_at: null },
 			])
-			expect(p.store.getAsset(workId, assetId)?.status).not.toBe('drawn')
+			expect(p.store.getAsset(workId, assetId)?.status).toBe('drawn')
 		},
 		(p, _b, mode) => {
 			entered = Promise.withResolvers<void>()
@@ -1041,8 +1041,6 @@ it('G2R2 N1：手动画师会话中的原图请求未知，只有精确授权才
 			await expect(
 				h.call('crew.request.retry', { ...exact, executionId: 'other' }),
 			).rejects.toThrow()
-			await h.call('crew.resume', { workId })
-			await h.idle()
 			expect(images).toHaveLength(2)
 			await h.call('crew.request.retry', exact)
 			await h.idle()
@@ -1085,7 +1083,7 @@ it('G2R2 N1：手动画师会话中的原图请求未知，只有精确授权才
 	)
 })
 
-it('G2R2 N1：批次中两张图都未知，停止期间只授权一张，重启继续不能放开另一张', async () => {
+it('G2R2 N1：批次中两张图都没有结果，重启不重发，继续后两张各重画一次', async () => {
 	let images: string[] = []
 	await replayScenario(
 		async (h, p) => {
@@ -1102,17 +1100,11 @@ it('G2R2 N1：批次中两张图都未知，停止期间只授权一张，重启
 			const request = readModelRequest(p, a.requestKey)
 			if (!request) throw new Error('未找到首张图的原始请求。')
 			await h.call('crew.stop', { workId })
-			await h.call('crew.request.retry', {
-				workId,
-				requestKey: request.requestKey,
-				executionId: request.executionId,
-			})
 			await h.restart()
 			expect(images).toHaveLength(2)
 			await h.call('crew.resume', { workId })
 			const after = await h.idle()
-			expect(images).toHaveLength(3)
-			expect(images[2]).toContain('cg-left')
+			expect(images).toHaveLength(4)
 			const current = getAttempt(p, workId, a.attemptId)
 			expect(current.status).toBe('adopted')
 			expect(
@@ -1122,23 +1114,10 @@ it('G2R2 N1：批次中两张图都未知，停止期间只授权一张，重启
 					)
 					.get(current.requestKey),
 			).toEqual({ resumes_execution_id: request.executionId })
-			expect(getAttempt(p, workId, b.attemptId)).toEqual(b)
-			expect((await failure(h, 'cg-right')).binding).toEqual(right.binding)
-			expect(
-				p.database
-					.prepare(
-						'SELECT state,retry_approved_at FROM model_request WHERE request_key=?',
-					)
-					.get(b.requestKey),
-			).toEqual({ state: 'unknown', retry_approved_at: null })
+			expect(getAttempt(p, workId, b.attemptId).status).toBe('adopted')
 			expect(
 				after.entries.find((e) => e.workId === workId)?.resumeRefs,
-			).toEqual([
-				expect.objectContaining({
-					requestKey: b.requestKey,
-					resultUnknown: true,
-				}),
-			])
+			).toEqual([])
 			expect(
 				(await h.call('crew.items', { workId })).items.filter(
 					(i) =>
@@ -1213,7 +1192,7 @@ it('R02：明确授权旧文本后续跑制作原角色回合，不重派已有�
 	)
 })
 
-it('R02：图像已有本地交付标记不再要求核对，无标记未知图仍拦截', async () => {
+it('R02：没有制作任务在等的图，断了也不列为待办，不拦下一次绘制', async () => {
 	await replayScenario(async (h, p) => {
 		for (const [assetId, marker] of [
 			['main_visual', 'local-image-delivery'],
@@ -1230,15 +1209,8 @@ it('R02：图像已有本地交付标记不再要求核对，无标记未知图�
 				.prepare('UPDATE model_request SET result_ref=? WHERE request_key=?')
 				.run(marker, request.requestKey)
 		}
-		const entry = (await h.restart()).entries.find(
-			(row) => row.workId === workId,
-		)
-		expect(entry?.resumeRefs.filter((ref) => ref.resultUnknown)).toEqual([
-			expect.objectContaining({
-				requestKey: 'cg-garden',
-				requestKind: 'image',
-			}),
-		])
+		expect((await h.restart()).entries).toEqual([])
+		expect(unverifiedImageRequests(p, workId).size).toBe(0)
 		expect(
 			p.database
 				.prepare(

@@ -13,7 +13,7 @@ import {
 	renderRolePrompt,
 	sampleWriterDraft,
 } from '../../crew/roles'
-import { composeWriting } from '../../crew/writer'
+import { composeWriting, selectedPreset } from '../../crew/writer'
 import {
 	createDisplayTextResolver,
 	paragraphDisplayLabel,
@@ -149,6 +149,21 @@ async function previewMessages(
 		}
 	}
 	return { messages }
+}
+
+/** 这部作品眼下生效的文风、约束和替换规则：作品自己改过的优先，其次是选用的预设。 */
+export async function writerSettingsOf(
+	deps: CrewHandlerContext['deps'],
+	project: DomainProject,
+	workId: string,
+) {
+	const prefs = preferences(project, workId)
+	return selectedPreset(
+		await deps.writerCatalog?.readWriterCatalog(),
+		prefs.writerPresetId,
+		prefs.writerOverride,
+		await deps.readWriterConfig?.(),
+	).writerSettings
 }
 
 export const writerHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =

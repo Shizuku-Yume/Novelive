@@ -1,6 +1,36 @@
 /* 会话消息流：用户右缘主色气泡（--bubble-max 85% 局部常量，原型同值），
    成员左缘纸面气泡；中断 / 出错尾部重试按钮。 */
 
+.frame {
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.footer {
+	position: absolute;
+	inset-block-end: var(--space-3);
+	inset-inline: 0;
+	display: flex;
+	justify-content: center;
+	pointer-events: none;
+	animation: footer-in var(--dur-fast) var(--ease-out);
+}
+
+.footer > * {
+	pointer-events: auto;
+	box-shadow: var(--shadow-raised);
+}
+
+@keyframes footer-in {
+	from {
+		opacity: 0;
+		transform: translateY(var(--space-1));
+	}
+}
+
 .scroll {
 	flex: 1;
 	min-height: 0;

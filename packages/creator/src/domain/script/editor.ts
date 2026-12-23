@@ -9,6 +9,7 @@ import {
 	ScriptEditError,
 } from '@novelive/format/script'
 import type { CommandInput } from '../../contract'
+import { scriptLabeler } from '../assets'
 import {
 	type AuditedFileProject,
 	ProjectStore,
@@ -62,8 +63,41 @@ export function editChapterScripts(
 		: result
 }
 
+const STAGE_LABEL: Record<string, string> = {
+	bg: '背景',
+	show: '出场',
+	hide: '退场',
+	move: '走位',
+	face: '表情',
+	costume: '换装',
+	cg: '插画',
+}
+
+type Labeler = (id: string) => string
+
+export function readableLine(line: string, label: Labeler) {
+	const text = line.replace(/\s*#[\da-f]{4}\s*$/i, '').trim()
+	const [, action, target] = /^@([\w-]+)\s*(\S*)/.exec(text) ?? []
+	if (action) {
+		const kind = STAGE_LABEL[action]
+		if (!kind) return '〔镜头效果〕'
+		return target.includes('/') || target.startsWith('cg-')
+			? `〔${kind}：${label(target)}〕`
+			: `〔${kind}〕`
+	}
+	if (/^(?:scene|source)\s/.test(text)) return ''
+	const spoken = /^([\w-]*)(\s+\(inner\))?(?:\s+as\s+([^:]+))?:\s*(.*)$/.exec(
+		text,
+	)
+	if (!spoken) return text
+	const [, id, inner, alias, body] = spoken
+	const words = body.replace(/\{[^}]*\}/g, '')
+	if (!id) return words
+	return `${alias?.trim() ?? label(id)}${inner ? '（独白）' : ''}：${words}`
+}
+
 // 只保留有差异的可读行，不保留 NVS 指令、行标识或可执行逆补丁。
-function editedLines(before: string, after: string) {
+function editedLines(before: string, after: string, label: Labeler) {
 	const left = before.split(/\r?\n/)
 	const right = after.split(/\r?\n/)
 	let from = 0
@@ -78,13 +112,24 @@ function editedLines(before: string, after: string) {
 		endLeft--
 		endRight--
 	}
+	// 只动了演出指令时带上后面那句，看得出改的是哪里。
+	const stageOnly = [
+		...left.slice(from, endLeft),
+		...right.slice(from, endRight),
+	].every((line) => !line.trim() || line.trim().startsWith('@'))
+	if (stageOnly) {
+		const next = left
+			.slice(endLeft)
+			.findIndex((line) => line.trim() && !line.trim().startsWith('@'))
+		if (next >= 0) {
+			endLeft += next + 1
+			endRight += next + 1
+		}
+	}
 	const display = (lines: string[]) =>
 		lines
-			.map((line) =>
-				line
-					.replace(/\s*#[\da-f]{4}\s*$/i, '')
-					.replace(/^\s*@[a-z]+\b.*$/i, '场景指令'),
-			)
+			.map((line) => readableLine(line, label))
+			.filter(Boolean)
 			.join('\n')
 	return {
 		before: display(left.slice(from, endLeft)),
@@ -92,8 +137,8 @@ function editedLines(before: string, after: string) {
 	}
 }
 
-export function scriptChange(before: string, after: string) {
-	return { kind: 'text' as const, ...editedLines(before, after) }
+export function scriptChange(before: string, after: string, label: Labeler) {
+	return { kind: 'text' as const, ...editedLines(before, after, label) }
 }
 
 export async function commitSceneEdits(
@@ -111,7 +156,9 @@ export async function commitSceneEdits(
 		const old = before[i].nvs
 		if (old === scene.nvs) continue
 		files.set(projectFiles.scene(ref, scene.sceneId), scene.nvs)
-		changes.push(editedLines(old, scene.nvs))
+		changes.push(
+			editedLines(old, scene.nvs, scriptLabeler(project, ref.workId)),
+		)
 	}
 	const { workId, chapterId } = ref
 	const store = new ProjectStore(project.database)

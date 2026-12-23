@@ -1,3 +1,4 @@
+export { alike, letterPairs } from './alike'
 export {
 	ALL_ROLE_DEFINITIONS,
 	type AssembledRoleSession,

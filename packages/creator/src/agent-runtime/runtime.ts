@@ -40,11 +40,7 @@ import {
 	continuationExecutionIds,
 	loadContinuationTranscript,
 } from './continuation-transcript'
-import {
-	createCoreStreamFn,
-	extractTextFromToolContent,
-	sumUsage,
-} from './core-runner'
+import { createCoreStreamFn, sumUsage } from './core-runner'
 import {
 	AgentRuntimeError,
 	classifyLengthLimit,
@@ -55,6 +51,7 @@ import {
 	type CrewTool,
 	presentCrewToolCall,
 	presentRuntimeErrorCard,
+	reportModelInput,
 	sanitizeUserFacingError,
 	toPiAgentTool,
 	type UiCard,
@@ -71,9 +68,9 @@ import {
 	recoverInterruptedSessions,
 } from './session-store'
 import {
-	createToolLoopGuard,
 	getStreamStallError,
 	type StallGuardOptions,
+	watchToolLoops,
 } from './stall-guard'
 import {
 	CrewStreamBus,
@@ -139,7 +136,6 @@ export interface RunRoleSessionOptions {
 	stallGuard?: StallGuardOptions | false
 	chapterId?: string
 	contextWindowTokens?: number
-	getProducerStateSnapshot?: () => string | Promise<string>
 	summarizeOlderMessages?: (
 		olderMessages: AgentMessage[],
 		signal?: AbortSignal,
@@ -165,6 +161,8 @@ export interface LiveSessionEntry {
 	agent: Agent
 	abortController: AbortController
 	pendingModelSwap?: ModelSwapTarget
+	/** 放弃正在等的这次模型请求，马上重发。 */
+	resend?: () => void
 	runPromise?: Promise<RunRoleSessionResult>
 }
 
@@ -237,6 +235,12 @@ export class LiveSessionRegistry {
 		assertParentSession(sessionId)
 		entry.agent.followUp(message)
 		return true
+	}
+
+	resend(sessionId: string): boolean {
+		const resend = this.entries.get(sessionId)?.resend
+		resend?.()
+		return !!resend
 	}
 
 	abort(sessionId: string): boolean {
@@ -634,10 +638,23 @@ export class RoleSessionRuntime {
 			options.stallGuard === false
 				? undefined
 				: (options.stallGuard ?? this.defaultStallGuard)
-		const toolLoopGuard =
+		const loops =
 			options.stallGuard === false
 				? undefined
-				: createToolLoopGuard(stallGuardConfig)
+				: watchToolLoops(stallGuardConfig, {
+						nudge: (text) => {
+							stallNudges += 1
+							agent.steer({
+								role: 'user',
+								content: [{ type: 'text', text }],
+								timestamp: Date.now(),
+							})
+						},
+						abort: (error) => {
+							stallAbortError = error
+							agent.abort()
+						},
+					})
 
 		let stallNudges = 0
 		let stallAbortError: AgentRuntimeError | undefined
@@ -652,7 +669,16 @@ export class RoleSessionRuntime {
 			cacheRetention: options.cacheRetention,
 			headers: options.headers,
 			samplingParams: options.samplingParams,
-			stallGuard: options.stallGuard === false ? false : stallGuardConfig,
+			stallGuard:
+				options.stallGuard === false
+					? false
+					: {
+							...stallGuardConfig,
+							onRequest: (resend) => {
+								const entry = this.registry.get(options.sessionId)
+								if (entry) entry.resend = resend
+							},
+						},
 		})
 
 		let modelFailure: AgentRuntimeError | undefined
@@ -665,14 +691,13 @@ export class RoleSessionRuntime {
 		}
 		let activeRequest: ActiveModelRequest | undefined
 		const streamFn: StreamFn = (model, originalContext, callOptions) => {
-			for (const tool of toolMap.values())
-				tool.onModelInput?.(
-					model.input.includes('image'),
-					originalContext.messages
-						.filter((m) => m.role === 'toolResult')
-						.filter((m) => m.toolName === tool.name && !m.isError),
-				)
+			reportModelInput(
+				toolMap.values(),
+				model.input.includes('image'),
+				originalContext.messages,
+			)
 			return recoverTextStream({
+				background: existingSession.origin === 'pipeline',
 				send,
 				fetch: options.fetch,
 				custom: !!options.streamFn,
@@ -732,7 +757,6 @@ export class RoleSessionRuntime {
 			chapterId: options.chapterId,
 			contextWindowTokens: () =>
 				options.contextWindowTokens ?? activeModel.contextWindow ?? 128_000,
-			getProducerStateSnapshot: options.getProducerStateSnapshot,
 			summarizeOlderMessages: options.summarizeOlderMessages,
 			toolDisplayLabel: (name) => toolMap.get(name)?.label,
 		})
@@ -799,43 +823,21 @@ export class RoleSessionRuntime {
 						swap.thinkingLevel ?? swap.model.thinkingLevel ?? 'off',
 				}
 			},
-			afterToolCall: toolLoopGuard
-				? async (context) => {
-						if (abortController.signal.aborted) return { terminate: true }
-						if (
-							paintOwner &&
-							terminalPaintResult(context.toolCall.name, context.result.details)
-						)
-							return undefined
-						const resultText = extractTextFromToolContent(
-							context.result.content,
-						)
-						const decision = toolLoopGuard.recordToolCall({
-							toolName: context.toolCall.name,
-							args: context.args,
-							resultText,
-							isError: context.isError,
-							turnKey: context.assistantMessage,
-						})
-						if (decision.action === 'nudge') {
-							stallNudges += 1
-							stallGuardConfig?.onNudge?.(decision.reason, decision.message)
-							agent.steer({
-								role: 'user',
-								content: [{ type: 'text', text: decision.message }],
-								timestamp: Date.now(),
-							})
-							return undefined
-						}
-						if (decision.action === 'abort') {
-							stallAbortError = decision.error
-							stallGuardConfig?.onStall?.(decision.error)
-							agent.abort()
-							return { terminate: true }
-						}
-						return undefined
-					}
-				: undefined,
+			afterToolCall: async (context) => {
+				if (abortController.signal.aborted) return { terminate: true }
+				const { toolCall, result, isError } = context
+				if (paintOwner && terminalPaintResult(toolCall.name, result.details))
+					return
+				if (
+					loops?.record(context.assistantMessage, context.args, {
+						toolCallId: toolCall.id,
+						toolName: toolCall.name,
+						content: result.content,
+						isError,
+					})
+				)
+					return { terminate: true }
+			},
 			// 截断的正文即使能通过剧本校验也不能落稿，工具参数截断也不能触发续轮。
 			finishTurn: (turn, signal) => {
 				paintEnded =
@@ -844,7 +846,7 @@ export class RoleSessionRuntime {
 					turn.toolResults.some((result) =>
 						terminalPaintResult(result.toolName, result.details),
 					)
-				return modelFailure || paintEnded
+				return modelFailure || paintEnded || loops?.finishTurn(turn)
 					? { action: 'end' }
 					: options.finishTurn?.(turn, signal)
 			},
@@ -1440,6 +1442,10 @@ export class RoleSessionRuntime {
 
 	swapModel(sessionId: string, target: ModelSwapTarget): void {
 		this.registry.queueModelSwap(sessionId, target)
+	}
+
+	resend(sessionId: string): boolean {
+		return this.registry.resend(sessionId)
 	}
 
 	abort(sessionId: string): boolean {

@@ -1,6 +1,7 @@
 import { Alerts, notificationPath } from './features/alerts'
 import { BibleLink, PlayLink } from './features/bible'
 import { PackageNotice } from './features/install'
+import { StoryLink } from './features/story'
 // Global layers first: component modules must come later in the bundle so
 // their same-specificity rules (e.g. a menu's opaque background) override the
 // base utilities (.glass-panel) instead of being overridden by them.
@@ -122,6 +123,7 @@ function App() {
 												<BibleLink />
 												<DocumentNav />
 												<PlayLink workId={work.workId} />
+												<StoryLink workId={work.workId} variant="navigation" />
 											</div>
 										</>
 									)}

@@ -22,6 +22,7 @@ export const actions = [
 	'batch_redraw',
 	'redraw_chapter_assets',
 	'redraw_character_sprites',
+	'repaint',
 ] as const
 export type ReworkAction = (typeof actions)[number]
 const use = obj({ chapterId: id, sceneId: id, usage: id })
@@ -64,6 +65,10 @@ const selection = {
 	candidateId: opt(id),
 	count: opt(int({ minimum: 1 })),
 	chapterIds: opt(ids),
+	/** repaint：只重画这些角色的立绘和表情。 */
+	characterIds: opt(ids),
+	/** repaint：只画还缺的（占位、没画成、过期），画好的不动。 */
+	missingOnly: opt(bool()),
 }
 export const previewSchema = obj({
 	workId,
@@ -75,6 +80,8 @@ export const previewSchema = obj({
 	count: int(),
 	impact: ids,
 	usageRef: usage,
+	/** repaint 开工时要标成过期、由配图步骤重画的图。 */
+	repaintIds: opt(ids),
 })
 export type ReworkPreview = Static<typeof previewSchema>
 const status = oneOf([

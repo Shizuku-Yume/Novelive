@@ -11,6 +11,14 @@
 	line-height: 1.75;
 }
 
+/* 栏很窄时值列只剩几个字，字段名改到上面。 */
+@container (max-width: 260px) {
+	.kv {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0;
+	}
+}
+
 .wide {
 	grid-template-columns: var(--kv-label-w-wide) minmax(0, 1fr);
 }

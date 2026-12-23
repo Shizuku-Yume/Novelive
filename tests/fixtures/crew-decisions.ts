@@ -296,6 +296,17 @@ type Options = {
 	beforeModel?: (workId: string, role: string) => Promise<void>
 	verify?: CrewAppDependencies['verifyModelRequest']
 }
+/** 制片主动说明是旁路请求，不计入流程请求，也不进录制。 */
+export const isProducerUpdate = (body: string) =>
+	body.includes('主动向创作者说明刚发生的事')
+export const producerUpdateSse = async () =>
+	new Response(
+		(await textSse('流程有新进展。').text()).replace(
+			/,"usage":\{[^}]+\}/gu,
+			'',
+		),
+		{ headers: { 'content-type': 'text/event-stream' } },
+	)
 export function crewHarness(
 	root: string,
 	mode: Recording,
@@ -312,6 +323,23 @@ export function crewHarness(
 		const number = requests.push(body)
 		return { body, number }
 	}
+	const replay = createReplayFetch({
+		mode,
+		directory: join(root, 'cassette'),
+		normalizeIds: true,
+		rebindIds: true,
+		fetch: async (input, init) => {
+			if (mode === 'strict') throw new Error('严格回放不得访问网络')
+			const { body, number } = await observe(new Request(input, init))
+			const status = options.statuses?.[number - 1] ?? 200
+			return status === 200
+				? (options.offlineTurn?.(number, body) ?? textSse('已核对庭院。'))
+				: new Response('请求未完成', { status })
+		},
+		onReplay: async (request) => {
+			await observe(request)
+		},
+	})
 	const start = () => {
 		const app = createCrewAppRuntime({
 			cacheDir,
@@ -355,23 +383,12 @@ export function crewHarness(
 					apiKey: 'offline-fixture',
 				}
 			},
-			fetch: createReplayFetch({
-				mode,
-				directory: join(root, 'cassette'),
-				normalizeIds: true,
-				rebindIds: true,
-				fetch: async (input, init) => {
-					if (mode === 'strict') throw new Error('严格回放不得访问网络')
-					const { body, number } = await observe(new Request(input, init))
-					const status = options.statuses?.[number - 1] ?? 200
-					return status === 200
-						? (options.offlineTurn?.(number, body) ?? textSse('已核对庭院。'))
-						: new Response('请求未完成', { status })
-				},
-				onReplay: async (request) => {
-					await observe(request)
-				},
-			}),
+			fetch: async (input, init) => {
+				const request = new Request(input, init)
+				return isProducerUpdate(await request.clone().text())
+					? producerUpdateSse()
+					: replay(request)
+			},
 			onActiveChange: (_id, active) => {
 				if (active) settled = Promise.withResolvers<void>()
 				else settled.resolve()

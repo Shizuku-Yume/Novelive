@@ -14,6 +14,7 @@ import { Series } from '../features/series'
 import { SettingsPage, settingsRoute } from '../features/settings'
 import { Share } from '../features/share'
 import { Source } from '../features/source'
+import { StoryPage } from '../features/story'
 import { studioRoute } from '../features/studio'
 import { StyleDetail, stylesRoute } from '../features/styles'
 import { usageRoute } from '../features/usage'
@@ -21,6 +22,7 @@ import { welcomeRoute } from '../features/welcome'
 
 const registered = [
 	{ path: '/player', kind: 'player', parent: '/', Component: PlayerPage },
+	{ path: '/story', kind: 'player', parent: '/', Component: StoryPage },
 	{ path: '/bible', kind: 'bible', parent: '/studio', Component: Bible },
 	{ path: '/assets', kind: 'assets', parent: '/studio', Component: Assets },
 	{ path: '/redraw', kind: 'redraw', parent: '/studio', Component: Rework },

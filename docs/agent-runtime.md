@@ -114,42 +114,15 @@ const ctx: AgentContext = {
 
 ## 3. 提示词资产
 
-### 3.1 格式
+### 3.1 职务提示词
 
-提示词是资产文件，不是 TS 模板字符串。位置 `packages/creator/src/prompts/<id>.md`：
+七个职务的提示词各是一份 `packages/creator/src/crew/roles/prompts/<职务>.md`，由 `crew/roles/prompts.ts` 加载并填入目标语言等变量。创作者可在设置里整份改写，也可一键恢复默认。
 
-```markdown
----
-id: preview.chapter
-version: 1
-role: fast
-inputs: [language]
----
-You preview fiction chapters written in {{language}} for a visual novel adaptation pipeline.
-…
-```
+打包后读不到源文件，所以同一份内容还内嵌在 `infra/config/prompts-embedded.ts`。改完 `.md` 后运行 `node scripts/gen-prompts.mjs` 重新生成，不要手改内嵌文件。
 
-frontmatter 是 `---` 包围的 `key: value` 行，四个字段：
+### 3.2 步骤资料
 
-- `id`：点分命名，必须与注册表里的键一致（不一致抛 `InvalidPromptError`）；
-- `version`：正整数，**每次改内容都要升**——它进输入哈希与 `run journal`，不升版本等于让旧结果和新提示词错配；
-- `role`：可选，默认角色槽位；
-- `inputs`：JSON 数组字符串，正文 `{{var}}` 占位变量名列表。
-
-正文用 `{{var}}` 占位，`render(values)` 缺变量直接抛 `MissingPromptVariableError`——宁可当场报错也不发残缺提示词。
-
-### 3.2 注册与加载
-
-提示词正文就是 `packages/creator/src/prompts/<id>.md` 资产文件；`packages/creator/src/prompts/index.ts` 是**生成文件**——每次新增或修改提示词后跑 `node scripts/gen-prompts.mjs`，它把目录下全部 `.md` 按 id 内嵌为纯字符串导出到 `promptAssets`（vite、vitest 与纯 node/tsx 加载方式一致）。有单测断言生成文件与 `.md` 资产同步，忘了重新生成会在 CI 挂掉。加载：
-
-```ts
-import { loadPrompt } from '../agent/index.js'
-
-const prompt = loadPrompt('preview.chapter')   // { ref, role, inputs, body, render }
-const text = prompt.render({ language: '中文' })
-```
-
-未注册 id 抛 `UnknownPromptError`。`prompt.id@version` 进 trace、`run journal` 输入哈希与缓存 sessionId，用量面板和 `agent_event` 里能直接看出一次 run 用的是哪版提示词。
+流程步骤（审稿、导演、画师、监修、编剧备料）需要的原文、剧本、设定和素材清单由 `crew/workflow/steps/brief.ts` 等处拼进派发消息，提示词不再要求成员自己逐项查阅。
 
 ### 3.3 写法约定
 
@@ -302,7 +275,7 @@ canonical JSON：对象键排序、undefined 丢弃——结构相等的输入�
 
 ## 8. 接入清单（新阶段 checklist）
 
-1. 写提示词 `packages/creator/src/prompts/<id>.md`：frontmatter 齐 `id/version/role/inputs`，跑 `node scripts/gen-prompts.mjs` 重新生成 `prompts/index.ts`；
+1. 写提示词 `packages/creator/src/crew/roles/prompts/<职务>.md`，跑 `node scripts/gen-prompts.mjs` 更新内嵌文件；
 2. 用 pi-schema 写输出 schema，`Static` 取类型，顶层形状顺应合并规则（数组拼接、对象递归合并）；
 3. 写只读工具（如需调查）：参数只收 ID、输出紧凑可翻页、报错可执行、可重入；
 4. 组 `AgentSpec`：`system`/`context`/`task` 只依赖 input，内容由稳到变；

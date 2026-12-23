@@ -134,9 +134,6 @@ test('73 · 制作台直达缺配项，两道同职务检查可辨，临时故�
 						timeline.getByRole('button', { name: /^继续/ }),
 					).toHaveCount(1)
 					await expect(
-						timeline.getByRole('button', { name: '核对本次请求' }),
-					).toHaveCount(0)
-					await expect(
 						timeline.getByRole('button', { name: '这个成员的设置' }),
 					).toHaveCount(0)
 					const { sessions } = await callCreator(page, 'session.list', {

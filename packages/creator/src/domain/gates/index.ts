@@ -13,13 +13,6 @@ import { decisionRefFor, finishItem, upsertItem } from '../items'
 import { type DomainProject, DomainProjectError } from '../project'
 import { initialOutfits } from './visual'
 
-export {
-	applyArchivistScreening,
-	illustrationFiles,
-	illustrationSources,
-	importArchivistScreening,
-	screenIllustrations,
-} from './illustrations'
 export { initialOutfits, outfitOwner, retainOutfitCandidate } from './visual'
 
 export type Gate = {
@@ -35,6 +28,10 @@ export type Gate = {
 }
 const selectGate = `SELECT gate_id AS gateId,work_id AS workId,scope_kind AS scopeKind,scope_id AS scopeId,step_id AS stepId,
  execution_id AS executionId,plan_revision AS planRevision,input_ref AS inputRef,status FROM workflow_gate`
+/** 目录与视觉逐项核对各自的内容；作品版本号改个书名、补条设定都会涨，不能拿来作废已定的几项。 */
+export const tracksParts = ({ stepId }: Pick<Gate, 'stepId'>) =>
+	stepId === 'outline' || stepId === 'first_chapter_visual'
+
 export function currentGate(
 	project: DomainProject,
 	workId: string,
@@ -189,7 +186,8 @@ export function ensureGate(
 	if (
 		active &&
 		active.planRevision === planRevision &&
-		isDeepStrictEqual(JSON.parse(active.inputRef), scope)
+		(tracksParts(active) ||
+			isDeepStrictEqual(JSON.parse(active.inputRef), scope))
 	)
 		return active
 	const gateId = randomUUID()
@@ -222,6 +220,33 @@ export function ensureGate(
 			JSON.stringify(scope),
 		)
 	return readGate(project, workId, gateId)
+}
+
+/** 造型被删掉或不再需要时，把没定下来的那几项从审阅里撤掉，不再等它。 */
+export function dropOutfitParts(
+	project: DomainProject,
+	gate: Gate,
+	keep: ReadonlySet<string>,
+) {
+	for (const part of gateParts(project, gate)) {
+		if (
+			part.kind !== 'outfit' ||
+			part.status === 'accepted' ||
+			keep.has(part.target.id)
+		)
+			continue
+		project.database
+			.prepare(
+				"UPDATE gate_part SET status='superseded' WHERE gate_id=? AND part_id=?",
+			)
+			.run(gate.gateId, part.partId)
+		if (part.proposalId)
+			project.database
+				.prepare(
+					"UPDATE proposal SET status='expired',resolved_at=? WHERE proposal_id=? AND status='pending'",
+				)
+				.run(Date.now(), part.proposalId)
+	}
 }
 
 export type ReviewResult = {

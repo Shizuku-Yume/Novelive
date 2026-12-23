@@ -1,21 +1,26 @@
 import { hash } from 'node:crypto'
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai'
-import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import {
+	arr,
+	int,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from '@earendil-works/pi-schema'
 import { formatVersion } from '@novelive/format/model'
 import {
 	defineCrewTool,
 	recordExecutedAction,
 	sanitizeCardText,
 } from '../../../agent-runtime'
-import {
-	assetCardLabel,
-	assetCardLabelNamesFromBible,
-} from '../../../domain/assets'
+import { illustrationSubjectSchema } from '../../../contract/items'
 import { resolveInheritedBible } from '../../../domain/bible'
 import {
 	applyArchivistScreening,
 	illustrationFiles,
-} from '../../../domain/gates'
+} from '../../../domain/illustrations'
 import { prepareLlmImage } from '../../../models'
 import {
 	clampInt,
@@ -29,6 +34,7 @@ import type {
 	IllustrationCategory,
 	IllustrationListItem,
 	IllustrationScreeningEntry,
+	ScreenedIllustration,
 	SourceScreenIllustrationsDetails,
 	SourceToolsContext,
 } from './types'
@@ -50,7 +56,7 @@ interface ScreeningStoreDocument {
 	entries: Record<string, IllustrationScreeningEntry>
 }
 
-const pageSize = 4
+const pageSize = 8
 
 type ImageReceipt = {
 	item: IllustrationListItem
@@ -60,17 +66,29 @@ type ImageReceipt = {
 	imageIndex: number
 }
 
+const choice = {
+	decision: opt(oneOf(['keep', 'reject'])),
+	category: opt(oneOf(['character', 'location', 'cg', 'style', 'other'])),
+	subjects: opt(arr(illustrationSubjectSchema)),
+	chapterId: opt(str({ minLength: 1 })),
+	note: opt(str()),
+}
 const sourceScreenIllustrationsParams = obj({
 	action: oneOf(['list', 'assign', 'reject']),
 	offset: opt(int({ minimum: 0 })),
 	limit: opt(int({ minimum: 1, maximum: pageSize })),
 	illustrationId: opt(str({ minLength: 1 })),
-	decision: opt(oneOf(['keep', 'reject'])),
-	category: opt(oneOf(['character', 'location', 'cg', 'style', 'other'])),
-	targetEntityId: opt(str({ minLength: 1 })),
-	chapterId: opt(str({ minLength: 1 })),
-	note: opt(str()),
+	...choice,
+	items: opt(
+		arr(obj({ illustrationId: str({ minLength: 1 }), ...choice }), {
+			minItems: 1,
+			maxItems: pageSize,
+		}),
+	),
 })
+type Choice = Omit<Static<typeof sourceScreenIllustrationsParams>, 'items'>
+
+class ScreeningError extends Error {}
 
 export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 	const { project, workId, volumeId } = ctx
@@ -79,6 +97,121 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 	const visible = new Map<string, ImageReceipt>()
 	let vision = false
 
+	async function screen(
+		params: Choice,
+		signal?: AbortSignal,
+	): Promise<ScreenedIllustration> {
+		const id = params.illustrationId
+		if (!id) throw new ScreeningError('筛选原图时必须提供插图编号。')
+		if (!vision)
+			throw new ScreeningError('当前模型不支持视觉，不能替创作者筛选原图。')
+		const receipt = visible.get(id)
+		if (!receipt)
+			throw new ScreeningError(
+				'尚未看到这张原图，请先按编号查看，待下一轮看图后再决定。',
+			)
+		if (receipt.item.screenedBy === 'user')
+			throw new ScreeningError('创作者已核对该图，资料员不能覆盖其选择。')
+		if (params.chapterId && params.chapterId !== receipt.item.chapterId)
+			throw new ScreeningError('指定的章节与原图实际位置不符，请重新查看该图。')
+		if (params.action === 'reject' && params.decision === 'keep')
+			throw new ScreeningError('淘汰与保留不能同时提交。')
+		const decision =
+			params.decision ?? (params.action === 'reject' ? 'reject' : 'keep')
+		const bible = params.subjects?.length
+			? await resolveInheritedBible(project, {
+					level: 'work',
+					volumeId,
+					workId,
+				})
+			: undefined
+		const known = new Map(
+			[...(bible?.character ?? []), ...(bible?.location ?? [])].map((e) => [
+				e.id,
+				e.name,
+			]),
+		)
+		// 只收设定集里有的人和地点；框反了就当整图。
+		const subjects = params.subjects
+			?.filter(({ id }) => known.has(id))
+			.map(({ id, box }) =>
+				box && box.right > box.left && box.bottom > box.top
+					? { id, box }
+					: { id },
+			)
+		const subjectNames = (subjects ?? []).map(({ id }) => known.get(id) ?? id)
+		const unknown = (params.subjects ?? [])
+			.filter(({ id }) => !known.has(id))
+			.map(({ id }) => id)
+		const entry: IllustrationScreeningEntry = {
+			illustrationId: id,
+			cachePath: receipt.cachePath,
+			visualDigest: receipt.visualDigest,
+			decision,
+			category: params.category,
+			subjects,
+			chapterId: receipt.item.chapterId,
+			note: params.note,
+			updatedAt: Date.now(),
+		}
+		const actionLabel = decision === 'keep' ? '保留并归类' : '淘汰'
+		const summaryText = `已将 1 张原作插图标记为${actionLabel}${subjectNames.length ? `（画的是：${subjectNames.join('、')}）` : ''}。${unknown.length ? `设定集里没有 ${unknown.join('、')}，未记录。` : ''}`
+		const result = await project.locks.withLock(path, async () => {
+			const raw = await readOptionalText(project, path)
+			const store: ScreeningStoreDocument =
+				raw === undefined ? { formatVersion, entries: {} } : JSON.parse(raw)
+			if (
+				!store.entries ||
+				typeof store.entries !== 'object' ||
+				Array.isArray(store.entries)
+			)
+				throw new Error('原图筛选记录损坏，未覆盖原文件。')
+			const original = await project.readFile(receipt.cachePath)
+			if (hash('sha256', original) !== receipt.visualDigest)
+				throw new Error('原图已变更，请重新查看后再筛选。')
+			store.entries[id] = entry
+			return project.withFileRollback(signal, async (files) => {
+				await files.writeFile(path, `${JSON.stringify(store, null, 2)}\n`)
+				return project.store.runInTransaction(() => {
+					const filesById = illustrationFiles(project, workId)
+					const current = filesById.get(id)
+					if (
+						!current ||
+						current.cachePath !== receipt.cachePath ||
+						current.source.chapterId !== receipt.item.chapterId ||
+						current.source.volumeId !== receipt.item.volumeId ||
+						current.paragraphId !== receipt.item.paragraphId ||
+						current.source.screenedBy === 'user'
+					)
+						throw new Error('原图归属或人工取舍已变化，请重新核对。')
+					applyArchivistScreening(project, workId, { [id]: entry }, filesById)
+					const workRevision = project.store.bumpWorkRevision(workId)
+					const { proposal } = recordExecutedAction(project, {
+						workId,
+						sessionId: ctx.sessionId,
+						actionKind: `source_screen_illustrations:${params.action}`,
+						targetKind: 'work',
+						targetId: workId,
+						targetRevision: workRevision,
+						title: '筛选原作插图',
+						summary: summaryText,
+						change: {
+							kind: 'text',
+							before: current.source.screenedBy
+								? current.source.keep
+									? '保留并归类'
+									: '淘汰'
+								: '待筛选',
+							after: actionLabel,
+						},
+					})
+					return { proposalId: proposal.proposalId, workRevision }
+				})
+			})
+		})
+		return { entry, subjectNames, summaryText, ...result }
+	}
+
 	const sourceScreenIllustrationsTool = defineCrewTool<
 		typeof sourceScreenIllustrationsParams,
 		SourceScreenIllustrationsDetails
@@ -86,7 +219,7 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 		name: 'source_screen_illustrations',
 		label: '筛选原作插图',
 		description:
-			'list 按当前章节列出原图（offset 从 0 开始，每页最多 4 张；传 illustrationId 可单独复看）。看完一页，下一轮同时发出本页多条 assign（保留归类）或 reject（淘汰）调用，每条指定一个已看编号，不必逐张重读清单。不凭顺序、标题或旧描述猜图；无视觉、缺图或无法判断就留待人工核对。',
+			'list 按当前章节列出原图（offset 从 0 开始，每页最多 8 张；传 illustrationId 可单独复看）。看完一页，下一轮用一次 assign 把本页全部结论放进 items（每项写 illustrationId、decision、category、subjects 和一句 note），并在同一轮 list 下一页，不必逐张重读清单。不凭顺序、标题或旧描述猜图；subjects 列出图里认得出的角色或地点：id 用设定集编号，box 是该人物全身或可见部分在整图中的位置，top、left、bottom、right 按 0–1000 归一，整图都是它就省略。之后画立绘会按 box 裁出原画当参考，认不准的不要填。无视觉、缺图或无法判断就留待人工核对。',
 		parameters: sourceScreenIllustrationsParams,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -141,7 +274,7 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 							text: [
 								`共 ${files.size} 张原作插图，本页 ${page.length} 张。`,
 								vision
-									? '下列图号按本页实际附图顺序编号，逐一对照稳定编号。下一轮可同时提交本页多个图号的独立判断，不必重读。未见图或画面证据不足，留待创作者核对，不得猜测。'
+									? '下列图号按本页实际附图顺序编号，逐一对照稳定编号。下一轮用一次 assign 的 items 提交本页全部判断，不必重读。未见图或画面证据不足，留待创作者核对，不得猜测。'
 									: '当前模型不支持视觉，未发送图片。请停止筛选，留待创作者核对，禁止推测内容。',
 								nextOffset !== undefined ? `下一页 offset=${nextOffset}。` : '',
 							].join(''),
@@ -230,116 +363,44 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 						},
 					}
 				}
-				if (!id) return fail('筛选原图时必须提供插图编号。')
-				if (!vision) return fail('当前模型不支持视觉，不能替创作者筛选原图。')
-				const receipt = visible.get(id)
-				if (!receipt)
-					return fail(
-						'尚未看到这张原图，请先按编号查看，待下一轮看图后再决定。',
-					)
-				if (receipt.item.screenedBy === 'user')
-					return fail('创作者已核对该图，资料员不能覆盖其选择。')
-				if (params.chapterId && params.chapterId !== receipt.item.chapterId)
-					return fail('指定的章节与原图实际位置不符，请重新查看该图。')
-				if (params.action === 'reject' && params.decision === 'keep')
-					return fail('淘汰与保留不能同时提交。')
-				const decision =
-					params.decision ?? (params.action === 'reject' ? 'reject' : 'keep')
-				const targetEntityId = params.targetEntityId
-				const targetEntityName = targetEntityId
-					? await resolveInheritedBible(project, {
-							level: 'work',
-							volumeId,
-							workId,
-						}).then(
-							(bible) =>
-								bible.character.find((e) => e.id === targetEntityId)?.name ??
-								bible.location.find((e) => e.id === targetEntityId)?.name ??
-								assetCardLabel(
-									targetEntityId,
-									assetCardLabelNamesFromBible(bible),
-								),
-						)
-					: undefined
-				const entry: IllustrationScreeningEntry = {
-					illustrationId: id,
-					cachePath: receipt.cachePath,
-					visualDigest: receipt.visualDigest,
-					decision,
-					category: params.category,
-					targetEntityId,
-					chapterId: receipt.item.chapterId,
-					note: params.note,
-					updatedAt: Date.now(),
+				const rows: Choice[] = params.items
+					? params.items.map((item) => ({ ...item, action: params.action }))
+					: [params]
+				const lines: string[] = []
+				const updated: ScreenedIllustration[] = []
+				let failure = ''
+				for (const row of rows) {
+					signal?.throwIfAborted()
+					const position = params.items ? `${row.illustrationId}：` : ''
+					try {
+						const result = await screen(row, signal)
+						updated.push(result)
+						lines.push(position + result.summaryText)
+					} catch (error) {
+						signal?.throwIfAborted()
+						failure =
+							error instanceof ScreeningError
+								? error.message
+								: translateSourceError(
+										error,
+										'处理原作插图筛选请求失败，请重试。',
+									)
+						lines.push(position + failure)
+					}
 				}
-				const actionLabel = decision === 'keep' ? '保留并归类' : '淘汰'
-				const summaryText = `已将 1 张原作插图标记为${actionLabel}${targetEntityName ? `（关联对象：${targetEntityName}）` : ''}。`
-				const result = await project.locks.withLock(path, async () => {
-					const raw = await readOptionalText(project, path)
-					const store: ScreeningStoreDocument =
-						raw === undefined ? { formatVersion, entries: {} } : JSON.parse(raw)
-					if (
-						!store.entries ||
-						typeof store.entries !== 'object' ||
-						Array.isArray(store.entries)
-					)
-						throw new Error('原图筛选记录损坏，未覆盖原文件。')
-					const original = await project.readFile(receipt.cachePath)
-					if (hash('sha256', original) !== receipt.visualDigest)
-						throw new Error('原图已变更，请重新查看后再筛选。')
-					store.entries[id] = entry
-					return project.withFileRollback(signal, async (files) => {
-						await files.writeFile(path, `${JSON.stringify(store, null, 2)}\n`)
-						return project.store.runInTransaction(() => {
-							const filesById = illustrationFiles(project, workId)
-							const current = filesById.get(id)
-							if (
-								!current ||
-								current.cachePath !== receipt.cachePath ||
-								current.source.chapterId !== receipt.item.chapterId ||
-								current.source.volumeId !== receipt.item.volumeId ||
-								current.paragraphId !== receipt.item.paragraphId ||
-								current.source.screenedBy === 'user'
-							)
-								throw new Error('原图归属或人工取舍已变化，请重新核对。')
-							applyArchivistScreening(
-								project,
-								workId,
-								{ [id]: entry },
-								filesById,
-							)
-							const workRevision = project.store.bumpWorkRevision(workId)
-							const { proposal } = recordExecutedAction(project, {
-								workId,
-								sessionId: ctx.sessionId,
-								actionKind: `source_screen_illustrations:${params.action}`,
-								targetKind: 'work',
-								targetId: workId,
-								targetRevision: workRevision,
-								title: '筛选原作插图',
-								summary: summaryText,
-								change: {
-									kind: 'text',
-									before: current.source.screenedBy
-										? current.source.keep
-											? '保留并归类'
-											: '淘汰'
-										: '待筛选',
-									after: actionLabel,
-								},
-							})
-							return { proposalId: proposal.proposalId, workRevision }
-						})
-					})
-				})
+				if (!updated.length)
+					return fail(params.items ? lines.join('\n') : failure)
 				return {
-					content: [{ type: 'text', text: summaryText }],
+					content: [{ type: 'text', text: lines.join('\n') }],
 					details: {
 						ok: true,
 						action: params.action,
-						updatedEntry: entry,
-						targetEntityName,
-						...result,
+						updated,
+						...(updated.length < rows.length
+							? { failedCount: rows.length - updated.length }
+							: {}),
+						proposalId: updated[0].proposalId,
+						workRevision: updated.at(-1)?.workRevision,
 					},
 				}
 			} catch (error) {
@@ -379,39 +440,26 @@ export function createSourceScreenIllustrationsTool(ctx: SourceToolsContext) {
 					})),
 				}
 			}
-			const updated = details.updatedEntry
+			const updated = details.updated ?? []
+			const kept = updated.filter((u) => u.entry.decision === 'keep').length
 			return {
 				cardId: details.proposalId,
 				kind: 'proposal',
-				status: 'success',
+				status: details.failedCount ? 'warning' : 'success',
 				title: '已更新插图筛选结果',
-				summary: sanitizeCardText(
-					`该原作插图已标记为${updated?.decision === 'reject' ? '淘汰' : '保留'}。`,
-				),
-				fields: [
-					{
-						label: '筛选结论',
-						value: updated?.decision === 'reject' ? '淘汰' : '保留',
-					},
-					...(updated?.category
-						? [
-								{
-									label: '用途分类',
-									value: sanitizeCardText(
-										ILLUSTRATION_CATEGORY_LABELS[updated.category],
-									),
-								},
-							]
-						: []),
-					...(details.targetEntityName
-						? [
-								{
-									label: '关联设定',
-									value: sanitizeCardText(details.targetEntityName),
-								},
-							]
-						: []),
-				],
+				summary: `保留 ${kept} 张，淘汰 ${updated.length - kept} 张${details.failedCount ? `，${details.failedCount} 张未保存` : ''}。`,
+				fields: updated.map(({ entry, subjectNames }) => ({
+					label: entry.decision === 'reject' ? '淘汰' : '保留',
+					value: sanitizeCardText(
+						[
+							entry.category && ILLUSTRATION_CATEGORY_LABELS[entry.category],
+							subjectNames.join('、'),
+							entry.note,
+						]
+							.filter(Boolean)
+							.join(' · ') || '已核对',
+					),
+				})),
 			}
 		},
 	})

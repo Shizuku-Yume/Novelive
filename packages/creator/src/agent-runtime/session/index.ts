@@ -22,13 +22,41 @@ export function queuedInputId(message: AgentMessage) {
 	return queuedInputs.get(message)
 }
 
+/** 改写消息内容时保留它的身份，否则续跑会当成没送达而重发。 */
+export function rewriteMessage<T extends AgentMessage>(
+	message: T,
+	content: T extends { content: infer C } ? C : never,
+): T {
+	const next = { ...message, content }
+	const id = queuedInputs.get(message)
+	if (id) queuedInputs.set(next, id)
+	const cited = messageCitations.get(message)
+	if (cited) messageCitations.set(next, cited)
+	return next
+}
+
+const MAX_CITED = 6
+const lettersOf = (text: string) => text.replace(/[\p{P}\p{S}\s]/gu, '')
+
+/** 回答照抄了这一段多长：最长的连续相同片段，不足 6 个字不算引用。 */
+function quoted(reply: string, paragraph: string) {
+	const text = lettersOf(paragraph)
+	let longest = 0
+	for (let i = 0; i + longest < text.length; i += 1)
+		while (
+			i + longest < text.length &&
+			reply.includes(text.slice(i, i + longest + 1))
+		)
+			longest += 1
+	return longest >= 6 ? longest : 0
+}
+
 export function replyCitations(messages: readonly AgentMessage[]) {
 	const start = messages.findLastIndex((message) => message.role === 'user')
 	// 自动制作指令也使用 pi 的 user 角色，只有创作者的会话消息携带引用上下文。
 	const cited = messageCitations.get(messages[start])
 	if (!cited) return
-	const refs = [...cited]
-	// 资料员实际读取／检索的原段跟随本轮回复；工具正文和命中摘要都不是地址。
+	const read: SessionCitation[] = []
 	for (const message of messages.slice(start + 1)) {
 		if (message.role !== 'toolResult' || message.isError) continue
 		if (
@@ -39,14 +67,33 @@ export function replyCitations(messages: readonly AgentMessage[]) {
 		const { title, paragraphs, hits } = message.details as {
 			title?: string
 			paragraphs?: { text: string; citation?: SourceCitation }[]
-			hits?: { text: string; citation?: SourceCitation }[]
+			hits?: { title?: string; text: string; citation?: SourceCitation }[]
 		}
-		for (const { text, citation } of paragraphs ?? hits ?? []) {
-			if (citation)
-				refs.push({ label: title ?? '原文', excerpt: text, citation })
+		const found: NonNullable<typeof hits> = paragraphs ?? hits ?? []
+		for (const { text, citation, title: chapter = title } of found) {
+			// 先搜到再细读，同一段会出现两次。
+			if (citation && !read.some((ref) => ref.excerpt === text))
+				read.push({ label: chapter ?? '原文', excerpt: text, citation })
 		}
 	}
-	return refs
+	// 只查了几段就都附上；通读一章时只附回答真正引到的句子，不把整章挂在后面。
+	if (read.length <= MAX_CITED) return [...cited, ...read]
+	const last = messages.at(-1)
+	const reply = lettersOf(
+		last?.role === 'assistant'
+			? last.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+			: '',
+	)
+	return [
+		...cited,
+		...read
+			.filter((ref) => lettersOf(ref.excerpt) !== lettersOf(ref.label))
+			.map((ref) => ({ ref, length: quoted(reply, ref.excerpt) }))
+			.filter(({ length }) => length)
+			.sort((a, b) => b.length - a.length)
+			.slice(0, MAX_CITED)
+			.map(({ ref }) => ref),
+	]
 }
 
 /** 持久层只保留原文和语义引用。普通发送、插话、追问及重启水合在此装配模型上下文。 */

@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { formatVersion, projectFiles } from '@novelive/format/model'
 import {
 	TextReader,
 	Uint8ArrayReader,
@@ -11,13 +12,14 @@ import sharp from 'sharp'
 import { expect, it } from 'vitest'
 import { createCreatorRuntime } from '../../../packages/creator/src/app'
 import type { CommandOutput } from '../../../packages/creator/src/contract'
+import { createArtPaintTool } from '../../../packages/creator/src/crew/tools/art/paint'
 import { createSourceScreenIllustrationsTool } from '../../../packages/creator/src/crew/tools/source/screen-illustrations'
 import {
 	illustrationFiles,
 	illustrationSources,
 	importArchivistScreening,
 	screenIllustrations,
-} from '../../../packages/creator/src/domain/gates'
+} from '../../../packages/creator/src/domain/illustrations'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
 import {
 	bindDecision,
@@ -195,16 +197,16 @@ it('F3：真实 EPUB 混排的 17 张图按原序分页发到视觉请求，整�
 							name,
 							args: {
 								action: 'assign',
-								illustrationId: id(4),
+								illustrationId: id(8),
 								category: 'character',
 								note: '不应写入',
 							},
 						},
-						{ name, args: { action: 'list', offset: 4 } },
+						{ name, args: { action: 'list', offset: 8 } },
 					])
-				if (n <= 5)
+				if (n <= 3)
 					return kernelSseTurn('继续看下一页。', [
-						{ name, args: { action: 'list', offset: 4 * (n - 1) } },
+						{ name, args: { action: 'list', offset: 8 * (n - 1) } },
 					])
 			},
 		})
@@ -212,9 +214,10 @@ it('F3：真实 EPUB 混排的 17 张图按原序分页发到视觉请求，整�
 			await readyOutline(p, workId)
 			await h.call('crew.start', { workId })
 			await h.idle()
-			expect(h.requests).toHaveLength(6)
+			// 本轮三页看完，还有图没下结论，再单独派一轮。
+			expect(h.requests).toHaveLength(5)
 			expect(h.requests[2]).toContain('尚未看到这张原图')
-			for (const [page, body] of h.requests.slice(1).entries()) {
+			for (const [page, body] of h.requests.slice(1, 4).entries()) {
 				const messages = (
 					JSON.parse(body) as {
 						messages: {
@@ -228,11 +231,11 @@ it('F3：真实 EPUB 混排的 17 张图按原序分页发到视觉请求，整�
 						? []
 						: m.content.flatMap((b) => (b.image_url ? [b.image_url.url] : [])),
 				)
-				const count = Math.min(4, total - 4 * page)
+				const count = Math.min(8, total - 8 * page)
 				expect(urls.length).toBeGreaterThanOrEqual(count)
 				const latest = urls.slice(-count)
 				for (const [rank, url] of latest.entries()) {
-					const i = page * 4 + rank
+					const i = page * 8 + rank
 					expect(body).toContain(
 						`附图 ${rank + 1}：illustrationId=${id(i)}，${chapters[0].volumeId} / ${expected[i]}`,
 					)
@@ -248,7 +251,7 @@ it('F3：真实 EPUB 混排的 17 张图按原序分页发到视觉请求，整�
 				[id(0), true, 'location'],
 				[id(2), false, 'other'],
 			])
-			expect(choices[4]).toMatchObject({
+			expect(choices[8]).toMatchObject({
 				keep: true,
 				category: '未分类',
 				note: '',
@@ -506,4 +509,73 @@ it('F3：多本合入时前卷坏图不占号，后卷不能覆盖上一卷原�
 		expect(await p.readFile(tail.cachePath)).toEqual(await png(total - 1, 1600))
 		expect(await p.readFile(head.cachePath)).toEqual(await png(0))
 	}, true)
+})
+
+it('看图认出的角色裁成立绘参考，彩图定画法；没核对或淘汰的图不参与', async () => {
+	await withBook(async (p, workId) => {
+		const { volumeId } = p.store.listChapters(workId)[0]
+		await p.write(
+			projectFiles.character({ level: 'volume', volumeId }, 'emilia'),
+			{
+				formatVersion,
+				entries: [
+					{
+						id: 'emilia',
+						name: '爱蜜莉雅',
+						aliases: [],
+						status: 'confirmed',
+						major: true,
+					},
+				],
+			},
+		)
+		const sent: { role: string; bytes: Buffer }[][] = []
+		const tool = createArtPaintTool({
+			project: p,
+			workId,
+			volumeId,
+			sessionId: p.store.createSession({
+				workId,
+				role: 'painter',
+				anchorKind: 'character',
+				anchorId: 'emilia',
+				origin: 'user',
+				title: '立绘',
+			}).sessionId,
+			role: 'painter',
+			imageEngine: {
+				async renderImage({ references }) {
+					sent.push([...references])
+					throw new Error('只核对送出的参考图')
+				},
+			},
+		})
+		const paint = async () => {
+			await tool.execute(`paint-${sent.length}`, {
+				assetId: `emilia/look${sent.length}/neutral`,
+				kind: 'character',
+				subject: '爱蜜莉雅',
+				pose: '站立',
+				mood: '平静',
+			})
+			return sent.at(-1)
+		}
+		expect(await paint()).toEqual([])
+		const box = { top: 100, left: 100, bottom: 600, right: 500 }
+		const rows = illustrationSources(p, workId).map((row, i) => ({
+			...row,
+			keep: i !== 1,
+			screenedBy: 'user' as const,
+			category: i === 0 ? 'character' : 'cg',
+			subjects: i < 2 ? [{ id: 'emilia', ...(i ? {} : { box }) }] : undefined,
+		}))
+		p.database
+			.prepare('UPDATE work SET illustration_choices=? WHERE work_id=?')
+			.run(JSON.stringify(rows), workId)
+		const refs = await paint()
+		expect(refs?.map((r) => r.role)).toEqual(['style', 'style', 'identity'])
+		const { width, height } = await sharp(refs?.at(-1)?.bytes).metadata()
+		// 54×38 的整图按框取一角，四边各放宽 2%。
+		expect([width, height]).toEqual([24, 21])
+	})
 })

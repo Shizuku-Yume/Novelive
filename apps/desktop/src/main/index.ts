@@ -411,6 +411,20 @@ async function openLibrary() {
 		// the collection; delivering it here means the open is never dropped.
 		deliverPackageOpen(window)
 	})
+	// 界面进程崩溃时窗口只剩空白：重新载入，创作端随之重启、接着做。
+	// 刚载入就又崩说明重载救不回来，停下，不反复闪。
+	let loadedAt = 0
+	window.webContents.on('did-finish-load', () => {
+		loadedAt = Date.now()
+	})
+	window.webContents.on(
+		'render-process-gone',
+		(_event, { reason, exitCode }) => {
+			if (reason === 'clean-exit' || window.isDestroyed()) return
+			console.error(`Renderer gone: ${reason} (${exitCode})`)
+			if (Date.now() - loadedAt > 5000) window.webContents.reload()
+		},
+	)
 	window.once('closed', () => {
 		library = undefined
 		stopCreator()
@@ -624,9 +638,12 @@ app.whenReady().then(async () => {
 		})
 		return result.filePaths
 	})
-	ipcMain.handle('novelive:pick-package-destination', async () => {
+	ipcMain.handle('novelive:pick-package-destination', async (_, title) => {
+		const name = String(title)
+			.replace(/[\\/:*?"<>|]/g, ' ')
+			.trim()
 		const result = await dialog.showSaveDialog({
-			defaultPath: t('作品.novelive'),
+			defaultPath: name ? `${name}.novelive` : t('作品.novelive'),
 			filters: [{ name: t('Novelive 作品包'), extensions: ['novelive'] }],
 		})
 		if (result.canceled || !result.filePath) return null

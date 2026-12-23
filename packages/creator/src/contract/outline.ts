@@ -96,9 +96,14 @@ const chapterRow = obj({
 	paragraphCount: int(),
 	published: bool(),
 	citation: opt(sourceCitationSchema),
+	/** 资料员整理的本章剧情。 */
+	summary: opt(str()),
 })
 export const outlineSnapshotSchema = obj({
 	workId,
+	/** 资料员整理的全卷梗概与主要人物。 */
+	overview: opt(str()),
+	cast: opt(arr(str())),
 	baseRevisions: arr(outlineBaseSchema),
 	total: int(),
 	nextCursor: nullable(str()),

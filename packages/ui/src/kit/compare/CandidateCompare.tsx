@@ -4,6 +4,7 @@ import { scoped } from '../../i18n'
 import { StatusWord } from '../content/StatusWord'
 import { Button, Spinner } from '../controls/Button'
 import { IconButton } from '../controls/IconButton'
+import { FadeImage } from '../media/FadeImage'
 import { ImageLightbox } from '../media/ZoomImage'
 import styles from './CandidateCompare.module.css'
 
@@ -182,7 +183,7 @@ function CompareCard({
 									onClick={() => onSelect(item.id, option.id)}
 								>
 									<span className={styles.image} data-compare-image="">
-										<img src={option.src} alt={alt} decoding="async" />
+										<FadeImage src={option.src} alt={alt} />
 										{selected ? (
 											<span className={styles.check} aria-hidden="true">
 												<Check size={14} strokeWidth={1.8} aria-hidden="true" />

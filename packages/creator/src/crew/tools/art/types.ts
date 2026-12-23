@@ -31,6 +31,8 @@ export interface ArtPromptInput {
 	characterDescriptionFallback?: string
 	keep?: readonly string[]
 	retryNote?: string
+	/** 只改底图的这一处，其余照旧。 */
+	change?: string
 	firstReference?: number
 }
 
@@ -43,7 +45,14 @@ export type ArtTechnicalCheckResult =
 			height: number
 			crownRestored: boolean
 	  }
-	| { ok: false; issue: string; png?: Buffer; unsupported?: boolean }
+	| {
+			ok: false
+			issue: string
+			png?: Buffer
+			unsupported?: boolean
+			/** 图本身能用，只是取景不理想：重画机会用完后照样采用。 */
+			usable?: boolean
+	  }
 
 export interface VisualAuditScores {
 	identity: number
@@ -132,6 +141,13 @@ export interface ArtToolsContext {
 	role: CrewRole
 	sessionId: string
 	imageEngine?: ArtImageEngine
+	/** 流程派的活只画这一张，忽略模型填的编号。 */
+	paintAssetId?: string
+	/** 仅创作者的对话提供：把候选图登记为正在使用，并更新受影响的章节。 */
+	adoptCandidate?(
+		assetId: string,
+		candidateId: string,
+	): Promise<{ staleDependentAssetIds: string[] }>
 	manualImagePool?: {
 		runManual<T>(
 			project: DomainProject,
@@ -151,7 +167,8 @@ export interface ArtToolsContext {
 }
 
 export interface DirectiveInputItem {
-	afterLineId: string
+	/** 从这一句起生效：写在它前面。空串是场景开头。 */
+	atLineId: string
 	op: 'bg' | 'show' | 'hide' | 'face' | 'costume' | 'cg'
 	asset?: string
 	slot?: 'left' | 'center' | 'right'
@@ -161,8 +178,10 @@ export interface DirectiveInputItem {
 export interface PlannedAssetInputItem {
 	characterId?: string
 	locationId?: string
+	characters?: string[]
 	id: string
 	kind: 'character' | 'expression' | 'location' | 'variant' | 'cg'
+	name: string
 	description: string
 	reason?: string
 	base?: string

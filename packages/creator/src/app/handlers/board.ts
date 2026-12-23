@@ -79,18 +79,18 @@ export const boardHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					CREW_TOOL_DISPLAY_OPTIONS,
 				)
 				const rows = await Promise.all(
-					page.rows.map(async ({ chapter, values, pictures }) => {
+					page.rows.map(async ({ chapter, values, picture }) => {
 						const steps = readProjectedSteps(project, chapter, resolve)
-						const thumbnails = []
-						for (const picture of pictures) {
-							const cachePath = await ctx.copyProjectImageToCache(
-								project,
-								picture.path,
-							)
-							if (cachePath)
-								thumbnails.push({ assetId: picture.assetId, cachePath })
+						const cachePath =
+							picture &&
+							(await ctx.copyProjectImageToCache(project, picture.path))
+						return {
+							...values,
+							steps,
+							...(cachePath
+								? { thumbnail: { assetId: picture.assetId, cachePath } }
+								: {}),
 						}
-						return { ...values, steps, thumbnails }
 					}),
 				)
 				return { ...page, rows }

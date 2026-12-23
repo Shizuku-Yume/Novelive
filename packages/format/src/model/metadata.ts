@@ -4,6 +4,7 @@ import {
 	int,
 	lit,
 	map,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -140,6 +141,8 @@ export const assetRegistrySchema = obj(
 						obj({ characters: arr(str()), location: opt(str()) }, open),
 					),
 					aliases: arr(str()),
+					/** 从角色设定带来的身高比例；没有时按原尺寸显示。 */
+					stature: opt(num()),
 				},
 				open,
 			),

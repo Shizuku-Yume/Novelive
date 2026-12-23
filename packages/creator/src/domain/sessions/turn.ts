@@ -153,7 +153,7 @@ export function retryableTail(
 	)
 		throw new DomainProjectError(
 			'conflict',
-			'模型请求尚未核实，请先核对交付凭据。',
+			'上一次请求还没有结果，请先继续制作。',
 		)
 	return execution
 }

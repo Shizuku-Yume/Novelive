@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { compileScript } from '@novelive/format/script'
@@ -224,26 +224,9 @@ it('B15 / S41：真实占位可编译、可解码、可以试玩；确认必须�
 			const placeholder = await viewer.player()
 			expect(placeholder.publication).toEqual(result.publication)
 			compile(placeholder)
-			const entry = placeholder.registry.entries.find((e) => e.id === assetId)
-			assert(entry, '播放器注册表应包含占位图')
-			const bytes = await readFile(join(viewer.runtime.cacheDir, entry.path))
-			expect(await sharp(bytes).metadata()).toMatchObject({
-				format: 'webp',
-				width: 1920,
-				height: 1080,
-			})
-			const hash = createHash('sha256').update(bytes).digest('hex')
-			expect(
-				JSON.parse(
-					String(
-						p.database
-							.prepare(
-								'SELECT placeholder_ref FROM asset WHERE work_id=? AND asset_id=?',
-							)
-							.get(workId, assetId)?.placeholder_ref,
-					),
-				).contentId,
-			).toBe(hash)
+			// 没画成的插画先不放，这一刻照常演，不拿灰图顶替。
+			expect(placeholder.script).not.toContain('@cg')
+			expect(placeholder.script).toContain('石桥灯火。')
 			const ref1 = await playtest()
 			assert(ref1?.decisionKind === 'playtest', '占位发布应可试玩')
 			await expect(
@@ -308,16 +291,6 @@ it('B15 / S41：真实占位可编译、可解码、可以试玩；确认必须�
 				status: 'accepted',
 				publication_id: current.publicationId,
 			})
-			const previous = p.database
-				.prepare(
-					'SELECT asset_refs FROM chapter_publication WHERE publication_id=?',
-				)
-				.get(old)
-			assert(
-				typeof previous?.asset_refs === 'string',
-				'旧发布应保留冻结的占位图引用',
-			)
-			expect(JSON.parse(previous.asset_refs)[0].contentId).toBe(hash)
 			expect(() =>
 				p.database
 					.prepare(
@@ -330,7 +303,7 @@ it('B15 / S41：真实占位可编译、可解码、可以试玩；确认必须�
 	)
 })
 
-it('表情差分监修提前声称耗尽：按配置重绘，末次驳回仅由池写入占位并发布首章', async () => {
+it('表情差分监修一直不过：按配置重绘后先用最后一张并发布，不落占位图', async () => {
 	const base = 'rin/coat/neutral'
 	const expression = 'rin/coat/earnest'
 	const feedback = '表情差分未无损保留服装轮廓，必须重绘。'
@@ -375,10 +348,13 @@ it('表情差分监修提前声称耗尽：按配置重绘，末次驳回仅由�
 			await start(h)
 			expect(listAssetCandidates(p, workId, expression)).toMatchObject([
 				{ state: 'rejected', inspectionSummary: feedback },
-				{ state: 'rejected', inspectionSummary: feedback },
+				{
+					state: 'adopted',
+					inspectionSummary: expect.stringContaining(feedback),
+				},
 			])
 			expect(p.store.getAsset(workId, expression)).toMatchObject({
-				status: 'placeholder',
+				status: 'drawn',
 				revision: 2,
 			})
 			await using viewer = await host(p)
@@ -387,7 +363,7 @@ it('表情差分监修提前声称耗尽：按配置重绘，末次驳回仅由�
 				published: true,
 				playable: true,
 				missingRefs: [],
-				placeholderIds: [expression],
+				placeholderIds: [],
 			})
 			compile(published)
 		},
@@ -434,6 +410,98 @@ it('表情差分监修提前声称耗尽：按配置重绘，末次驳回仅由�
 						fragmentTexture: ok,
 					},
 				})
+			},
+		}),
+	)
+})
+
+it('立绘两次都超出画面：先用画好的图并发布，不落占位图', async () => {
+	const assetId = 'rom/rags/neutral'
+	await replayScenario(
+		async (h, p) => {
+			await p.write(
+				projectFiles.character({ workId, volumeId, level: 'work' }, 'rom'),
+				{
+					formatVersion,
+					entries: [
+						{ id: 'rom', name: '罗姆', aliases: [], status: 'confirmed' },
+					],
+				},
+			)
+			p.store.upsertAsset({
+				workId,
+				assetId,
+				kind: 'character',
+				scopeId: workId,
+				scopeLevel: 'work',
+				filePath: `assets/${assetId}.webp`,
+				metadata: { characterId: 'rom', outfitId: 'rags', chapterId },
+			})
+			await scene(p, `@show ${assetId} left\nrom: 有事？ #1111`)
+			const configured = await plan(h, p, { gate: true })
+			await h.call('workflow.update', {
+				workId,
+				scopeKind: 'work',
+				steps: configured.steps.map(({ stepId, role, enabled, gate }) => ({
+					stepId,
+					role,
+					enabled,
+					gate,
+					...(stepId === 'chapter_paint'
+						? { maxRetries: 1, failurePolicy: 'use_placeholder' as const }
+						: {}),
+				})),
+			})
+			await start(h)
+			expect(listAssetCandidates(p, workId, assetId)).toMatchObject([
+				{ state: 'rejected' },
+				{ state: 'adopted' },
+			])
+			await using viewer = await host(p)
+			expect((await viewer.player()).publication).toMatchObject({
+				published: true,
+				missingRefs: [],
+				placeholderIds: [],
+			})
+		},
+		() => ({
+			imageEngine: {
+				async renderImage({ width, height }) {
+					const bytes = await sharp({
+						create: { width, height, channels: 4, background: '#00000000' },
+					})
+						.composite([
+							{
+								input: {
+									create: {
+										width,
+										height: Math.floor(height / 2),
+										channels: 4,
+										background: '#598db7',
+									},
+								},
+								gravity: 'south',
+							},
+						])
+						.png()
+						.toBuffer()
+					return { bytes, mimeType: 'image/png' }
+				},
+			},
+			offlineTurn(n, body) {
+				const last = JSON.parse(body).messages.at(-1)
+				if (
+					last.role === 'user' &&
+					JSON.stringify(last.content).includes(`资产「${assetId}」`)
+				)
+					return kernelSse('art_paint', {
+						assetId,
+						kind: 'character',
+						subject: '高大的罗姆',
+						pose: '正面站立',
+						mood: '沉稳',
+					})
+				return assistant(n, body)
 			},
 		}),
 	)
@@ -692,7 +760,7 @@ it('S36 / B11：两次实际改稿期间旧链保持冻结输入；落后的交�
 			await expect
 				.poll(() => p.store.getChapter(workId, chapterId)?.revision)
 				.toBe(4)
-			// 结构性改稿不能走纯文字重编译覆盖当前可玩发布，需待本稿交付齐备再原子切换。
+			// 这一章还有中断的制作没续完：改稿等它一起交付，不先换掉当前可玩的版本。
 			expect((await viewer.player()).publication?.publicationId).toBe(latest)
 			const switched = await publishChapter(p, ref, 'production', 4)
 			expect(switched.changed).toBe(true)
@@ -824,6 +892,44 @@ it('S41：画风变更标记依赖造型过期但保留既有可玩发布；新�
 	})
 })
 
+it('插画被内容审核拒绝：自动换含蓄的画法重画并发布；一直不过就先不放，不拦章节', async () => {
+	for (const outcome of ['draw', 'refuse'] as const)
+		await replayScenario(
+			async (h, p) => {
+				pending(p, 'cg-stone')
+				await scene(p, '@cg cg-stone\n: 石桥灯火。 #1111')
+				const configured = await plan(h, p)
+				await h.call('workflow.update', {
+					workId,
+					scopeKind: 'work',
+					steps: configured.steps.map(({ stepId, role, enabled, gate }) => ({
+						stepId,
+						role,
+						enabled,
+						gate,
+						maxRetries: stepId === 'chapter_paint' ? 1 : undefined,
+					})),
+				})
+				await start(h)
+				const publication = await h.call('workflow.publication', target)
+				expect(publication).toMatchObject({
+					playable: true,
+					placeholderIds: outcome === 'draw' ? [] : ['cg-stone'],
+				})
+				expect(h.requests.some((raw) => raw.includes('换含蓄的画法'))).toBe(
+					true,
+				)
+			},
+			(p, _b, mode) => {
+				let n = 0
+				return {
+					...artTransport(p, mode, () => (++n === 1 ? 'refuse' : outcome)),
+					offlineTurn: assistant,
+				}
+			},
+		)
+})
+
 it('G2 B2：人工试玩之前，次章优先不能改变首章资格', async () => {
 	await replayScenario(async (h, p) => {
 		await plan(h, p, { gate: true })
@@ -866,7 +972,7 @@ it('G2 B2：首章有必需缺图时，人工试玩不能被跳过', async () =>
 })
 
 for (const action of ['placeholder', 'upload', 'retry', 'stopped'] as const) {
-	it('G2R2 N2 / G2 B3：首章补齐后的门禁及生产需求 ' + action, async () => {
+	it(`G2R2 N2 / G2 B3：首章补齐后的门禁及生产需求 ${action}`, async () => {
 		await replayScenario(
 			async (h, p) => {
 				const assetId = 'cg-stone'
@@ -1085,7 +1191,7 @@ it('G2 B7 / S41：旧正式画风下生成的候选仅保留，不得写入', as
 	})
 })
 
-it('G2 B7 追加：新造型尚无正式图时，画风切换也必须拒绝旧方案', async () => {
+it('G2 B7 追加：新造型尚无正式图时，画风换过以后，创作者仍可点名用旧画风的那张', async () => {
 	await replayScenario(async (h, p) => {
 		const role = 'rin/coat/neutral'
 		const style = await h
@@ -1117,26 +1223,19 @@ it('G2 B7 追加：新造型尚无正式图时，画风切换也必须拒绝旧�
 		expect(p.store.getAsset(workId, role)?.revision).toBe(
 			created.asset.revision,
 		)
-		await expect(
-			h.call('bibleAssets.adoptCandidate', {
-				workId,
-				assetId: role,
-				candidateId: created.candidate.candidateId,
-				targetRevision: created.asset.revision,
-			}),
-		).rejects.toThrow()
-		expect(p.store.getAsset(workId, role)?.currentContent).toBeNull()
-		expect(
-			(
-				await h.call('bibleAssets.candidates', {
-					workId,
-					assetId: role,
-					groupId: created.candidate.groupId,
-				})
-			).candidates,
-		).toMatchObject([
-			{ candidateId: created.candidate.candidateId, state: 'pending' },
-		])
+		await h.call('bibleAssets.adoptCandidate', {
+			workId,
+			assetId: role,
+			candidateId: created.candidate.candidateId,
+			targetRevision: created.asset.revision,
+		})
+		// 点名用的就算现在的画风，不会马上又被标成过期重画。
+		expect(p.store.getAsset(workId, role)).toMatchObject({
+			status: 'drawn',
+			metadata: {
+				styleRef: p.store.getAsset(workId, 'main_visual')?.currentContent,
+			},
+		})
 	})
 })
 

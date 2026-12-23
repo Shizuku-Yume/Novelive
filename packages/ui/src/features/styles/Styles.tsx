@@ -25,7 +25,7 @@ import {
 
 import { Analysis, Originals, ReferenceMode, Samples } from './Analysis'
 import { call, catalogCover, type Progress, useStyleCatalog } from './api'
-import { Description, Exclusions } from './Description'
+import { Description } from './Description'
 import { CatalogPicture } from './Media'
 import s from './Styles.module.css'
 import { Trial, useTrialDraft } from './Trial'
@@ -208,12 +208,10 @@ function NewStyle({
 	const { created } = useStyles()
 	const [name, set] = useState('')
 	const [userDescription, edit] = useState('')
-	const [negativePrompts, change] = useState<string[]>([])
 	return (
 		<Modal
 			open
 			title={t('新建画风')}
-			size="picker"
 			onClose={close}
 			closeDisabled={busy}
 			footer={
@@ -225,7 +223,6 @@ function NewStyle({
 							const style = await call('styleLibrary.create', {
 								name: name.trim(),
 								userDescription,
-								negativePrompts,
 							})
 							created(style)
 							visit(style.id)
@@ -237,20 +234,17 @@ function NewStyle({
 			}
 		>
 			<ScrollArea className={s.scroll}>
-				<div className={s.columns}>
-					<div className={s.tight}>
-						<h3>{t('画风名称')}</h3>
-						<TextInput value={name} onChange={set} aria-label={t('画风名称')} />
-						<h3>{t('画法')}</h3>
-						<Textarea
-							rows={3}
-							aria-label={t('画法')}
-							value={userDescription}
-							onChange={edit}
-							placeholder={t('描述想要的线条、色调与光影。')}
-						/>
-					</div>
-					<Exclusions tags={negativePrompts} change={change} />
+				<div className={s.tight}>
+					<h3>{t('画风名称')}</h3>
+					<TextInput value={name} onChange={set} aria-label={t('画风名称')} />
+					<h3>{t('画法')}</h3>
+					<Textarea
+						rows={3}
+						aria-label={t('画法')}
+						value={userDescription}
+						onChange={edit}
+						placeholder={t('可以留空，看过参考图后会写好')}
+					/>
 				</div>
 			</ScrollArea>
 		</Modal>
@@ -289,7 +283,9 @@ function Detail({
 	const { t } = useTranslation('styles')
 	const { busy, run } = useJob()
 	const { removed } = useStyles()
-	const [tab, change] = useState<Tab>('refs')
+	const [tab, change] = useState<Tab>(
+		style.references.some((r) => r.origin === 'sample') ? 'samples' : 'refs',
+	)
 	const draft = useTrialDraft()
 	const [remove, ask] = useState(false)
 	const [name, rename] = useState<string>()

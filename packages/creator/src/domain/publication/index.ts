@@ -13,9 +13,15 @@ import {
 	formatScript,
 	parseScript,
 	type Scene,
+	withExtraSpeakers,
 } from '@novelive/format/script'
 import type { Publication } from '../../contract/publication'
-import { contentRefForBytes, resolveInheritedAssetRegistry } from '../assets'
+import {
+	contentRefForBytes,
+	plannedAssetName,
+	resolveInheritedAssetRegistry,
+	workAssetLabel,
+} from '../assets'
 import { resolveInheritedBible } from '../bible'
 import {
 	chapterResourceLockKey,
@@ -84,62 +90,25 @@ function structural(scenes: Scene[]) {
 		),
 	}))
 }
-// A full scene draft drops each deleted sentence's cues; a line edit keeps
-// them. In both cases preserve scene sources, the order and identities of the
-// surviving beats, and staging other than a change of expression.
-function draftStructure(scenes: Scene[], next: Scene[], dropCues = false) {
-	const portraits = new Map<string, string>()
-	return structural(
-		scenes.map((scene, i) => {
-			const kept = new Set(
-				next[i].lines.flatMap((line) =>
-					line.type === 'action' ? [] : [line.id],
-				),
-			)
-			const lines: Scene['lines'] = []
-			let cues: Scene['lines'] = []
-			for (const line of scene.lines) {
-				if (line.type === 'action') {
-					cues.push(line)
-					continue
-				}
-				const keep = kept.has(line.id)
-				if (keep || !dropCues) lines.push(...cues)
-				if (keep) lines.push(line)
-				cues = []
-			}
-			lines.push(...cues)
-			const normalized: Scene['lines'] = []
-			for (const line of lines) {
-				if (
-					line.type !== 'action' ||
-					(line.name !== 'show' && line.name !== 'face')
-				) {
-					if (
-						line.type === 'action' &&
-						['hide', 'costume', 'bg'].includes(line.name)
-					)
-						portraits.clear()
-					normalized.push(line)
-					continue
-				}
-				const look = String(line.args.asset).split('/').slice(0, -1).join('/')
-				if (line.name === 'show') {
-					const slot = String(line.args.slot)
-					// A one-line expression edit inserts a show and restores the
-					// inherited portrait on the following beat.
-					if (
-						portraits.get(slot) === look &&
-						line.args.transition === undefined &&
-						line.args.duration === undefined
-					)
-						continue
-					portraits.set(slot, look)
-				}
-				normalized.push({ ...line, args: { ...line.args, asset: look } })
-			}
-			return { ...scene, lines: normalized }
-		}),
+// 删掉带演出的句子是创作者的意思；新句子或原本带演出的句子没了演出，才算丢。
+function lostStaging(scene: Scene, previous?: Scene) {
+	if (!previous || scene.lines.some((line) => line.type === 'action'))
+		return false
+	const staged = new Map<string | undefined, boolean>()
+	let cue = false
+	for (const line of previous.lines) {
+		if (line.type === 'action') {
+			cue = true
+			continue
+		}
+		staged.set(line.id, cue)
+		cue = false
+	}
+	return (
+		previous.lines.some((line) => line.type === 'action') &&
+		scene.lines.some(
+			(line) => line.type !== 'action' && staged.get(line.id) !== false,
+		)
 	)
 }
 
@@ -180,7 +149,7 @@ function projection(
 type Policy = 'inspect' | 'production' | 'text' | 'draft' | 'asset'
 export type PublishedChapter = Publication & { publicationId: string }
 type PublishResult =
-	| { changed: false; publication: Publication }
+	| { changed: false; publication: Publication; problem?: string }
 	| { changed: true; publication: PublishedChapter }
 export async function publishChapter(
 	project: DomainProject,
@@ -202,8 +171,8 @@ export async function publishChapter(
 			const current = snapshot(db, workId, chapterId)
 			const old = current?.publication
 			const missing = new Set<string>()
-			const unchanged = (): PublishResult => ({
-				changed: false,
+			const unchanged = () => ({
+				changed: false as const,
 				publication: {
 					...(old ?? {
 						publicationId: null,
@@ -250,53 +219,69 @@ export async function publishChapter(
 					.all(workId, chapterId, revision, workId, chapterId)
 					.map((x) => String(x.asset_id)),
 			)
-			const scenes = parsed.scenes.map((scene) => ({
+			// 没画成的插画不拿灰图顶替：这一刻照常演背景和立绘，画好后再放回来。
+			const undrawn = new Set(
+				db
+					.prepare(
+						"SELECT asset_id FROM asset WHERE work_id=? AND kind='cg' AND json_extract(placeholder_ref,'$.contentId')=json_extract(current_content_json,'$.contentId')",
+					)
+					.all(workId)
+					.map((x) => String(x.asset_id)),
+			)
+			const held: Use[] = []
+			const scenes = parsed.scenes.map((scene, i) => ({
 				...scene,
-				lines: scene.lines.filter(
-					(line) =>
-						!(
-							line.type === 'action' &&
-							line.name === 'fg' &&
-							skipped.has(String(line.args.asset))
-						),
-				),
+				lines: scene.lines.filter((line) => {
+					if (line.type !== 'action') return true
+					const assetId = String(line.args.asset)
+					if (line.name === 'fg') return !skipped.has(assetId)
+					if (line.name !== 'cg' || !undrawn.has(assetId)) return true
+					held.push({
+						assetId,
+						sceneId: chapter.sceneIds[i],
+						usage: 'cg',
+						required: false,
+					})
+					return false
+				}),
 			}))
-			const script = skipped.size ? formatScript(scenes) : sources.join('\n\n')
+			const script =
+				skipped.size || held.length
+					? formatScript(scenes)
+					: sources.join('\n\n')
 			let textOnly = false
 			if (policy === 'text' || policy === 'draft') {
-				if (
-					!current ||
-					!isDeepStrictEqual(chapter.sceneIds, current.scene.chapter.sceneIds)
-				)
-					return unchanged()
+				if (!current) return unchanged()
 				const previous = parseScript(current.scene.script, {
 					customMarks: Object.keys(current.scene.customMarks),
 				})
-				textOnly = isDeepStrictEqual(
-					structural(scenes),
-					structural(previous.scenes),
+				textOnly =
+					isDeepStrictEqual(chapter.sceneIds, current.scene.chapter.sceneIds) &&
+					isDeepStrictEqual(structural(scenes), structural(previous.scenes))
+				// 整场改写丢光了背景和立绘：等导演重排，不让玩家看黑屏。
+				const bare = scenes.find((scene, i) =>
+					lostStaging(
+						scene,
+						previous.scenes[
+							current.scene.chapter.sceneIds.indexOf(chapter.sceneIds[i])
+						],
+					),
 				)
-				if (policy === 'text' && !textOnly) return unchanged()
+				if (bare)
+					return {
+						...unchanged(),
+						problem: `场景「${bare.title}」没有背景和立绘了，要重排演出`,
+					}
 				if (
-					policy === 'draft' &&
+					(policy === 'draft' || !textOnly) &&
 					!['published', 'ready', 'needs_attention'].includes(row.status)
 				)
 					return unchanged()
-				if (!textOnly) {
-					const next = draftStructure(scenes, scenes)
-					if (
-						![true, false].some((drop) =>
-							isDeepStrictEqual(
-								next,
-								draftStructure(previous.scenes, scenes, drop),
-							),
-						)
-					)
-						return unchanged()
-				}
 			}
-			const speakerNames = Object.fromEntries(
-				bible.character.map((c) => [c.id, c.name]),
+			const speakerNames = withExtraSpeakers(
+				Object.fromEntries(bible.character.map((c) => [c.id, c.name])),
+				scenes,
+				(id) => plannedAssetName(project, workId, id),
 			)
 			const speakers = Object.keys(speakerNames)
 			const compiled = compileScript(script, {
@@ -323,7 +308,7 @@ export async function publishChapter(
 			const entries = new Map(registry.entries.map((e) => [e.id, e]))
 			const files = new Map<string, Uint8Array>()
 			const assets: FrozenAsset[] = []
-			const placeholderIds: string[] = []
+			const placeholderIds = [...new Set(held.map((use) => use.assetId))]
 			for (const assetId of new Set(uses.map((u) => u.assetId))) {
 				const entry = entries.get(assetId)
 				const asset = project.store.getAsset(workId, assetId)
@@ -382,18 +367,23 @@ export async function publishChapter(
 			) {
 				if (policy !== 'text' && policy !== 'draft')
 					project.store.runInTransaction(() => {
-						projection(project, ref, revision, uses)
+						projection(project, ref, revision, [...uses, ...held])
 						project.store.updateChapterStatus(
 							workId,
 							chapterId,
 							'needs_attention',
 						)
 					})
-				return unchanged()
+				const error = compiled.diagnostics.find((d) => d.code.startsWith('E_'))
+				const problem = missing.size
+					? `缺少画面：${[...missing].map((id) => workAssetLabel(project, workId, id)).join('、')}`
+					: error
+						? `剧本第 ${error.line} 行：${error.message.replace(/。$/, '')}`
+						: '剧本没有正文'
+				return { ...unchanged(), problem }
 			}
-			if (policy === 'draft') {
-				// A redraw does not gate text that still uses the exact published
-				// assets. A chapter task, changed staging or changed inputs still do.
+			if (policy === 'draft' || (policy === 'text' && !textOnly)) {
+				// 画面齐全的改稿直接上线；这一章还有在途制作或用到的图正在重画时，等它们一起交付。
 				const frozen = textOnly && isDeepStrictEqual(assets, current?.assets)
 				if (hasDownstream(db, ref, frozen ? [] : assets)) return unchanged()
 			}
@@ -446,7 +436,7 @@ export async function publishChapter(
 						JSON.stringify(placeholderIds),
 						Date.now(),
 					)
-					projection(project, ref, revision, uses)
+					projection(project, ref, revision, [...uses, ...held])
 					db.prepare(
 						'UPDATE chapter SET publication_id=?,published=1,status=?,updated_at=? WHERE work_id=? AND chapter_id=?',
 					).run(

@@ -186,7 +186,7 @@ it('F5 · 写提示词实传人物图与描述，不拿画风原图顶替；坏�
 	expect(transport).toHaveBeenCalledTimes(1)
 })
 
-it('C12 B14 R:614–616 · 未配置失败、停止和重试，严格录制回放完成三步，逐张确认、试画和删除', async () => {
+it('C12 B14 R:614–616 · 未配置失败、停止和重试，严格录制回放完成三步，入库、试画和删除', async () => {
 	await using host = await setup()
 	const { call, config, frames } = host
 	const { id: styleId } = await call('styleLibrary.create', {
@@ -261,18 +261,11 @@ it('C12 B14 R:614–616 · 未配置失败、停止和重试，严格录制回�
 	expect(
 		samples.some((r) => r.sourceReferenceId === review.references[0].id),
 	).toBe(true)
-	await expect(call('styleLibrary.confirm', target)).rejects.toMatchObject({
-		code: 'invalid_state',
-	})
-	const confirmed = await call('styleLibrary.confirmSamples', {
-		styleId,
-		keep: samples.map((s) => s.id),
-		discard: [],
-	})
+	const confirmed = await call('styleLibrary.confirm', target)
+	expect(confirmed.status).toBe('ready')
 	expect(
 		confirmed.references.filter((r) => r.sampleStatus === 'confirmed'),
 	).toHaveLength(samples.length)
-	expect((await call('styleLibrary.confirm', target)).status).toBe('ready')
 	const trial = { styleId, assetType: 'sprite' } as const
 	for (const mode of ['polish', 'suggest'] as const) {
 		const text = await call('styleLibrary.composeTrialPrompt', {

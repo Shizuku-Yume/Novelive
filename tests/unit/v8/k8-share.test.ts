@@ -9,6 +9,7 @@ import { FileProgressStore } from '../../../apps/desktop/src/save-data'
 import { packageProgressId } from '../../../apps/desktop/src/save-data/package-writes'
 import { workProgress } from '../../../packages/creator/src/contract/player-progress'
 import { DomainProject } from '../../../packages/creator/src/domain'
+import { replaceAssetWithLocalUpload } from '../../../packages/creator/src/domain/assets'
 import {
 	publishChapter,
 	snapshot,
@@ -271,8 +272,18 @@ it('C39 C42 · 真实回放占位图，按实际引用去重、统计字节，�
 	await replayScenario(
 		async (h, p) => {
 			const assetId = 'cg-stone'
+			const place = 'bridge/day'
 			pending(p, assetId)
-			await scene(p, '@cg cg-stone\n: 石桥灯火。 #1111')
+			await replaceAssetWithLocalUpload(p, {
+				workId,
+				volumeId,
+				assetId: place,
+				kind: 'location',
+				imageData: await picture('teal'),
+				targetRevision: 0,
+				metadata: { locationId: 'bridge' },
+			})
+			await scene(p, `@bg ${place}\n@cg ${assetId}\n: 石桥灯火。 #1111`)
 			await plan(h, p, { gate: true })
 			await start(h)
 			const { binding } = await failure(h, assetId)
@@ -292,7 +303,10 @@ it('C39 C42 · 真实回放占位图，按实际引用去重、统计字节，�
 			)
 			const art = preview.entries.find((e) => e.path === chapter.assetRefs[0])
 			expect(art?.bytes).toBeGreaterThan(0)
-			expect(release.assetStats.cg).toEqual({ count: 1, bytes: art?.bytes })
+			expect(release.assetStats.background).toEqual({
+				count: 1,
+				bytes: art?.bytes,
+			})
 			expect(release.coverRef).toMatch(/assets\/style\/main-visual\.webp$/)
 			const destination = join(root, 'placeholder.novelive')
 			await exportProject({ manifestId: preview.manifestId, destination })
@@ -316,18 +330,18 @@ it('C39 C42 · 真实回放占位图，按实际引用去重、统计字节，�
 				join(root, 'cache'),
 			)
 			expect(result.publication?.placeholderIds).toEqual([assetId])
-			expect(result.registry.entries.some((e) => e.id === assetId)).toBe(true)
+			expect(result.registry.entries.some((e) => e.id === place)).toBe(true)
 			const frozen = snapshot(p.database, workId, chapterId)?.assets.find(
-				(e) => e.id === assetId,
+				(e) => e.id === place,
 			)
-			if (!frozen) throw new Error('占位发布引用缺失')
+			if (!frozen) throw new Error('发布引用缺失')
 			await p.removeFile(frozen.path)
 			const missing = await previewExport({ scope, projectRoot: p.root })
 			expect(missing.warnings).toContainEqual(
 				expect.objectContaining({
 					workId,
 					chapterId,
-					assetId,
+					assetId: place,
 					reason: 'missing',
 				}),
 			)
@@ -533,3 +547,19 @@ it('C41 C43 C45 S47 S48 R:623–626 · A、B 更新仅批准 A，新作 C，同�
 		await rm(root, { recursive: true, force: true })
 	}
 })
+
+it('设定集随作品包走，装包的人能扮演原作人物', () =>
+	replayScenario(async (_, p) => {
+		const file = projectFiles.character({ level: 'work', ...ref }, 'keeper')
+		await p.write(file, {
+			formatVersion: 1,
+			entries: [
+				{ id: 'keeper', name: '守灯人', aliases: [], status: 'confirmed' },
+			],
+		})
+		const { entries } = await previewExport({
+			projectRoot: p.root,
+			scope: { level: 'work', volumeId, workId },
+		})
+		expect(entries.map(({ path }) => path)).toContain(file.path)
+	}))

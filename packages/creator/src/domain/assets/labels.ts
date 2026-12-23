@@ -1,3 +1,4 @@
+import { headingNumber, lookName } from '@novelive/format/model'
 /**
  * 创作者可见的美术资产/章节等内部标识的展示名解析。
  * 卡片标题、摘要、字段与时间线文案一律使用这里的中文标签，
@@ -64,6 +65,21 @@ export interface AssetCardLabelNames {
 	expressions?: Readonly<Record<string, string>>
 	locations?: Readonly<Record<string, string>>
 	variants?: Readonly<Record<string, string>>
+}
+
+const NUMBERED_TITLE_RE = new RegExp(
+	`^(?:第\\s*${headingNumber}\\s*[章节節回卷话話]|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外|chapter\\s)`,
+	'iu',
+)
+
+/** 章节展示名。标题自带编号时只用标题：封面、简介也占序号，再加一层会对不上书。 */
+export function chapterHeading(chapter: {
+	seq: number
+	title: string
+}): string {
+	return NUMBERED_TITLE_RE.test(chapter.title.trim())
+		? `「${chapter.title.trim()}」`
+		: `第 ${chapter.seq} 章「${chapter.title}」`
 }
 
 /**
@@ -133,13 +149,13 @@ export function assetCardLabelNamesFromBible(bible: {
 	character: readonly {
 		id: string
 		name?: string
-		costumes?: readonly { id: string; description?: string }[]
-		expressions?: readonly { id: string; description?: string }[]
+		costumes?: readonly { id: string; name?: string; description?: string }[]
+		expressions?: readonly { id: string; name?: string; description?: string }[]
 	}[]
 	location: readonly {
 		id: string
 		name?: string
-		variants?: readonly { id: string; description?: string }[]
+		variants?: readonly { id: string; name?: string; description?: string }[]
 	}[]
 }): AssetCardLabelNames {
 	const characters: Record<string, string> = {}
@@ -152,14 +168,10 @@ export function assetCardLabelNamesFromBible(bible: {
 			characters[character.id] = character.name
 		}
 		for (const costume of character.costumes ?? []) {
-			if (costume.description) {
-				costumes[`${character.id}/${costume.id}`] = costume.description
-			}
+			costumes[`${character.id}/${costume.id}`] = lookName(costume)
 		}
 		for (const expression of character.expressions ?? []) {
-			if (expression.description) {
-				expressions[`${character.id}/${expression.id}`] = expression.description
-			}
+			expressions[`${character.id}/${expression.id}`] = lookName(expression)
 		}
 	}
 	for (const location of bible.location) {
@@ -167,9 +179,7 @@ export function assetCardLabelNamesFromBible(bible: {
 			locations[location.id] = location.name
 		}
 		for (const variant of location.variants ?? []) {
-			if (variant.description) {
-				variants[`${location.id}/${variant.id}`] = variant.description
-			}
+			variants[`${location.id}/${variant.id}`] = lookName(variant)
 		}
 	}
 	return { characters, costumes, expressions, locations, variants }

@@ -12,7 +12,7 @@ import {
 import { resolveInheritedBible } from '../bible'
 import { consumeDraft, getDraft } from '../drafts'
 import { ExecutionStore, type ProductionDemand } from '../execution'
-import { illustrationSources, screenIllustrations } from '../gates'
+import { illustrationSources, screenIllustrations } from '../illustrations'
 import { prepareOutline } from '../outline'
 import {
 	commitDomainWrite,

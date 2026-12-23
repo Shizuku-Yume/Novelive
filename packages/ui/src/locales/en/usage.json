@@ -35,7 +35,5 @@
 	"前往书库": "Open library",
 	"未命名工程": "Untitled project",
 	"未报告": "Not reported",
-	"有未报告": "Some not reported",
-	"{{value}}（有未报告）": "{{value}} (some not reported)",
-	"未报告的请求仍计入调用次数。": "Requests with no usage report still count toward the request total."
+	"有 {{count}} 次请求没有返回 Token 数。": "{{count}} requests returned no token counts."
 }

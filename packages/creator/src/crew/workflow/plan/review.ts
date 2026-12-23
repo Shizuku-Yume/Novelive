@@ -5,18 +5,21 @@ import {
 } from '../../../agent-runtime'
 import type { ContentRef, DecisionRef, ObjectRef } from '../../../contract/refs'
 import {
+	chapterHeading,
+	isFlagged,
 	listAssetCandidates,
 	primaryStyle,
 	volumeDisplayLabel,
+	workAssetLabel,
 } from '../../../domain/assets'
 import { reviewContent } from '../../../domain/decisions'
 import {
 	currentGate,
+	dropOutfitParts,
 	ensureGate,
 	type Gate,
 	type GateIssuer,
 	gateParts,
-	illustrationSources,
 	initialOutfits,
 	latestGates,
 	offerResult,
@@ -25,7 +28,9 @@ import {
 	retireStartedProposals,
 	supersedeGate,
 	syncGate,
+	tracksParts,
 } from '../../../domain/gates'
+import { illustrationSources } from '../../../domain/illustrations'
 import { adaptationChapters, outlineRevision } from '../../../domain/outline'
 import {
 	type AssetRecord,
@@ -62,6 +67,13 @@ function resultForVisual(
 	const style = asset.kind === 'style'
 	const policy = manualChecks(plan)
 	const inspect = plan.stepMap.chapter_inspect.enabled
+	// 创作者点名重画的不必先过监修，直接给他看。
+	const asked = new Set(
+		project.database
+			.prepare('SELECT group_id FROM rework_target WHERE work_id=?')
+			.all(asset.workId)
+			.map((r) => r.group_id),
+	)
 	const candidates = listAssetCandidates(
 		project,
 		asset.workId,
@@ -70,9 +82,10 @@ function resultForVisual(
 		(c) =>
 			c.state === 'pending' &&
 			c.targetRevision === asset.revision &&
-			(!inspect || Boolean(c.inspectionSummary)) &&
+			(!inspect || Boolean(c.inspectionSummary) || asked.has(c.groupId)) &&
 			(style || c.styleRef?.contentId === styleRef?.contentId),
 	)
+	const flagged = candidates.length > 0 && candidates.every(isFlagged)
 	const current = asset.currentContent
 	const captured = asset.metadata.styleRef as ContentRef | undefined
 	const manual = style ? policy.style : policy.characters
@@ -90,10 +103,14 @@ function resultForVisual(
 	return {
 		kind: style ? 'style' : 'outfit',
 		manual,
-		label: style ? '首章视觉与画风定调' : '主要角色造型',
-		summary: style
-			? '画师已交付画风样张，请核对并确认本作画风。'
-			: '画师已交付本造型的立绘，请选择定稿。',
+		label: style
+			? '首章视觉与画风定调'
+			: workAssetLabel(project, asset.workId, `${characterId}/${outfitId}`),
+		summary: flagged
+			? '监修对这些候选仍有意见，已附在图旁。可以直接选用一张，也可以退回重画。'
+			: style
+				? '画师已交付画风样张，请核对并确认本作画风。'
+				: '画师已交付本造型的立绘，请选择定稿。',
 		target: {
 			kind: 'asset',
 			id: asset.assetId,
@@ -104,11 +121,15 @@ function resultForVisual(
 		...(style ? {} : { characterId, outfitId, styleRef }),
 		inspection: !inspect
 			? 'skipped'
-			: ready
-				? 'passed'
-				: asset.status === 'needs_attention'
-					? 'failed'
-					: 'pending',
+			: flagged
+				? 'failed'
+				: ready
+					? candidates.length && !candidates.some((c) => c.inspectionSummary)
+						? 'skipped'
+						: 'passed'
+					: asset.status === 'needs_attention'
+						? 'failed'
+						: 'pending',
 		decisionKind: candidates.length
 			? style
 				? 'choose_style'
@@ -184,9 +205,7 @@ export function reviewGate(
 		? project.store.getChapter(workId, chapter.chapterId)
 		: undefined
 	const policy = manualChecks(plan)
-	const special = ['outline', 'first_chapter_visual', 'ch1_playtest'].includes(
-		stepId,
-	)
+	const special = onceSteps.has(stepId)
 	if (
 		!special &&
 		!shouldPauseAfterStep(plan, stepId) &&
@@ -204,6 +223,11 @@ export function reviewGate(
 			!plan.stepMap.ch1_playtest.enabled ||
 			chapterNow?.chapterId !==
 				adaptationChapters(project, workId)[0]?.chapterId)
+	)
+		return
+	if (
+		special &&
+		currentCompletion(project, workId, stepId, chapterNow?.chapterId)
 	)
 		return
 	const scope: ObjectRef = chapterNow
@@ -280,9 +304,7 @@ export function reviewGate(
 					? [
 							{
 								label: '对应章节',
-								value: sanitizeCardText(
-									`第 ${chapterNow.seq} 章「${chapterNow.title}」`,
-								),
+								value: sanitizeCardText(chapterHeading(chapterNow)),
 							},
 						]
 					: []
@@ -408,6 +430,11 @@ export function reviewGate(
 							style.currentContent ?? undefined,
 						),
 					)
+				dropOutfitParts(
+					project,
+					gate,
+					new Set(outfits.map((asset) => asset.assetId)),
+				)
 			}
 			return syncGate(project, gate)
 		}
@@ -438,17 +465,36 @@ export function reviewGate(
 				'。',
 		}
 	}
-	if (!state.done)
+	if (!state.done) {
+		const gate = currentGate(project, workId, stepId, scope.id)
+		const waiting = (gate ? gateParts(project, gate) : []).flatMap((p) =>
+			p.status !== 'accepted' && p.target.assetId
+				? [`「${workAssetLabel(project, workId, p.target.assetId)}」`]
+				: [],
+		)
 		return {
 			status: 'needs_attention',
-			detail: '还没有符合当前要求的可审成果，请在对应任务中继续制作。',
+			detail: waiting.length
+				? `${waiting.join('、')}还没有画好`
+				: `${buildGateLabel(stepId, chapterNow)}还没有做完`,
 		}
+	}
 	return
 }
+
+// 通过后不再重审：之后的改动都是创作者自己的决定，新造型按普通素材出图。
+const onceSteps = new Set(['outline', 'first_chapter_visual', 'ch1_playtest'])
 
 export function gateMatches(project: DomainProject, gate: Gate) {
 	const work = project.store.getWork(gate.workId)
 	if (!work) return false
+	if (gate.status === 'completed' && onceSteps.has(gate.stepId)) {
+		if (gate.stepId !== 'first_chapter_visual') return true
+		// 画风先过、造型后补进同一道门禁：造型也定过才算完。
+		if (gateParts(project, gate).some((p) => p.kind === 'outfit')) return true
+		const { outfits, missing } = visualAssets(project, gate.workId)
+		return outfits.length === 0 && missing.length === 0
+	}
 	const scope = JSON.parse(gate.inputRef) as ObjectRef
 	const chapter =
 		gate.scopeKind === 'chapter'
@@ -473,21 +519,8 @@ export function gateMatches(project: DomainProject, gate: Gate) {
 		)
 	}
 	if (gate.scopeKind === 'chapter') return chapter?.revision === scope.revision
-	if (work.revision !== scope.revision) return false
+	if (!tracksParts(gate) && work.revision !== scope.revision) return false
 	const parts = gateParts(project, gate)
-	if (gate.status === 'completed' && gate.stepId === 'first_chapter_visual') {
-		const { style, outfits, missing } = visualAssets(project, gate.workId)
-		if (
-			!style ||
-			missing.length > 0 ||
-			!parts.some((p) => p.kind === 'style' && p.target.id === style.assetId) ||
-			outfits.some(
-				(a) =>
-					!parts.some((p) => p.kind === 'outfit' && p.target.id === a.assetId),
-			)
-		)
-			return false
-	}
 	return parts.every((p) => {
 		if (p.kind === 'outline')
 			return p.resultRef?.revision === outlineRevision(project, work.workId)
@@ -520,6 +553,11 @@ export function currentCompletion(
 	stepId: string,
 	scopeId = workId,
 ) {
+	// 试玩是给整部作品定调：前面补进序章或改了章序，也沿用那次通过。
+	if (stepId === 'ch1_playtest')
+		return latestGates(project, workId).some(
+			(g) => g.stepId === stepId && g.status === 'completed',
+		)
 	const gate = currentGate(project, workId, stepId, scopeId)
 	return gate?.status === 'completed' && gateMatches(project, gate)
 }

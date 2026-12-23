@@ -227,6 +227,7 @@ export function artTransport(
 											background: '#598db7',
 										},
 									},
+									gravity: 'south',
 								},
 							]
 						: [],

@@ -187,7 +187,8 @@
 }
 .gallery {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, var(--tile-scene-w));
+	--tile-scene-w: 100%;
+	grid-template-columns: repeat(auto-fill, minmax(var(--tile-portrait-w), 1fr));
 	gap: var(--space-5);
 	align-items: start;
 }

@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import {
+	clearStrayPixels,
 	edgeContactCount,
 	hasCheckerboardBackground,
 	hasEnoughTransparency,
@@ -7,13 +8,20 @@ import {
 	measureOpaqueBounds,
 	readRgbaPixels,
 	restoreExpressionCrown,
+	translucentRatio,
 } from './raster'
 import type { ArtTechnicalCheckResult } from './types'
 
 export async function runDeterministicImageChecks(
 	input: Buffer,
 	target: { width: number; height: number },
-	options: { transparent: boolean; base?: Buffer; variant: boolean },
+	options: {
+		transparent: boolean
+		base?: Buffer
+		variant: boolean
+		/** 常人立绘从头画到膝上，画面底边必须切到身体；掌心大小的角色画全身，不算。 */
+		cutAtKnees?: boolean
+	},
 ): Promise<ArtTechnicalCheckResult> {
 	let width: number | undefined
 	let height: number | undefined
@@ -63,11 +71,23 @@ export async function runDeterministicImageChecks(
 			return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
 		}
 		const raster = await readRgbaPixels(png)
+		const { width, height } = raster
+		const encode = () =>
+			sharp(raster.data, { raw: { width, height, channels: 4 } })
+				.png()
+				.toBuffer()
 		if (hasCheckerboardBackground(raster)) {
 			return { ok: false, issue: '立绘绘制了棋盘格背景。', png }
 		}
-		let frame = measureOpaqueBounds(raster)
 		const base = options.base ? await readRgbaPixels(options.base) : undefined
+		if (
+			base &&
+			base.width === width &&
+			base.height === height &&
+			clearStrayPixels(raster, base)
+		)
+			png = await encode()
+		let frame = measureOpaqueBounds(raster)
 		if (
 			base &&
 			!options.variant &&
@@ -77,30 +97,49 @@ export async function runDeterministicImageChecks(
 			restoreExpressionCrown(raster, base)
 		) {
 			crownRestored = true
-			png = await sharp(raster.data, {
-				raw: { width: raster.width, height: raster.height, channels: 4 },
-			})
-				.png()
-				.toBuffer()
+			png = await encode()
 			if (!(await hasEnoughTransparency(png))) {
 				return { ok: false, issue: '全透明像素不足，未能正确抠除背景。', png }
 			}
 			frame = measureOpaqueBounds(raster)
 		}
+		if (frame.right < 0) {
+			return { ok: false, issue: '立绘是空白的。', png }
+		}
+		// 表情照已定稿的基准画，只看对不对得齐；基准本来就顶边时不能再要求画小。
 		if (
-			frame.right < 0 ||
-			(frame.top === 0 &&
+			!base &&
+			((frame.top === 0 &&
 				edgeContactCount(raster, 'top') >
 					raster.width * MAX_EDGE_CONTACT_RATIO) ||
-			(frame.left === 0 &&
-				edgeContactCount(raster, 'left') >
-					raster.height * MAX_EDGE_CONTACT_RATIO) ||
-			(frame.right === raster.width - 1 &&
-				edgeContactCount(raster, 'right') >
-					raster.height * MAX_EDGE_CONTACT_RATIO)
+				(frame.left === 0 &&
+					edgeContactCount(raster, 'left') >
+						raster.height * MAX_EDGE_CONTACT_RATIO) ||
+				(frame.right === raster.width - 1 &&
+					edgeContactCount(raster, 'right') >
+						raster.height * MAX_EDGE_CONTACT_RATIO))
 		) {
-			return { ok: false, issue: '立绘主体缺失，或头部、侧面超出画布。', png }
+			return {
+				ok: false,
+				issue: '人物的头部或侧面超出画面，请画小一些并留出边距。',
+				png,
+				usable: true,
+			}
 		}
+		if (translucentRatio(raster) > 0.15)
+			return {
+				ok: false,
+				issue: '人物身上大片半透明，会透出背景；请重画成不透明的人物。',
+				png,
+				usable: true,
+			}
+		if (options.cutAtKnees && frame.bottom < raster.height * 0.9)
+			return {
+				ok: false,
+				issue: '人物没有画完整，身体下半截是空的；请从头顶画到膝盖上方。',
+				png,
+				usable: true,
+			}
 		if (base) {
 			const original = measureOpaqueBounds(base)
 			const misaligned = (['left', 'right', 'top', 'bottom'] as const).some(
@@ -110,7 +149,11 @@ export async function runDeterministicImageChecks(
 						0.02,
 			)
 			if (misaligned) {
-				return { ok: false, issue: '差分图主体外框偏离基准图。', png }
+				return {
+					ok: false,
+					issue: '人物的大小或位置和基准图对不齐，请保持原样只改表情。',
+					png,
+				}
 			}
 		}
 	}

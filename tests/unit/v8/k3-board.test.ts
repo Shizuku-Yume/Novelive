@@ -123,7 +123,6 @@ it('C08 / R:608：500 章按卷、状态与名称走不同游标；队列、展�
 			playable: false,
 			placeholderCount: 0,
 			itemIds: [],
-			thumbnails: [],
 		})
 		expect(
 			shown.rows[0].steps.every((s) =>
@@ -184,12 +183,10 @@ it('C08 / C21 / R:608：录制回放完成出图和监修，再启动从门禁�
 				paint: { total: 1, running: 0, done: 1 },
 				inspect: { total: 1, running: 0, done: 1 },
 				placeholderCount: 0,
-				thumbnails: [
-					{
-						assetId: 'cg-bridge',
-						cachePath: expect.stringMatching(/\.webp$/u),
-					},
-				],
+				thumbnail: {
+					assetId: 'cg-bridge',
+					cachePath: expect.stringMatching(/\.webp$/u),
+				},
 			})
 			const first = page.rows[0]
 			const stage = first.steps.find((s) => s.stepId === 'ch1_playtest')

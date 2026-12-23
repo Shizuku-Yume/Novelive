@@ -47,7 +47,23 @@ export interface CrewAppDependencies {
 	listBoundWorkIds?: () => Promise<string[]>
 	verifyModelRequest?: VerifyRequest
 	resolveProjectDir: (workId: string) => Promise<string | null>
+	/** 打开一份导入的作品包；用完由调用方关闭。 */
+	openInstalled?: (
+		workId: string,
+		version: number,
+	) => Promise<{ project: DomainProject; dataDir: string } | undefined>
 	publishEvent: (envelope: EventEnvelope) => void
+	/** 画一张横幅图或透明底立绘，不登记成作品素材。 */
+	drawPicture?: (
+		project: DomainProject,
+		workId: string,
+		request: {
+			prompt: string
+			references: Buffer[]
+			transparent?: boolean
+			signal: AbortSignal
+		},
+	) => Promise<Buffer>
 	loadWorkStyle?: WorkStyleLoader
 	readCrewConfig?: () => Promise<CrewConfigLike>
 	resolveModel?: ((
@@ -132,7 +148,7 @@ export interface CrewHandlerContext {
 		payload: import('../../domain/alerts').AlertRequest,
 	): void
 	copyProjectImageToCache(
-		project: DomainProject,
+		project: Pick<DomainProject, 'root' | 'exists' | 'readFile'>,
 		relativePath: string,
 	): Promise<string | undefined>
 	withWorkTurn<T>(

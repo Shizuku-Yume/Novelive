@@ -92,8 +92,8 @@ test('S43 · 发布后的文字、表情与删句刷新打开的舞台', async (
 								edit: {
 									kind: 'text',
 									lineId: '0002',
-									previous: 'alice: “你终于来了。”',
-									next: `alice: “${edited}”`,
+									previous: 'alice: 你终于来了。',
+									next: `alice: ${edited}`,
 								},
 							},
 						],

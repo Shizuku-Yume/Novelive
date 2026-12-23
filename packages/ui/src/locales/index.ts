@@ -20,6 +20,7 @@ import en_settings from './en/settings.json'
 import en_share from './en/share.json'
 import en_shell from './en/shell.json'
 import en_source from './en/source.json'
+import en_story from './en/story.json'
 import en_studio from './en/studio.json'
 import en_styles from './en/styles.json'
 import en_usage from './en/usage.json'
@@ -47,6 +48,7 @@ import ja_settings from './ja/settings.json'
 import ja_share from './ja/share.json'
 import ja_shell from './ja/shell.json'
 import ja_source from './ja/source.json'
+import ja_story from './ja/story.json'
 import ja_studio from './ja/studio.json'
 import ja_styles from './ja/styles.json'
 import ja_usage from './ja/usage.json'
@@ -74,6 +76,7 @@ import zhCN_settings from './zh-CN/settings.json'
 import zhCN_share from './zh-CN/share.json'
 import zhCN_shell from './zh-CN/shell.json'
 import zhCN_source from './zh-CN/source.json'
+import zhCN_story from './zh-CN/story.json'
 import zhCN_studio from './zh-CN/studio.json'
 import zhCN_styles from './zh-CN/styles.json'
 import zhCN_usage from './zh-CN/usage.json'
@@ -101,6 +104,7 @@ import zhTW_settings from './zh-TW/settings.json'
 import zhTW_share from './zh-TW/share.json'
 import zhTW_shell from './zh-TW/shell.json'
 import zhTW_source from './zh-TW/source.json'
+import zhTW_story from './zh-TW/story.json'
 import zhTW_studio from './zh-TW/studio.json'
 import zhTW_styles from './zh-TW/styles.json'
 import zhTW_usage from './zh-TW/usage.json'
@@ -281,6 +285,15 @@ const catalogs = [
 			'zh-TW': zhTW_settings,
 			en: en_settings,
 			ja: ja_settings,
+		},
+	],
+	[
+		'story',
+		{
+			'zh-CN': zhCN_story,
+			'zh-TW': zhTW_story,
+			en: en_story,
+			ja: ja_story,
 		},
 	],
 	[

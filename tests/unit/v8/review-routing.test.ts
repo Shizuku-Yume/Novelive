@@ -48,6 +48,15 @@ const isReview = (r: Recording) =>
 	Boolean(r.body.tools?.some((t) => t.function.name === 'review_submit'))
 const isWriterTurn = (r: Recording) =>
 	JSON.stringify(r.body.messages[0]).includes('Writer）')
+const isRevision = (r: Recording) =>
+	Boolean(r.body.tools?.some((t) => t.function.name === 'edit_scene'))
+const editLine = (newLine: string) =>
+	kernelSse('edit_scene', {
+		chapterId,
+		sceneId,
+		mode: 'replace_lines',
+		edits: [{ lineId: 'aaaa', newLine }],
+	})
 const hasToolResult = (r: Recording) => r.body.messages.at(-1)?.role === 'tool'
 
 const downstream = {
@@ -77,8 +86,12 @@ function directorReply(r: Recording) {
 	if (!id) return textSse('夜景已补齐。')
 	return kernelSse('art_direct', {
 		chapterId,
-		sceneId: id,
-		directives: [{ afterLineId: '', op: 'cg', asset: 'cg-bridge' }],
+		scenes: [
+			{
+				sceneId: id,
+				directives: [{ atLineId: '', op: 'cg', asset: 'cg-bridge' }],
+			},
+		],
 	})
 }
 
@@ -202,7 +215,7 @@ it('混合：退回单 + 下游提案只把退回单的意见交给编剧，改�
 			expect(first, JSON.stringify(first)).toMatchObject({ state: 'done' })
 			const revised = requests.find(
 				(r) =>
-					!r.body.tools &&
+					isRevision(r) &&
 					JSON.stringify(r.body.messages).includes(textFixGuidance),
 			)
 			if (!revised) throw new Error('编剧没有收到退回单的修改要求')
@@ -291,20 +304,14 @@ it('混合：退回单 + 下游提案只把退回单的意见交给编剧，改�
 					issues: [],
 				})
 			}
-			if (
-				!r.body.tools &&
-				JSON.stringify(r.body.messages).includes('雨声仍太轻')
-			)
-				return textSse(
-					'scene 雨夜\nsource p0001-p0001\n\n: 雨中，雨声更密了。 #aaaa',
+			if (isRevision(r)) {
+				if (hasToolResult(r)) return textSse('已按意见修改。')
+				return editLine(
+					JSON.stringify(r.body.messages).includes('雨声仍太轻')
+						? ': 雨中，雨声更密了。'
+						: ': 雨中，雨声更近了。',
 				)
-			if (
-				!r.body.tools &&
-				JSON.stringify(r.body.messages).includes(textFixGuidance)
-			)
-				return textSse(
-					'scene 雨夜\nsource p0001-p0001\n\n: 雨中，雨声更近了。 #aaaa',
-				)
+			}
 			return directorReply(r) ?? writerReply(r)
 		},
 	)
@@ -319,7 +326,7 @@ it('普通文本：没有下游提案时 review_submit.issues 仍兜底交给编
 			expect(first, JSON.stringify(first)).toMatchObject({ state: 'done' })
 			const revised = requests.find(
 				(r) =>
-					!r.body.tools &&
+					isRevision(r) &&
 					JSON.stringify(r.body.messages).includes(textFixGuidance),
 			)
 			if (!revised) throw new Error('编剧没有收到 review_submit 的问题')
@@ -356,13 +363,10 @@ it('普通文本：没有下游提案时 review_submit.issues 仍兜底交给编
 					issues: [],
 				})
 			}
-			if (
-				!r.body.tools &&
-				JSON.stringify(r.body.messages).includes(textFixGuidance)
-			)
-				return textSse(
-					'scene 雨夜\nsource p0001-p0001\n\n: 雨中，雨声更近了。 #aaaa',
-				)
+			if (isRevision(r))
+				return hasToolResult(r)
+					? textSse('已按意见修改。')
+					: editLine(': 雨中，雨声更近了。')
 			return writerReply(r)
 		},
 	)

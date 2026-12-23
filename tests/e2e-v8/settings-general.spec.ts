@@ -169,6 +169,11 @@ test('R602–604 / C26–27,31 / S09–10 · 设置与跨供应商槽位', async
 				await dialog.getByLabel('接口地址').fill(server.baseUrl + '/v1')
 				await dialog.getByLabel('API 密钥').fill('offline-only')
 				await dialog.getByRole('button', { name: '保存' }).click()
+				// 加好供应商就直接摆出它的模型。
+				await expect(
+					dialog.getByRole('checkbox', { name: 'w4-text-model', exact: true }),
+				).toBeVisible()
+				await dialog.getByRole('button', { name: '取消' }).click()
 				await expect(dialog).toHaveCount(0)
 				await expect(form.getByLabel('供应商名称')).toHaveValue(name)
 			}
@@ -463,7 +468,7 @@ test('Messages：私有模型不提供无效档位，目录模型可以保存最
 		await page.getByRole('tab', { name: '角色模型' }).click()
 		const slot = page.getByTestId('slot-main')
 		const model = slot.getByRole('combobox', { name: '主模型', exact: true })
-		await model.selectOption({ label: '青空 · private-text' })
+		await model.selectOption({ label: 'private-text' })
 		const picker = slot.getByRole('combobox', { name: '主模型 · 思考量' })
 		await expect(picker.locator('option')).toHaveText([
 			'思考量 · 自动',
@@ -472,7 +477,7 @@ test('Messages：私有模型不提供无效档位，目录模型可以保存最
 			'思考量 · 中',
 			'思考量 · 高',
 		])
-		await model.selectOption({ label: '青空 · claude-opus-4-8' })
+		await model.selectOption({ label: 'claude-opus-4-8' })
 		await picker.selectOption('max')
 		await page.getByRole('button', { name: '保存', exact: true }).click()
 		await expect
@@ -504,9 +509,9 @@ test('92-3 · 换模型清掉不支持的思考量', async () => {
 		const slot = page.getByTestId('slot-main')
 		const picker = slot.getByRole('combobox', { name: '主模型', exact: true })
 		const thinking = slot.getByRole('combobox', { name: '主模型 · 思考量' })
-		await picker.selectOption({ label: '青空 · 旧模型' })
+		await picker.selectOption({ label: '旧模型' })
 		await thinking.selectOption('high')
-		await picker.selectOption({ label: '青空 · 新模型' })
+		await picker.selectOption({ label: '新模型' })
 		await expect(thinking).toHaveCount(0)
 		await page.getByRole('button', { name: '保存', exact: true }).click()
 		await expect

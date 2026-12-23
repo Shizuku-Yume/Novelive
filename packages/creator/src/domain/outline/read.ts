@@ -313,11 +313,28 @@ export async function readOutline(
 	const first = db.prepare(
 		'SELECT paragraph_id FROM source_location WHERE work_id=? AND chapter_id=? ORDER BY paragraph_seq LIMIT 1',
 	)
+	const plots = new Map<string, string>()
+	let overview = ''
+	for (const id of new Set(page.map((c) => c.volumeId))) {
+		const skeleton = await project.readOptional(projectFiles.skeleton(id))
+		overview ||= skeleton?.overview ?? ''
+		for (const { chapterId, progress } of skeleton?.chapters ?? [])
+			plots.set(`${id}/${chapterId}`, progress)
+	}
+	const cast = db
+		.prepare(
+			`SELECT DISTINCT b.body->>'$.name' AS name FROM bible_object b JOIN work w ON w.work_id=?
+ WHERE b.domain='character' AND b.body->>'$.major'=1
+ AND b.scope IN ('','volumes/'||w.volume_id||'/','volumes/'||w.volume_id||'/works/'||w.work_id||'/')`,
+		)
+		.all(workId)
+		.map((r) => String(r.name))
 	const chapters = page.map(({ status: _, ...c }) => {
 		const id = first.get(workId, c.chapterId)?.paragraph_id
 		return {
 			...c,
 			paragraphCount: Number(count.get(workId, c.chapterId)?.n),
+			summary: plots.get(`${c.volumeId}/${c.chapterId}`),
 			...(id
 				? { citation: paragraphCitation(db, workId, c.chapterId, String(id)) }
 				: {}),
@@ -345,6 +362,8 @@ export async function readOutline(
 	const end = start + page.length
 	return {
 		workId,
+		overview: overview || undefined,
+		cast,
 		...shape,
 		baseRevisions: shape.works.map((w) => ({
 			workId: w.workId,

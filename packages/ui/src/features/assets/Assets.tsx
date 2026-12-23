@@ -32,12 +32,11 @@ import {
 	Textarea,
 	Tile,
 	WorkbenchPage,
-	ZoomImage,
 	ZoomTile,
 } from '../../kit'
 import {
+	type Candidate,
 	CandidateActions,
-	CandidateList,
 	candidateLabel,
 	labelCandidate,
 	useCandidates,
@@ -54,13 +53,7 @@ import {
 	usePictures,
 } from './api'
 
-type Action =
-	| 'same'
-	| 'rephrase'
-	| 'change_visual'
-	| 'skip'
-	| 'usePlaceholder'
-	| 'candidate'
+type Action = 'same' | 'rephrase' | 'change_visual' | 'skip' | 'usePlaceholder'
 type Proposal = CommandOutput<'workflow.asset.proposeVisual'>
 type Result = CommandOutput<'workflow.asset.skip'>
 export function Assets({
@@ -181,7 +174,6 @@ function Detail({
 		isLoading: candidatesLoading,
 		refresh: refreshCandidates,
 	} = useCandidates(workId, asset?.assetId)
-	const [chosen, pick] = useState<string | null>()
 	const [mode, change] = useState<Action>()
 	const [text, edit] = useState('')
 	const [plan, compare] = useState<Proposal>()
@@ -193,16 +185,10 @@ function Detail({
 		(x) => x.itemId === itemId && x.failedAttemptId === failedAttemptId,
 	)
 	const latest = data.issues.find((x) => x.itemId === itemId)
-	const candidate =
-		chosen === null
-			? undefined
-			: (candidates.find((c) => c.candidateId === chosen) ??
-				candidates.findLast(
-					(c) => c.groupId === groupId && c.state !== 'adopted',
-				) ??
-				candidates.findLast((c) => c.state !== 'adopted') ??
-				candidates[0])
-	const choices = mode === 'candidate'
+	// 画出来了但没用上的图：直接摆出来，每张都能当场采用。
+	const offers = candidates
+		.filter((c) => c.cachePath && c.state !== 'adopted')
+		.reverse()
 	const { location, sceneIds, chapterId } = locate(item)
 	const strip =
 		sceneIds.length === 1
@@ -366,12 +352,6 @@ function Detail({
 			title: t('跳过这张'),
 			detail: t('不写占位。缺少必需图片时不能发布。'),
 		},
-		{
-			action: 'candidate',
-			icon: Images,
-			title: t('挑选候选'),
-			detail: t('采用后替换当前图，继续制作相关图片。'),
-		},
 	] as const
 	const side = buttons.find((b) => b.action === mode)
 	const assetAspect =
@@ -379,19 +359,25 @@ function Detail({
 			? 'cast'
 			: 'scene'
 	const usageSummary = used.join(' · ') || location
-	const preview = asset?.cachePath ? (
-		<ZoomImage
-			zoomable
-			cap="remaining"
-			className={a.mainPreview}
-			src={thumbnail(asset.cachePath)}
-			alt={label(assetId)}
-			caption={choices ? t('原画面') : undefined}
-			testId="failed-image"
-		/>
-	) : (
-		<span className={s.muted}>{t('没有可预览的画面')}</span>
-	)
+	const large = assetAspect === 'cast' ? 'portrait' : 'scene'
+	const adopt =
+		failedAttemptId && typeof target.revision === 'number'
+			? async (c: Candidate) => {
+					select(item)
+					finish(
+						await call('workflow.asset.adoptCandidate', {
+							workId,
+							itemId,
+							failedAttemptId,
+							assetId,
+							expectedRevision: target.revision as number,
+							groupId: c.groupId,
+							candidateId: c.candidateId,
+						}),
+					)
+					await refreshCandidates()
+				}
+			: undefined
 	return (
 		<WorkbenchPage
 			title={plan ? t('改画面再画') : t('素材出错')}
@@ -399,16 +385,6 @@ function Detail({
 			testId="asset-error"
 			onBack={back}
 			backLabel={t('返回制作台')}
-			actions={
-				!terminal &&
-				asset &&
-				(candidates.length || candidateError || candidatesLoading) &&
-				!choices ? (
-					<Button icon={Images} onClick={() => change('candidate')}>
-						{t('挑选候选 · {{count}}', { count: candidates.length })}
-					</Button>
-				) : undefined
-			}
 		>
 			<Pane
 				width={240}
@@ -453,52 +429,114 @@ function Detail({
 			<Pane viewportTestId="error-content">
 				<div className={a.frame}>
 					<div className={s.head}>
-						<h2>
-							{choices
-								? t('挑选候选')
-								: sceneIds.length === 1
-									? t('本场画面')
-									: label(assetId)}
-						</h2>
-						{!choices && sceneIds.length === 1 && (
-							<span className={s.muted}>{label(assetId)}</span>
-						)}
+						<h2>{label(assetId)}</h2>
+						<Button
+							icon={MessageCircle}
+							variant="ghost"
+							onClick={() =>
+								open({
+									workId,
+									role: 'painter',
+									sessionId: item.sessionId,
+									item,
+									focus: item.ownerRoute.focus,
+								})
+							}
+						>
+							{t('跟画师说')}
+						</Button>
 					</div>
-					<div className={a.strip}>
-						{choices ? (
-							<>
-								{asset?.cachePath && (
-									<Tile
-										variant="strip"
-										stripAspect={assetAspect}
-										src={thumbnail(asset.cachePath)}
-										ariaLabel={t('原画面')}
-										caption={t('原画面')}
-										selected={chosen === null}
-										onClick={() => pick(null)}
+					<Banner
+						testId="resolution"
+						kind={
+							error || !terminal
+								? 'error'
+								: result?.missingRefs.length
+									? 'warning'
+									: 'info'
+						}
+					>
+						{message}
+					</Banner>
+					{candidateError ? (
+						<ErrorNotice
+							error={{ message: humanizeError(candidateError).message }}
+						/>
+					) : candidatesLoading ? (
+						<Spinner />
+					) : !terminal && offers.length ? (
+						<ul className={a.offers}>
+							{offers.map((c, index) => (
+								<li key={c.candidateId} className={a.offer}>
+									<ZoomTile
+										variant={large}
+										fit="contain"
+										src={c.cachePath && thumbnail(c.cachePath)}
+										alt={labelCandidate(c)}
+										testId="failed-image"
 									/>
-								)}
-								{candidateError ? (
-									<ErrorNotice
-										error={{ message: humanizeError(candidateError).message }}
-									/>
-								) : candidatesLoading ? (
-									<Spinner />
-								) : (
-									<CandidateList
-										workId={workId}
-										assetId={assetId}
-										rows={candidates}
-										stripAspect={assetAspect}
-										selectedId={candidate?.candidateId}
-										onPick={pick}
-										afterWrite={refreshCandidates}
-										showActions={false}
-									/>
-								)}
-							</>
-						) : (
-							<>
+									<div className={a.offerText}>
+										<strong>
+											{labelCandidate(c)} · {candidateLabel(c)}
+										</strong>
+										{c.reason && <p className={s.muted}>{c.reason}</p>}
+										<div className={a.offerActions}>
+											<CandidateActions
+												workId={workId}
+												assetId={assetId}
+												candidate={c}
+												disabled={busy}
+												primary={index === 0}
+												afterWrite={async () => {
+													await refreshCandidates()
+													refresh()
+												}}
+												adopt={adopt}
+												redraw={() =>
+													navigate('/redraw', {
+														state: { assetId, candidateId: c.candidateId },
+													})
+												}
+											/>
+										</div>
+									</div>
+								</li>
+							))}
+						</ul>
+					) : asset?.cachePath ? (
+						<ZoomTile
+							variant={large}
+							fit="contain"
+							src={thumbnail(asset.cachePath)}
+							alt={label(assetId)}
+							testId="failed-image"
+						/>
+					) : (
+						<span className={s.muted}>{t('没有可预览的画面')}</span>
+					)}
+					{plan && (
+						<Card padding="compact" data-testid="visual-plan">
+							<div className={a.planRows}>
+								<div>
+									<strong>{t('原画面')}</strong>
+									<span>{display(plan.previousVisual, t('未提供原描述'))}</span>
+								</div>
+								<div>
+									<strong>{t('新方案')}</strong>
+									<span>
+										{display(
+											plan.proposedVisual,
+											t('方案内容不可显示，暂不采用'),
+										)}
+									</span>
+								</div>
+							</div>
+						</Card>
+					)}
+					{sceneIds.length === 1 && (
+						<>
+							<h3>{t('本场画面')}</h3>
+							<div className={a.strip}>
 								<ZoomTile
 									variant="strip"
 									stripAspect={assetAspect}
@@ -525,75 +563,12 @@ function Detail({
 										caption={label(id)}
 									/>
 								))}
-							</>
-						)}
-					</div>
-					<Banner
-						testId="resolution"
-						kind={
-							error || !terminal
-								? 'error'
-								: result?.missingRefs.length
-									? 'warning'
-									: 'info'
-						}
-					>
-						{message}
-					</Banner>
-					{choices && candidate?.cachePath ? (
-						<ZoomImage
-							zoomable
-							cap="remaining"
-							className={a.mainPreview}
-							src={thumbnail(candidate.cachePath)}
-							alt={labelCandidate(candidate)}
-							caption={[
-								labelCandidate(candidate),
-								candidateLabel(candidate),
-							].join(' · ')}
-						/>
-					) : (
-						preview
-					)}
-					{plan && (
-						<Card padding="compact" data-testid="visual-plan">
-							<div className={a.planRows}>
-								<div>
-									<strong>{t('原画面')}</strong>
-									<span>{display(plan.previousVisual, t('未提供原描述'))}</span>
-								</div>
-								<div>
-									<strong>{t('新方案')}</strong>
-									<span>
-										{display(
-											plan.proposedVisual,
-											t('方案内容不可显示，暂不采用'),
-										)}
-									</span>
-								</div>
 							</div>
-						</Card>
+						</>
 					)}
-					<div className={s.head}>
-						<span className={s.muted}>
-							{used.join(' · ') || display(item.impact)}
-						</span>
-						<Button
-							icon={MessageCircle}
-							variant="ghost"
-							onClick={() =>
-								open({
-									workId,
-									role: 'painter',
-									sessionId: item.sessionId,
-									item,
-									focus: item.ownerRoute.focus,
-								})
-							}
-						>
-							{t('跟画师说')}
-						</Button>
-					</div>
+					<span className={s.muted}>
+						{used.join(' · ') || display(item.impact)}
+					</span>
 				</div>
 			</Pane>
 			<Pane
@@ -643,7 +618,7 @@ function Detail({
 									<span className={s.muted}>{usageSummary}</span>
 								</div>
 							)}
-							{!choices && !plan && (
+							{!plan && (
 								<Textarea
 									rows={4}
 									value={text}
@@ -651,62 +626,20 @@ function Detail({
 									aria-label={t('修改意见')}
 								/>
 							)}
-							{choices ? (
-								candidate &&
-								!candidateError && (
-									<CandidateActions
-										workId={workId}
-										assetId={assetId}
-										candidate={candidate}
-										disabled={busy}
-										afterWrite={async () => {
-											await refreshCandidates()
-											refresh()
-										}}
-										adopt={
-											failedAttemptId && typeof target.revision === 'number'
-												? async (c) => {
-														select(item)
-														finish(
-															await call('workflow.asset.adoptCandidate', {
-																workId,
-																itemId,
-																failedAttemptId,
-																assetId,
-																expectedRevision: target.revision as number,
-																groupId: c.groupId,
-																candidateId: c.candidateId,
-															}),
-														)
-														change(undefined)
-														await refreshCandidates()
-													}
-												: undefined
-										}
-										redraw={(c) =>
-											navigate('/redraw', {
-												state: { assetId, candidateId: c.candidateId },
-											})
-										}
-									/>
-								)
-							) : (
-								<Button
-									variant="primary"
-									disabled={
-										busy ||
-										(plan ? !display(plan.proposedVisual) : !text.trim())
-									}
-									icon={Check}
-									onClick={() => start(mode)}
-								>
-									{plan
-										? t('采用新方案')
-										: mode === 'rephrase'
-											? t('提交重试')
-											: t('比较方案')}
-								</Button>
-							)}
+							<Button
+								variant="primary"
+								disabled={
+									busy || (plan ? !display(plan.proposedVisual) : !text.trim())
+								}
+								icon={Check}
+								onClick={() => start(mode)}
+							>
+								{plan
+									? t('采用新方案')
+									: mode === 'rephrase'
+										? t('提交重试')
+										: t('比较方案')}
+							</Button>
 
 							<Button
 								icon={ChevronLeft}
@@ -724,16 +657,17 @@ function Detail({
 							<h2>{t('怎么处理')}</h2>
 							<ul className={a.recovery}>
 								{buttons
-									.filter(
-										({ action }) =>
-											action !== 'candidate' && available.includes(action),
-									)
+									.filter(({ action }) => available.includes(action))
 									.map(({ action, title, detail, icon }) => (
 										<li key={action}>
 											<Button
 												className={a.recoveryAction}
 												disabled={busy}
-												variant={action === 'same' ? 'primary' : 'secondary'}
+												variant={
+													action === 'same' && !offers.length
+														? 'primary'
+														: 'secondary'
+												}
 												icon={icon}
 												onClick={() =>
 													action === 'rephrase' || action === 'change_visual'

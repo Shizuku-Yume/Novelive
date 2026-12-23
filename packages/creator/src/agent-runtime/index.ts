@@ -87,6 +87,7 @@ export {
 	getStreamStallError,
 	type StallGuardOptions,
 	type ToolLoopGuard,
+	watchToolLoops,
 	wrapStreamWithStallGuard,
 } from './stall-guard'
 export {
@@ -103,3 +104,4 @@ export {
 	type StructuredRunOptions,
 	type StructuredRunResult,
 } from './structured'
+export { producerState } from './work-state'

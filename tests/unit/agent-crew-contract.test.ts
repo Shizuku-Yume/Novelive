@@ -1911,7 +1911,7 @@ describe('crew app runtime command routing', () => {
 				action: 'assign',
 				illustrationId: 'illu-1',
 				category: 'character',
-				targetEntityId: 'alice',
+				subjects: [{ id: 'alice' }],
 			})
 			expect(screenRes.isError).not.toBe(true)
 			const screeningJson = JSON.parse(

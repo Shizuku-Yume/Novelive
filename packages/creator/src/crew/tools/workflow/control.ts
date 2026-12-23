@@ -3,6 +3,7 @@ import {
 	sanitizeCardText,
 	type UiCardField,
 } from '../../../agent-runtime'
+import { listItems } from '../../../domain/items'
 import { WORK_STATUS_LABELS, workflowError } from './helpers'
 import { type WorkflowControlArgs, workflowControlSchema } from './params'
 import type {
@@ -19,7 +20,7 @@ export function createWorkflowControlTool(
 		name: 'workflow_control',
 		label: '工作流硬控制',
 		description:
-			'直接暂停、恢复当前作品制作流程，或调整队列优先级（立即生效，无需等待模型响应）。',
+			'直接暂停、恢复当前作品制作流程，或调整队列优先级（立即生效）。创作者在对话里对一张待确认卡表了态（“没问题”“就第二张”“重做，眼睛太大”），用 approve 或 return 替他点卡，不让他再去点一次；没表态的卡不能点。',
 		parameters: workflowControlSchema,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -58,6 +59,45 @@ export function createWorkflowControlTool(
 				}
 			}
 
+			if (params.action === 'approve' || params.action === 'return') {
+				const { action, proposalId, pick, reason } = params
+				const card =
+					proposalId && ctx.project.store.getProposal(proposalId)?.summary.title
+				if (
+					!proposalId ||
+					typeof card !== 'string' ||
+					!ctx.controlHooks?.onAnswer
+				)
+					return workflowError<WorkflowControlDetails>(
+						'没有找到这张卡。先用 crew_show_card 的 list 查当前待办和编号。',
+						{ action },
+					)
+				signal?.throwIfAborted()
+				await ctx.controlHooks.onAnswer(ctx.workId, {
+					proposalId,
+					action,
+					pick,
+					reason,
+				})
+				return {
+					content: [
+						{
+							type: 'text',
+							text:
+								action === 'approve'
+									? `已替创作者确认「${card}」，制作接着往下走。`
+									: `已按创作者的意见退回「${card}」重做。`,
+						},
+					],
+					details: {
+						action,
+						work: ctx.project.store.getWork(ctx.workId),
+						reason,
+						card,
+					},
+				}
+			}
+
 			if (params.action === 'resume') {
 				signal?.throwIfAborted()
 				const updated = ctx.project.store.updateWorkStatus(
@@ -65,11 +105,17 @@ export function createWorkflowControlTool(
 					'running',
 				)
 				await ctx.controlHooks?.onResume?.(ctx.workId, params.reason)
+				const waiting = listItems(ctx.project, {
+					workId: ctx.workId,
+					status: 'open',
+				}).items.filter((i) => i.proposalId && i.actions.includes('approve'))
 				return {
 					content: [
 						{
 							type: 'text',
-							text: `已恢复作品制作${params.reason ? `：${params.reason}` : '。'}`,
+							text: waiting.length
+								? `制作停在创作者的确认上。创作者这句话已经表态的，直接用 approve 或 return 点卡：\n${waiting.map((i) => `${deps.resolveDisplayText(i.reason)} proposalId=${i.proposalId}`).join('\n')}`
+								: `已恢复作品制作${params.reason ? `：${params.reason}` : '。'}`,
 						},
 					],
 					details: {
@@ -143,13 +189,14 @@ export function createWorkflowControlTool(
 					summary: '正在更新作品制作状态…',
 				}
 			}
-			const { action, work, priority, reason } = result.details
-			const title =
-				action === 'pause'
-					? '已暂停制作'
-					: action === 'resume'
-						? '已恢复制作'
-						: '已调整调度优先级'
+			const { action, work, priority, reason, card } = result.details
+			const title = {
+				pause: '已暂停制作',
+				resume: '已恢复制作',
+				set_priority: '已调整调度优先级',
+				approve: '已替你确认',
+				return: '已替你退回',
+			}[action]
 			const fields: UiCardField[] = [
 				{ label: '当前状态', value: WORK_STATUS_LABELS[work.status] },
 			]
@@ -166,8 +213,9 @@ export function createWorkflowControlTool(
 				kind: 'tool_result',
 				status: 'success',
 				title,
-				summary:
-					action === 'set_priority' && priority !== undefined
+				summary: card
+					? deps.resolveDisplayText(sanitizeCardText(card))
+					: action === 'set_priority' && priority !== undefined
 						? `当前队列优先级已调整为 ${priority}。`
 						: `作品状态已切换为「${WORK_STATUS_LABELS[work.status]}」。`,
 				fields,

@@ -13,8 +13,7 @@ const mainVisualCopyMemos = new Map<string, CacheCopyMemo>()
 
 /**
  * 解析一部已安装作品的主视觉：与书库封面同一条链路——
- * `resolveWorkMainVisualPath` 判定生效画风条目所有者层级下的
- * `assets/style/main-visual.webp`，内容寻址复制进 userData 缓存，
+ * `resolveWorkMainVisualPath` 定位主视觉，内容寻址复制进 userData 缓存，
  * `version` 取文件 mtimeMs（重画/更新包重装后 mtime 与内容哈希都变，
  * 界面按版本 query 刷新缓存）。没有主视觉时返回 undefined，字段缺席。
  */
@@ -88,7 +87,7 @@ export async function resolveInstalledMainVisuals(
 					for (const work of installationWorks) {
 						const volumeId = workToVolume.get(work.workId)
 						if (!volumeId) continue
-						const relPath = await resolveWorkMainVisualPath(
+						const relPath = resolveWorkMainVisualPath(
 							project,
 							volumeId,
 							work.workId,

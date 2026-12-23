@@ -18,5 +18,6 @@ export {
 	type TxtFinding,
 	type TxtStructure,
 	type TxtVolume,
+	textSize,
 	watermark,
 } from './structure'

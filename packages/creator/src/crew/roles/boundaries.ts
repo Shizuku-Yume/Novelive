@@ -25,9 +25,16 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 		'source_edit_volumes',
 		'bible_read',
 		'bible_search',
+		'bible_write',
+		'bible_resolve_conflict',
 		'script_read_chapter',
 		'script_read_context',
+		'script_search',
+		'edit_scene',
+		'text_replace',
 		'assets_read',
+		'assets_adopt',
+		'art_paint',
 		'workflow_read_plan',
 		'workflow_update_plan',
 		'workflow_update_work_settings',
@@ -39,7 +46,6 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 		'rules_write',
 		'writer_config_read',
 		'writer_config_write',
-		'crew_propose_downstream',
 	],
 	archivist: [
 		'source_read',
@@ -107,6 +113,7 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 	],
 	painter: [
 		'assets_read',
+		'assets_adopt',
 		'art_paint',
 		'bible_read',
 		'rules_list',
@@ -131,6 +138,9 @@ export const ROLE_WRITE_DOMAINS: Readonly<
 	Record<CrewRole, readonly RoleWriteDomain[]>
 > = {
 	producer: [
+		'bible',
+		'script',
+		'assets',
 		'workflow',
 		'work_settings',
 		'own_rules',

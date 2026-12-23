@@ -11,7 +11,7 @@ import type {
 	SessionDeltaEvent,
 	StructuredRuntimeErrorDto,
 } from '../../contract'
-import type { FailureExecution } from '../../contract/refs'
+import { type FailureExecution, runtimeErrorActions } from '../../contract/refs'
 import { ALL_CREW_TOOL_NAMES } from '../../crew'
 import {
 	CREW_ROLES,
@@ -74,26 +74,11 @@ export function stripRawErrorFromCard(
 		card.kind === 'error' && card.error && ctx
 			? failureExecution(ctx)
 			: undefined
-	const unknown =
-		execution?.resultUnknown &&
-		(card.error?.code === 'network_error' ||
-			card.error?.code === 'request_timeout' ||
-			card.error?.code === 'invalid_output' ||
-			card.error?.code === 'service_unavailable' ||
-			card.error?.code === 'rate_limited')
 	const actions = card.actions?.map((action) => {
 		if (!execution) return action
 		const { workId, sessionId, executionId } = execution
 		return {
 			...action,
-			...(unknown && action.actionType === 'retry'
-				? {
-						actionType: 'verify_delivery' as const,
-						kind: 'secondary' as const,
-						id: 'error_verify_delivery',
-						label: '核对交付凭据',
-					}
-				: {}),
 			payload: {
 				...action.payload,
 				workId,
@@ -112,10 +97,11 @@ export function stripRawErrorFromCard(
 				title: card.error.title,
 				message: card.error.message,
 				suggestion: card.error.suggestion,
-				actions: card.error.actions.map((a) =>
-					unknown && a === 'retry' ? 'verify_delivery' : a,
+				// 旧工程的错误卡可能带着已取消的操作。
+				actions: card.error.actions.filter((a) =>
+					runtimeErrorActions.includes(a),
 				),
-				retryable: !unknown && card.error.retryable,
+				retryable: card.error.retryable,
 				...(execution ? { execution } : {}),
 				...(card.error.diagnostic ? { diagnostic: card.error.diagnostic } : {}),
 			}
@@ -130,6 +116,7 @@ export function stripRawErrorFromCard(
 		...(card.fields ? { fields: card.fields } : {}),
 		...(card.badges ? { badges: card.badges } : {}),
 		...(card.assetIds ? { assetIds: card.assetIds } : {}),
+		...(card.candidateIds ? { candidateIds: card.candidateIds } : {}),
 		...(actions ? { actions } : {}),
 		...(sanitizedError ? { error: sanitizedError } : {}),
 	}

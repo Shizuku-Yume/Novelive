@@ -6,6 +6,7 @@ const x11WmSpecs = [
 ]
 
 export default defineConfig({
+	globalSetup: './tests/headless-display.ts',
 	testDir: './tests/e2e',
 	projects: [
 		{

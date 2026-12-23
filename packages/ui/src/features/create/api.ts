@@ -115,6 +115,7 @@ export function create(
 		seriesId: requestId,
 		folder,
 		title: d.ownership === 'new' ? d.series.trim() : d.title.trim(),
+		...(d.title.trim() ? { workTitle: d.title.trim() } : {}),
 		language: d.language,
 		creation: {
 			adaptation: d.adaptation,
@@ -163,5 +164,12 @@ export async function start(workId: string, title: string) {
 			title,
 			expectedOutlineRevision: work.outlineRevision,
 		}).promise
-	return window.novelive.call('crew.start', { workId }).promise
+	await window.novelive.call('crew.start', { workId }).promise
+	return {
+		workId,
+		title: title || work.title,
+		imported: false,
+		published: 0,
+		chapters: work.chapters.length,
+	}
 }

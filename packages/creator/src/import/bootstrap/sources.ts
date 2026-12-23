@@ -178,6 +178,27 @@ export async function parseOneSource(
 	}
 }
 
+/** 整本只有一卷、卷名又是解析时随手起的，就用作品名。 */
+export const volumeTitleOr = (
+	volume: { title: string },
+	count: number,
+	workTitle: string,
+) =>
+	!volume.title.trim() ||
+	(count === 1 && genericVolumeTitles[volume.title.trim().toLowerCase()])
+		? workTitle
+		: volume.title
+
+/** 整本只有一卷或一章、名字又是解析时随手起的，就用作品名，不让「正文」当章名出现在画面上。 */
+export function nameLoneParts({ volumes }: TxtStructure, workTitle: string) {
+	const [volume] = volumes
+	if (!workTitle || volumes.length !== 1) return
+	volume.title = volumeTitleOr(volume, 1, workTitle)
+	const [chapter] = volume.chapters
+	if (volume.chapters.length === 1 && chapter.title === '正文')
+		chapter.title = workTitle
+}
+
 export function combineStructures(sources: readonly ParsedSource[]): {
 	structure: TxtStructure
 	volumeOffsets: number[]

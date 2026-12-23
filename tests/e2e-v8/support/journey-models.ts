@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { buffer } from 'node:stream/consumers'
 import type { Page } from '@playwright/test'
 import { startW4OfflineModelServer } from '../../e2e/support/agent-crew-w4-mock-server'
+import { isProducerUpdate } from '../../fixtures/crew-decisions'
 import { textSse } from '../../fixtures/kernel-sse'
 import { configureCrew } from './studio'
 
@@ -49,6 +50,8 @@ export async function checkpointModels(page: Page) {
 					tools: (command.tools ?? []).map((tool) => tool.function.name),
 				})
 				result = textSse({ verdict: 'pass', summary: match[2] })
+			} else if (body && isProducerUpdate(body.toString('utf8'))) {
+				result = textSse('首章停在这里等你。')
 			} else {
 				result = await fetch(offline.baseUrl + path, {
 					method: request.method,

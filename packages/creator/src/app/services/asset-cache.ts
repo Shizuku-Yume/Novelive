@@ -12,9 +12,12 @@ export function inferAssetKindFromId(assetId: string): AssetKind {
 	return 'location'
 }
 
+/** 能按相对路径读到图片的地方：工程，或故事自己的文件夹。 */
+export type ImageFiles = Pick<DomainProject, 'root' | 'exists' | 'readFile'>
+
 export interface CrewAssetCache {
 	copyProjectImageToCache(
-		project: DomainProject,
+		project: ImageFiles,
 		relativePath: string,
 	): Promise<string | undefined>
 	clear(): void
@@ -30,7 +33,7 @@ export function createCrewAssetCache(cacheDir: string): CrewAssetCache {
 
 	return {
 		async copyProjectImageToCache(
-			project: DomainProject,
+			project: ImageFiles,
 			relativePath: string,
 		): Promise<string | undefined> {
 			if (!relativePath) return undefined

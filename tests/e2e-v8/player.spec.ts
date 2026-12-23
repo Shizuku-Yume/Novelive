@@ -486,7 +486,7 @@ test('S47 R625 · 目录包不可玩，升级后查看和清理旧版存档', as
 			await page.reload()
 			await installed.click()
 			await expect(card).toContainText('v2')
-			await card.getByRole('button', { name: '继续游玩', exact: true }).click()
+			await card.getByRole('button', { name: '开始游玩', exact: true }).click()
 			await expect(page.locator('.nl-player-stage')).toBeVisible()
 			await page.getByRole('button', { name: '快存', exact: true }).click()
 			await expect(

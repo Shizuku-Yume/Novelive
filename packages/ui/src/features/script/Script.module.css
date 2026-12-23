@@ -262,6 +262,10 @@
 	justify-content: center;
 }
 .speaker {
+	/* 与台词首行同一基线 */
+	padding-block: calc(var(--space-2) - var(--space-px-1));
+	line-height: var(--space-px-28);
+	align-self: start;
 	text-align: end;
 	font-weight: 500;
 	font-size: var(--text-14);
@@ -611,7 +615,7 @@
 	flex-wrap: wrap;
 	gap: var(--space-1);
 }
-@media (min-width: 1440px) {
+@media (min-width: 1600px) {
 	.narrowScenes {
 		display: none;
 	}

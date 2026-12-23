@@ -38,7 +38,7 @@ function getPortraitPng(): Promise<Buffer> {
 		const width = 1024
 		const height = 1536
 		const raw = Buffer.alloc(width * height * 4, 0)
-		for (let y = 200; y < 1336; y += 1) {
+		for (let y = 200; y < height; y += 1) {
 			for (let x = 200; x < 824; x += 1) {
 				const offset = (y * width + x) * 4
 				raw[offset] = 74
@@ -105,13 +105,19 @@ function extractText(content: unknown): string {
 		.join('\n')
 }
 
-function flattenMessages(messages: readonly ChatMessage[] = []): {
+function flattenMessages(received: readonly ChatMessage[] = []): {
 	systemText: string
 	lastUserText: string
 	toolMessages: string[]
 	allText: string
 	toolResultCount: number
 } {
+	// 工具回执里的图由协议另放进一条 user 消息，不是新的指令。
+	const messages = received.filter(
+		({ role, content }) =>
+			role !== 'user' ||
+			!extractText(content).startsWith('Attached image(s) from tool result:'),
+	)
 	const systemText = messages
 		.filter((m) => m.role === 'system')
 		.map((m) => extractText(m.content))
@@ -385,6 +391,10 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 
 			// 2. Archivist
 			if (roleHint === 'archivist') {
+				if (lastUserText.includes('现在核对')) {
+					writeSseText(res, '原书插图已看过，留给创作者核对。')
+					return
+				}
 				if (toolResultCount === 0) {
 					writeSseToolCalls(res, [
 						{
@@ -708,9 +718,11 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 				}
 				if (toolResultCount === 1) {
 					const sceneMatch = toolMessages[0]?.match(/--- 场景 ([0-9a-f]{8})/)
-					const lineMatch = toolMessages[0]?.match(/#([0-9a-f]{4})/)
+					// 第一句旁白之后才摆台：填第二句。
+					const lineId =
+						[...(toolMessages[0]?.matchAll(/#([0-9a-f]{4})/g) ?? [])][1]?.[1] ??
+						''
 					const sceneId = sceneMatch?.[1] ?? '00000001'
-					const firstLineId = lineMatch?.[1] ?? ''
 					if (chapterId === 'ch0001') {
 						writeSseToolCalls(res, [
 							{
@@ -718,39 +730,46 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 								name: 'art_direct',
 								args: {
 									chapterId,
-									sceneId,
-									directives: [
+									scenes: [
 										{
-											afterLineId: firstLineId,
-											op: 'bg',
-											asset: 'corridor/day',
-										},
-										{
-											afterLineId: firstLineId,
-											op: 'show',
-											asset: 'alice/casual/neutral',
-											slot: 'center',
-										},
-									],
-									newAssets: [
-										{
-											id: 'alice/casual/neutral',
-											kind: 'character',
-											characterId: 'alice',
-											description: '爱丽丝雨夜提灯常服基准立绘',
-										},
-										{
-											id: 'alice/casual/smile',
-											kind: 'expression',
-											characterId: 'alice',
-											base: 'alice/casual/neutral',
-											description: '爱丽丝微笑表情差分',
-										},
-										{
-											id: 'corridor/day',
-											kind: 'location',
-											locationId: 'corridor',
-											description: '旧校舍走廊背景',
+											sceneId,
+											directives: [
+												{
+													atLineId: lineId,
+													op: 'bg',
+													asset: 'corridor/day',
+												},
+												{
+													atLineId: lineId,
+													op: 'show',
+													asset: 'alice/casual/neutral',
+													slot: 'center',
+												},
+											],
+											newAssets: [
+												{
+													id: 'alice/casual/neutral',
+													kind: 'character',
+													characterId: 'alice',
+													name: '爱丽丝雨夜提灯常服基准立绘',
+													description: '爱丽丝雨夜提灯常服基准立绘',
+												},
+												{
+													id: 'alice/casual/smile',
+													kind: 'expression',
+													characterId: 'alice',
+													base: 'alice/casual/neutral',
+													name: '爱丽丝微笑表情差分',
+													description: '爱丽丝微笑表情差分',
+												},
+												{
+													id: 'corridor/day',
+													kind: 'location',
+													locationId: 'corridor',
+													name: '旧校舍走廊背景',
+													description: '旧校舍走廊背景',
+												},
+											],
 										},
 									],
 								},
@@ -764,19 +783,24 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 							name: 'art_direct',
 							args: {
 								chapterId,
-								sceneId,
-								directives: [
+								scenes: [
 									{
-										afterLineId: firstLineId,
-										op: 'bg',
-										asset: 'corridor/day',
-									},
-								],
-								newAssets: [
-									{
-										id: 'cg-ch0002-dawn',
-										kind: 'cg',
-										description: '晨光庭院钟楼事件 CG',
+										sceneId,
+										directives: [
+											{
+												atLineId: lineId,
+												op: 'bg',
+												asset: 'corridor/day',
+											},
+										],
+										newAssets: [
+											{
+												id: 'cg-ch0002-dawn',
+												kind: 'cg',
+												name: '晨光庭院钟楼事件 CG',
+												description: '晨光庭院钟楼事件 CG',
+											},
+										],
 									},
 								],
 							},

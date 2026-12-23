@@ -128,7 +128,6 @@ export const runtimeErrorActions = [
 	'switch_model',
 	'open_settings',
 	'desensitize_confirm',
-	'verify_delivery',
 	'none',
 ] as const
 
@@ -202,7 +201,6 @@ export const uiCardActionSchema = obj({
 		'switch_model',
 		'open_settings',
 		'navigate_session',
-		'verify_delivery',
 		'desensitize_confirm',
 	]),
 	payload: opt(map(str())),

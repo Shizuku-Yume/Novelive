@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { actionLabel } from '../../format/action'
 import { display } from '../../format/display'
 import { type HumanizedError, humanizeError } from '../../format/errors'
 import { formatPreflightSummary } from '../../hooks/usePreflight'
@@ -48,8 +49,6 @@ import {
 	thumbnail,
 } from './api'
 import { ChapterChain } from './ChapterChain'
-import { actionLabel } from './Crew'
-import { queueTarget } from './queueTarget'
 import s from './Studio.module.css'
 import { type Destination, StudioDialog } from './StudioDialog'
 
@@ -211,9 +210,28 @@ function BoardPage({
 				</Pane>
 			</WorkbenchPage>
 		)
-	const { overview, series, stages, rows, needs, preflight } = data
+	const { overview, series, stages, rows, preflight } = data
+	// 点一次「继续制作」就能接上的，合成一条提示，不逐项列卡。
+	const unknownRefs =
+		overview.queue.entries
+			.find((row) => row.workId === workId)
+			?.resumeRefs.filter((ref) => ref.resultUnknown) ?? []
+	const resumable = (item: CrewItem) =>
+		item.sourceKind === 'interruption' ||
+		(item.sourceKind === 'asset_failure' &&
+			unknownRefs.some((ref) => ref.sessionId === item.sessionId)) ||
+		(item.sourceKind === 'request' && item.actions.includes('retry'))
+	const needs = data.needs.filter((item) => !resumable(item))
+	const cut = new Set(
+		data.needs.filter(resumable).map(({ chapterId }) => chapterId),
+	)
+	const halted = rows
+		.filter((row) => cut.has(row.chapterId))
+		.map((row) => row.title)
 	const volumes = series.volumes.map((volume) => {
-		const chapters = volume.works.flatMap((w) => w.chapters)
+		const chapters = volume.works
+			.flatMap((w) => w.chapters)
+			.filter((c) => c.participatesInAdaptation)
 		return {
 			...volume,
 			totalCount: chapters.length,
@@ -277,13 +295,12 @@ function BoardPage({
 						: row.status === 'pending'),
 	)
 	const queued = overview.queue.entries.find((row) => row.workId === workId)
-	const unknownRefs =
-		queued?.resumeRefs.filter((ref) => ref.resultUnknown) ?? []
-	const unknown = unknownRefs.length > 0
 	const onlyText =
-		unknownRefs.length === 1 && unknownRefs[0]?.requestKind === 'text'
+		unknownRefs.length > 0 &&
+		unknownRefs.every((ref) => ref.requestKind === 'text')
 			? unknownRefs[0]
 			: undefined
+	const lostImages = onlyText ? 0 : unknownRefs.length
 	const reviewRecovery = needs.find(
 		(item) => item.sourceKind === 'review_recovery',
 	)
@@ -296,6 +313,7 @@ function BoardPage({
 		: t('查看审稿要求，应用本章修改后再复审。')
 	const failed = rows.filter(
 		(row) =>
+			row.status !== 'published' &&
 			row.chapterId !== reviewRecovery?.chapterId &&
 			row.steps.some((step) => step.status === 'failed') &&
 			!unknownRefs.some(
@@ -305,8 +323,11 @@ function BoardPage({
 	const stopped =
 		overview.controls.stopped ||
 		overview.controls.resumeRequired ||
+		lostImages > 0 ||
 		Boolean(reviewRecovery)
 	const stop = overview.controls.requested && !stopped
+	// 没有要人处理的事、流程又在跑：缺的图正在补，不是出了错。
+	const redrawing = stop && !needs.length && queued?.state === 'running'
 	const resume = async () => {
 		const result = await call('crew.resume', {
 			workId,
@@ -400,20 +421,20 @@ function BoardPage({
 			? `${overview.title} · ${volume.title}`
 			: overview.title
 	const applicableStages = stages.filter((stage) => stage.applicable)
-	const hasCurrentStage = applicableStages.some(
-		(stage) => stage.status === 'current',
-	)
-	const lastCompletedIndex =
-		!hasCurrentStage && preflight.ok
-			? applicableStages.findLastIndex((stage) => stage.status === 'completed')
-			: -1
 	const rowsById = new Map(rows.map((row) => [row.chapterId, row]))
 	const showAssets = needs.some((item) => item.sourceKind === 'asset_failure')
 	const preparing =
 		overview.preparation.some(({ status }) =>
 			['running', 'failed', 'waiting'].includes(status),
 		) && applicableStages.find((stage) => stage.status === 'current')
-	const showProductionControl = stop || (!unknown && (stopped || preflight.ok))
+	// 停在确认点时没有可停的任务，也不能绕过确认重新开始。
+	const awaiting =
+		queued?.state === 'waiting_confirm' && !queued.activeTaskIds.length
+	const { total, published } = overview.totals
+	const finished =
+		total > 0 && published === total && overview.totals.outdated === 0
+	const showProductionControl =
+		!awaiting && (stop || stopped || (preflight.ok && !finished))
 	return (
 		<WorkbenchPage
 			title={heading}
@@ -475,7 +496,7 @@ function BoardPage({
 								? t('立即停止')
 								: reviewRecovery
 									? t('继续复审')
-									: stopped
+									: stopped || published > 0
 										? t('继续制作')
 										: t('开始制作')}
 						</Button>
@@ -485,13 +506,10 @@ function BoardPage({
 			rail={
 				<FlowRail
 					ariaLabel={t('制作流程')}
-					items={applicableStages.map((stage, index) => ({
+					items={applicableStages.map((stage) => ({
 						id: stage.stepId,
 						label: stageLabels[stage.stepId],
-						status:
-							index === lastCompletedIndex
-								? 'current'
-								: stageStatus[stage.status],
+						status: stageStatus[stage.status],
 						disabled: !stage.applicable || stage.status === 'future',
 						onClick: () =>
 							[
@@ -532,7 +550,7 @@ function BoardPage({
 				>
 					<ReadingColumn width="board" className={s.board}>
 						{needs.length > 0 && (
-							<div data-testid="needs">
+							<div className={s.needs} data-testid="needs">
 								{[
 									{
 										heading: t('需要你'),
@@ -621,49 +639,64 @@ function BoardPage({
 								}
 							/>
 						)}
-						{unknown ? (
+						{onlyText?.requestKey && !stopped ? (
 							<Banner
 								testId="studio-unknown"
 								action={
 									<Button
 										size="sm"
+										disabled={busy}
 										onClick={() => {
-											if (onlyText?.requestKey) {
-												const { requestKey, executionId } = onlyText
-												void run(async () => {
-													await call('crew.request.retry', {
+											const { requestKey, executionId } = onlyText
+											if (requestKey)
+												void run(() =>
+													call('crew.request.retry', {
 														workId,
 														requestKey,
 														executionId,
-													})
-												})
-											} else go(queueTarget(workId, unknownRefs))
+													}),
+												)
 										}}
 									>
-										{onlyText
-											? t('继续文字请求', { ns: 'queue' })
-											: t('去制作队列')}
+										{t('继续这条回复', { ns: 'queue' })}
 									</Button>
 								}
 							>
-								{onlyText
-									? t(
-											'只继续未交付的文字请求，已完成内容会保留。重发可能产生额外用量。',
-											{ ns: 'sessions' },
-										)
-									: t('请求结果不明，请在制作队列核对。')}
+								{t('有一条回复中断了，已完成的内容会保留。')}
 							</Banner>
 						) : (
 							stopped && (
-								<Banner testId="studio-stopped">
-									{reviewRecovery
-										? reviewReason
-										: display(queued?.reason, t('已停止'))}
-									{' · '}
-									{reviewRecovery ? reviewImpact : t('继续制作后执行')}
+								<Banner
+									testId={lostImages ? 'studio-unknown' : 'studio-stopped'}
+								>
+									{lostImages || halted.length
+										? [
+												halted.length &&
+													t('{{chapters}}停在半路，继续制作会接着做。', {
+														chapters: halted
+															.map((title) => t('「{{title}}」', { title }))
+															.join(''),
+													}),
+												lostImages &&
+													t('{{count}} 张图没拿到结果，继续制作会重新画。', {
+														count: lostImages,
+													}),
+											]
+												.filter(Boolean)
+												.join(' ')
+										: reviewRecovery
+											? `${reviewReason} · ${reviewImpact}`
+											: `${display(queued?.reason, t('已停止'))} · ${t('继续制作后执行')}`}
 								</Banner>
 							)
 						)}
+						{/* 停在需要处理却没有对应的卡：把原因写出来，不只在章节上标红。 */}
+						{!stopped &&
+							!needs.length &&
+							queued?.state === 'needs_attention' &&
+							queued.reason && (
+								<Banner testId="studio-reason">{display(queued.reason)}</Banner>
+							)}
 						{preparing && (
 							<p className={s.preparation}>
 								{t('准备中')} · {stageLabels[preparing.stepId]}
@@ -681,16 +714,18 @@ function BoardPage({
 										{t('素材出错')}
 									</Button>
 								)}
-								<Button
-									icon={RotateCcw}
-									variant="ghost"
-									disabled={busy || !failed.length}
-									onClick={() =>
-										setDialog({ type: 'retry', title: t('批量重试'), failed })
-									}
-								>
-									{t('批量重试')}
-								</Button>
+								{failed.length > 0 && !halted.length && !redrawing && (
+									<Button
+										icon={RotateCcw}
+										variant="ghost"
+										disabled={busy}
+										onClick={() =>
+											setDialog({ type: 'retry', title: t('批量重试'), failed })
+										}
+									>
+										{t('批量重试')}
+									</Button>
+								)}
 								<SegmentedTabs
 									value={filter}
 									items={tabs}
@@ -715,7 +750,15 @@ function BoardPage({
 											numberLabel: String(row.seq).padStart(2, '0'),
 											status: row.published
 												? states.published
-												: states[row.status],
+												: stopped && cut.has(row.chapterId)
+													? t('已中断')
+													: redrawing && row.status === 'needs_attention'
+														? t('制作中')
+														: states[row.status],
+											statusTone:
+												stopped && cut.has(row.chapterId)
+													? 'danger'
+													: undefined,
 											excluded:
 												chapters.find((c) => c.chapterId === row.chapterId)
 													?.participatesInAdaptation === false,
@@ -732,16 +775,22 @@ function BoardPage({
 									const activity = [actor, actionLabel(step?.action)]
 										.filter(Boolean)
 										.join(' · ')
-									const art = row.thumbnails[0]
+									const own = needs.filter((item) =>
+										row.itemIds.includes(item.itemId),
+									)
+									const flag = own.length
+										? own.some((item) => !item.proposalId)
+											? t('需要处理')
+											: t('待确认')
+										: undefined
+									const art = row.thumbnail
 									return (
 										<span className={s.columns}>
 											<span className={s.flags}>
-												{row.itemIds.length > 0 &&
+												{flag &&
 													(row.published ||
 														row.status !== 'needs_attention') && (
-														<StatusWord tone="danger">
-															{t('需要处理')}
-														</StatusWord>
+														<StatusWord tone="danger">{flag}</StatusWord>
 													)}
 											</span>
 											<span className={s.activity}>
@@ -782,7 +831,6 @@ function BoardPage({
 											refresh={refresh}
 											canResume={
 												stopped &&
-												!unknown &&
 												Boolean(
 													queued?.resumeRefs.some(
 														(ref) => ref.chapterId === chapterId,

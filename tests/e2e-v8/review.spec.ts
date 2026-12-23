@@ -296,11 +296,12 @@ test('审阅与回看：目录、插图、画风、造型', async () => {
 				await expect
 					.poll(
 						async () =>
+							// 还没存进去时命令报「尚未选择」，继续等。
 							(
 								await callCreator(page, 'styleLibrary.workReference', {
 									workId,
-								})
-							).styleId,
+								}).catch(() => undefined)
+							)?.styleId,
 					)
 					.toBe((await callCreator(page, 'styleLibrary.list', {})).styles[0].id)
 				await back()

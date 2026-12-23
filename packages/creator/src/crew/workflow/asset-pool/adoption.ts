@@ -71,7 +71,7 @@ export function createContentPolicyProposal(input: {
 		input.proposedVisual ??
 		`改用环境远景与物件暗示画外事件，保留「${previousVisual}」中的场景、光线与叙事重点，不直接呈现受限细节。`
 	const proposalId = randomUUID()
-	const title = `确认降敏调整「${assetLabel}」`
+	const title = `换个画法重画「${assetLabel}」`
 	const fields: UiCardField[] = [
 		{ label: '目标资产', value: assetLabel },
 		{ label: '原因', value: safeReason },
@@ -89,7 +89,7 @@ export function createContentPolicyProposal(input: {
 		actions: [
 			{
 				id: 'desensitize_confirm',
-				label: '确认降敏调整',
+				label: '换画法重画',
 				kind: 'danger',
 				actionType: 'desensitize_confirm',
 				payload: { proposalId, assetId: task.assetId },

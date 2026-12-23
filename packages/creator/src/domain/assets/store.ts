@@ -22,7 +22,7 @@ import {
 	getAssetCandidate,
 	insertAssetCandidate,
 } from './candidates'
-import { assetCardLabel } from './labels'
+import { workAssetLabel } from './display-names'
 import {
 	type AssetRegistryEntry,
 	resolveInheritedAssetRegistry,
@@ -189,9 +189,30 @@ function markDependentAssetsStale(
 		}
 	}
 	const staleDependentAssetIds: string[] = []
+	const current = project.store.getAsset(workId, assetId)?.currentContent
 	for (const dependent of dependents) {
 		if (dependent.assetId === assetId) continue
-		if (dependent.status === 'placeholder' || dependent.status === 'pending') {
+		if (dependent.status === 'pending') continue
+		if (dependent.status === 'placeholder') {
+			// 基准图没好才先占位的：基准换上了，就能接着画。
+			if (dependent.baseAssetId !== assetId) continue
+			project.store.updateAssetStatus(workId, dependent.assetId, 'stale', {
+				bumpRevision: true,
+			})
+			staleDependentAssetIds.push(dependent.assetId)
+			continue
+		}
+		// 换回了它原本照着画的那张：重新对得上，不用重画。
+		const drawnFrom = dependent.metadata.baseRef as ContentRef | undefined
+		if (
+			dependent.baseAssetId === assetId &&
+			drawnFrom &&
+			drawnFrom.contentId === current?.contentId
+		) {
+			if (dependent.status === 'stale')
+				project.store.updateAssetStatus(workId, dependent.assetId, 'drawn', {
+					bumpRevision: true,
+				})
 			continue
 		}
 		project.store.updateAssetStatus(workId, dependent.assetId, 'stale', {
@@ -362,6 +383,8 @@ export async function assetThumbnail(bytes: Uint8Array): Promise<string> {
 async function writeFormalAssetLocked(
 	project: DomainProject,
 	input: AssetTarget & {
+		/** 创作者点名用旧画风的图。 */
+		anyStyle?: boolean
 		bytes: Uint8Array
 		targetRevision?: number
 		filePath?: string
@@ -492,8 +515,12 @@ async function writeFormalAssetLocked(
 					workId: input.workId,
 					volumeId: input.volumeId,
 				})
-				const styleRef =
-					candidate.styleRef?.path === document.path ? null : candidate.styleRef
+				// 创作者点名要这张时，画风旧也照用，并算作现在的画风。
+				const styleRef = input.anyStyle
+					? (style?.currentContent ?? null)
+					: candidate.styleRef?.path === document.path
+						? null
+						: candidate.styleRef
 				if (
 					input.kind !== 'style' &&
 					style?.currentContent?.contentId !== styleRef?.contentId
@@ -513,7 +540,7 @@ async function writeFormalAssetLocked(
 				)
 					throw new DomainAssetError(
 						'candidate_stale',
-						'基准图已变，旧差分不能采用。',
+						'基准图已变：这张是照以前那张画的，和现在的对不上。先换回以前那张，或照现在的重画。',
 						candidate.candidateId,
 					)
 			}
@@ -546,7 +573,7 @@ async function writeFormalAssetLocked(
 			if (input.origin !== 'placeholder') {
 				project.database
 					.prepare(
-						`UPDATE crew_item SET status='resolved' WHERE work_id=? AND source_kind IN ('placeholder','missing') AND json_extract(target_ref,'$.id')=? AND status='open'`,
+						`UPDATE crew_item SET status='resolved',blocking_scope='none',blocked_ids='[]' WHERE work_id=? AND source_kind IN ('placeholder','missing','asset_failure') AND json_extract(target_ref,'$.id')=? AND status='open'`,
 					)
 					.run(input.workId, input.assetId)
 				if (claimedFailure) {
@@ -597,7 +624,6 @@ async function writeFormalAssetLocked(
 				anchorId: anchor.anchorId,
 				actor: input.actor ?? 'user',
 				focus: input.focus,
-				alsoNotifyProducer: true,
 				summary: {
 					kind:
 						input.origin === 'candidate'
@@ -618,7 +644,7 @@ async function writeFormalAssetLocked(
 				status: 'success',
 				title:
 					input.origin === 'placeholder' ? '已写入占位图' : '已写入正式素材',
-				summary: assetCardLabel(input.assetId),
+				summary: workAssetLabel(project, input.workId, input.assetId),
 				assetIds: [input.assetId],
 				change: {
 					kind: 'image',
@@ -712,6 +738,7 @@ export async function adoptFormalAssetCandidate(
 		candidateId: string
 		targetRevision?: number
 		inspectionSummary?: string
+		anyStyle?: boolean
 	},
 ): Promise<FormalAssetWriteResult> {
 	return project.locks.withLock(`asset:${input.workId}:${input.assetId}`, () =>
@@ -727,6 +754,7 @@ async function adoptFormalAssetCandidateLocked(
 		candidateId: string
 		targetRevision?: number
 		inspectionSummary?: string
+		anyStyle?: boolean
 	},
 ): Promise<FormalAssetWriteResult> {
 	{
@@ -752,7 +780,7 @@ async function adoptFormalAssetCandidateLocked(
 		if (currentBase?.contentId !== candidate.baseRef?.contentId) {
 			throw new DomainAssetError(
 				'candidate_stale',
-				'基准图已变，旧差分不能采用',
+				'基准图已变：这张是照以前那张画的，和现在的对不上。先换回以前那张，或照现在的重画。',
 				input.candidateId,
 			)
 		}

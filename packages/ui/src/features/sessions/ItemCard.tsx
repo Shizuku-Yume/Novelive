@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type NavigateFunction, useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
-import { ActionCard, Button, Collapse, Details } from '../../kit'
+import { ActionCard, Button, Collapse } from '../../kit'
 import { type Target, useSessions } from './host'
 import s from './Sessions.module.css'
 
@@ -45,8 +45,7 @@ export function openItemAction(go: NavigateFunction, item: CrewItem) {
 		target,
 		chapterId,
 	} = item
-	const key =
-		sourceKind === 'request' ? item.sourceId : item.ownerRoute.requestKey
+	const key = sourceKind === 'request' && item.sourceId
 	if (key || sourceKind === 'interruption') {
 		const params = new URLSearchParams({ workId })
 		if (key) params.set('requestKey', key)
@@ -100,14 +99,14 @@ export function ReviewNotes({
 export function ItemCard({
 	item,
 	attached,
-	verifiedDetails,
 	resumeText,
+	resumeWork,
 	busy,
 }: {
 	item: CrewItem
 	attached?: boolean
-	verifiedDetails?: boolean
 	resumeText?: () => void
+	resumeWork?: () => void
 	busy?: boolean
 }) {
 	const { t } = useTranslation('sessions')
@@ -115,29 +114,20 @@ export function ItemCard({
 	const go = useNavigate()
 	const { sourceKind, failedAttemptId, target, itemId } = item
 	const request = sourceKind === 'request'
-	const queue =
-		request ||
-		sourceKind === 'interruption' ||
-		Boolean(item.ownerRoute.requestKey)
+	const queue = request || sourceKind === 'interruption'
 	function open() {
 		closeWork(item.workId)
 		openItemAction(go, item)
 	}
 	if (attached && sourceKind === 'review_recovery') return null
-	const action = resumeText ? (
-		<Button variant="primary" disabled={busy} onClick={resumeText}>
-			{t('继续这次工作')}
+	const resume = resumeText ?? resumeWork
+	const action = resume ? (
+		<Button variant="primary" disabled={busy} onClick={resume}>
+			{resumeText ? t('继续这次工作') : t('继续制作', { ns: 'studio' })}
 		</Button>
 	) : (
 		<>
-			{request && !verifiedDetails && (
-				<Details summary={t('核对本次请求')} size="compact">
-					{t('交付情况未核实，请先核对服务商记录，避免重复发送。')}
-				</Details>
-			)}
-			{(!request ||
-				item.actions.includes('retry') ||
-				item.actions.includes('verify')) && (
+			{(!request || item.actions.includes('retry')) && (
 				<Button onClick={open}>
 					{queue
 						? t('去制作队列', { ns: 'studio' })
@@ -160,9 +150,7 @@ export function ItemCard({
 					summary={
 						<div className={s.decisionActions}>
 							{resumeText
-								? t(
-										'只继续未交付的文字请求，已完成内容会保留。重发可能产生额外用量。',
-									)
+								? t('只补中断的回复，已完成的内容会保留。')
 								: display(item.impact)}
 							{action}
 						</div>

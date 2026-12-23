@@ -20,12 +20,13 @@ import {
 	type AssetCandidate,
 	adoptFormalAssetCandidate,
 	assetCandidateDisplayLabel,
-	assetCardLabel,
 	currentAttempt,
 	getAssetCandidate,
+	listAssetCandidates,
 	registerInspectionFailure,
 	rejectAssetCandidate,
 	requireCurrentAttempt,
+	workAssetLabel,
 	writeAssetPlaceholder,
 } from '../../../domain/assets'
 import type { ProposalRecord } from '../../../domain/project'
@@ -105,7 +106,16 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 			parameters: artInspectSchema,
 			executionMode: 'sequential',
 			replay: 'never',
-			async execute(_toolCallId, params: ArtInspectArgs, signal) {
+			async execute(_toolCallId, args: ArtInspectArgs, signal) {
+				const params = { ...args }
+				// 模型常把候选编号填进资产编号，两个都是本作自己的编号，直接认。
+				if (!ctx.project.store.getAsset(ctx.workId, params.assetId)) {
+					const candidate = getAssetCandidate(ctx.project, params.assetId)
+					if (candidate?.workId === ctx.workId) {
+						params.assetId = candidate.assetId
+						params.versionId = candidate.candidateId
+					}
+				}
 				if (ctx.role !== 'art_supervisor') {
 					return artError<ArtInspectDetails>(
 						`权限不足：美术视觉验收仅限美术总监执行，当前角色为「${roleDisplayName(ctx.role)}」。`,
@@ -133,9 +143,18 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 									versionId: params.versionId,
 									verdict: params.verdict,
 									feedback: params.feedback,
-									errorMessage: `未找到资产「${assetCardLabel(params.assetId)}」，无法完成验收。`,
+									errorMessage: `未找到资产「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」，无法完成验收。`,
 								},
 							)
+						}
+						if (!params.versionId) {
+							const pending = listAssetCandidates(
+								ctx.project,
+								ctx.workId,
+								params.assetId,
+							).filter((c) => c.state === 'pending')
+							if (pending.length === 1)
+								params.versionId = pending[0].candidateId
 						}
 						if (!params.versionId) {
 							return artError<ArtInspectDetails>(
@@ -165,7 +184,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 									versionId: params.versionId,
 									verdict: params.verdict,
 									feedback: params.feedback,
-									errorMessage: `未找到资产「${assetCardLabel(params.assetId)}」对应的候选版本。`,
+									errorMessage: `未找到资产「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」对应的候选版本。`,
 								},
 							)
 						}
@@ -276,7 +295,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 							content: [
 								{
 									type: 'text',
-									text: `资产「${assetCardLabel(params.assetId)}」版本「${targetVersionId}」验收通过，已设为当前可用版本。`,
+									text: `资产「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」版本「${targetVersionId}」验收通过，已设为当前可用版本。`,
 								},
 							],
 							details: {
@@ -403,11 +422,14 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						groupId: version?.groupId,
 					})
 					const proposalId = randomUUID()
-					const title = `确认降敏调整「${assetCardLabel(params.assetId)}」`
+					const title = `换个画法重画「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」`
 					const summary = sanitizeCardText(params.desensitizeProposal.reason)
 					const fields: UiCardField[] = [
-						{ label: '目标资产', value: assetCardLabel(params.assetId) },
-						{ label: '降敏原因', value: summary },
+						{
+							label: '目标资产',
+							value: workAssetLabel(ctx.project, ctx.workId, params.assetId),
+						},
+						{ label: '原因', value: summary },
 						{
 							label: '原视觉方案',
 							value: sanitizeCardText(
@@ -433,7 +455,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						actions: [
 							{
 								id: 'desensitize_confirm',
-								label: '确认降敏调整',
+								label: '换画法重画',
 								kind: 'danger',
 								actionType: 'desensitize_confirm',
 								payload: { proposalId, assetId: params.assetId },
@@ -509,7 +531,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						content: [
 							{
 								type: 'text',
-								text: `已生成降敏确认提案「${title}」（编号 ${proposal.proposalId}），等待创作者确认后执行。`,
+								text: `已提交换画法的方案「${title}」（编号 ${proposal.proposalId}），等待创作者确认后执行。`,
 							},
 						],
 						details: {
@@ -542,7 +564,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						kind: 'review',
 						status: 'running',
 						title: '正在提交美术验收结论',
-						summary: `正在处理资产「${assetCardLabel(args.assetId)}」的验收结果…`,
+						summary: `正在处理资产「${workAssetLabel(ctx.project, ctx.workId, args.assetId)}」的验收结果…`,
 						assetIds: [args.assetId],
 					}
 				}
@@ -556,7 +578,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						status: 'pending_confirm',
 						title: sanitizeCardText(
 							details.proposalTitle ??
-								`确认降敏调整「${assetCardLabel(details.assetId)}」`,
+								`换个画法重画「${workAssetLabel(ctx.project, ctx.workId, details.assetId)}」`,
 						),
 						summary: sanitizeCardText(
 							details.proposalSummary ?? details.feedback,
@@ -568,7 +590,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 									actions: [
 										{
 											id: 'desensitize_confirm',
-											label: '确认降敏调整',
+											label: '换画法重画',
 											kind: 'danger',
 											actionType: 'desensitize_confirm',
 											payload: {
@@ -607,7 +629,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 					summary: passed
 						? details.awaitingChoice
 							? '造型候选已通过验收，等待创作者选择。'
-							: `资产「${details.assetLabel ?? assetCardLabel(details.assetId)}」版本已通过审核并正式采用。`
+							: `资产「${details.assetLabel ?? workAssetLabel(ctx.project, ctx.workId, details.assetId)}」版本已通过审核并正式采用。`
 						: details.placeholderGenerated
 							? `版本已驳回且重试耗尽，已生成占位图并标记资产为「需要处理」。`
 							: `版本已驳回：${sanitizeCardText(details.feedback)}`,
@@ -616,7 +638,9 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 					fields: [
 						{
 							label: '资产',
-							value: details.assetLabel ?? assetCardLabel(details.assetId),
+							value:
+								details.assetLabel ??
+								workAssetLabel(ctx.project, ctx.workId, details.assetId),
 						},
 						...(details.versionId
 							? [

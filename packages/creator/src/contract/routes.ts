@@ -66,7 +66,6 @@ export const routeSchema = obj({
 	itemId: opt(nonEmptyId),
 	proposalId: opt(nonEmptyId),
 	cardId: opt(nonEmptyId),
-	requestKey: opt(nonEmptyId),
 	sessionId: opt(nonEmptyId),
 	role: opt(crewRoleSchema),
 	anchorKind: opt(anchorKindSchema),

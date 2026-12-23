@@ -8,7 +8,11 @@
 import { resolveInheritedBible } from '../bible'
 import type { AnchorKind, DomainProject } from '../project'
 import { listAssetCandidates } from './candidates'
-import { type AssetCardLabelNames, assetCardLabel } from './labels'
+import {
+	assetCardLabel,
+	assetCardLabelNamesFromBible,
+	chapterHeading,
+} from './labels'
 
 /** 匹配正文里的内部标识：章/卷/段编号、旧 vol 前缀与 UUID。 */
 const INTERNAL_ID_TOKEN_RE =
@@ -27,7 +31,7 @@ export function chapterDisplayLabel(
 ): string {
 	const chapter = project.store.getChapter(workId, chapterId)
 	if (chapter) {
-		return `第 ${chapter.seq} 章「${chapter.title}」`
+		return chapterHeading(chapter)
 	}
 	const seqMatch = /^ch(\d+)$/.exec(chapterId.trim())
 	if (seqMatch) {
@@ -69,14 +73,75 @@ export function sceneDisplayLabel(sceneId: string): string {
 	return '对应场景'
 }
 
-/**
- * 资产键 → 展示名（委托 `assetCardLabel`；查不到设定名时仍返回中文占位词）。
- */
-export function assetDisplayLabel(
+/** 导演登记素材时起的名字；传人物或地点编号时取它名下第一份。 */
+export function plannedAssetName(
+	project: Pick<DomainProject, 'database'>,
+	workId: string,
 	assetId: string,
-	names?: AssetCardLabelNames,
+): string | undefined {
+	const name = project.database
+		.prepare(`SELECT json_extract(metadata_json,'$.name') AS name FROM asset
+			WHERE work_id=? AND (asset_id=? OR substr(asset_id,1,length(?)+1)=?||'/')
+			AND name IS NOT NULL ORDER BY rowid LIMIT 1`)
+		.get(workId, assetId, assetId, assetId)?.name
+	return name ? String(name) : undefined
+}
+
+/**
+ * 资产键 → 展示名：先用登记时起的名字，再查设定集；都没有时返回中文占位词。
+ */
+export function workAssetLabel(
+	project: Pick<DomainProject, 'database'>,
+	workId: string,
+	assetId: string,
 ): string {
-	return assetCardLabel(assetId, names)
+	const planned = plannedAssetName(project, workId, assetId)
+	if (planned) return planned
+	const entries = project.database
+		.prepare(`SELECT b.domain,b.body FROM work w JOIN bible_object b ON b.scope IN
+			('', 'volumes/' || w.volume_id || '/', 'volumes/' || w.volume_id || '/works/' || w.work_id || '/')
+			WHERE w.work_id=? AND b.domain IN ('character','location') AND b.object_id=?
+			ORDER BY length(b.scope)`)
+		.all(workId, assetId.split('/')[0])
+	const named = (domain: string) =>
+		entries
+			.filter((entry) => entry.domain === domain)
+			.map((entry) => JSON.parse(String(entry.body)))
+	return assetCardLabel(
+		assetId,
+		assetCardLabelNamesFromBible({
+			character: named('character'),
+			location: named('location'),
+		}),
+	)
+}
+
+/** 剧本里的说话人：设定集的名字，其次登记路人时起的名字。 */
+function speakerLabel(
+	project: Pick<DomainProject, 'database'>,
+	workId: string,
+	id: string,
+) {
+	const row = project.database
+		.prepare(`SELECT json_extract(b.body,'$.name') AS name FROM work w JOIN bible_object b ON b.scope IN
+			('', 'volumes/' || w.volume_id || '/', 'volumes/' || w.volume_id || '/works/' || w.work_id || '/')
+			WHERE w.work_id=? AND b.domain='character' AND b.object_id=?
+			ORDER BY length(b.scope) DESC LIMIT 1`)
+		.get(workId, id)
+	return row?.name
+		? String(row.name)
+		: (plannedAssetName(project, workId, id) ?? '角色')
+}
+
+/** 剧本改动对照里的编号换成名字：带斜杠的是素材，其余是说话人。 */
+export function scriptLabeler(
+	project: Pick<DomainProject, 'database'>,
+	workId: string,
+) {
+	return (id: string) =>
+		id.includes('/') || id.startsWith('cg-')
+			? workAssetLabel(project, workId, id)
+			: speakerLabel(project, workId, id)
 }
 
 /** 提案目标等按类型给出展示名；查不到时退回目标类型的通用中文词。 */
@@ -90,7 +155,7 @@ export function proposalTargetDisplayLabel(
 		case 'chapter':
 			return chapterDisplayLabel(project, workId, targetId)
 		case 'asset':
-			return assetDisplayLabel(targetId)
+			return workAssetLabel(project, workId, targetId)
 		case 'work': {
 			const work = project.store.getWork(workId)
 			return work && targetId === workId ? `「${work.title}」` : '当前作品'
@@ -124,14 +189,20 @@ export function actionKindDisplayLabel(actionKind: string): string {
 		return '原作插图筛选'
 	}
 	switch (actionKind) {
+		case 'text_replace':
+			return '全书替换'
 		case 'redo_chapter':
 			return '重做章节'
 		case 'resynthesize_volume':
 			return '重整设定与队列'
 		case 'batch_redraw':
 			return '批量重绘'
+		case 'repaint':
+			return '重画画面'
+		case 'restage_chapter':
+			return '重排演出'
 		case 'art.desensitize':
-			return '画面降敏调整'
+			return '换画法重画'
 		case 'workflow.gate_approve':
 			return '制作进度确认'
 		case 'workflow.update_plan':
@@ -182,11 +253,11 @@ export async function anchorDisplayLabel(
 			if (entry?.name) {
 				return entry.name
 			}
-			return assetDisplayLabel(anchorId)
+			return workAssetLabel(project, workId, anchorId)
 		}
 		case 'cg':
 		case 'style':
-			return assetDisplayLabel(anchorId)
+			return workAssetLabel(project, workId, anchorId)
 		default:
 			return project.store.getWork(workId)?.title ?? '当前作品'
 	}
@@ -220,7 +291,6 @@ export function createDisplayTextResolver(
 	project: DomainProject,
 	workId: string,
 	options?: {
-		assetNames?: AssetCardLabelNames
 		toolNames?: readonly string[]
 		toolLabel?: (toolName: string) => string | undefined
 	},
@@ -248,7 +318,7 @@ export function createDisplayTextResolver(
 		// 已知资产键优先按精确集合替换（避免误伤普通 a/b 路径）。
 		out = out.replace(ASSET_KEY_TOKEN_RE, (match) =>
 			knownAsset.get(workId, match)
-				? `「${assetDisplayLabel(match, options?.assetNames)}」`
+				? `「${workAssetLabel(project, workId, match)}」`
 				: match,
 		)
 		// 已注册工具名整词替换为中文展示名；查不到展示名时退回通用词，绝不透出原名。

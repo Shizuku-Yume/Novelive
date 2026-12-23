@@ -15,7 +15,7 @@
 	-webkit-app-region: no-drag;
 }
 
-.bar:not([data-player]) .control {
+.bar .control {
 	height: var(--titlebar-h);
 	border-radius: 0;
 }
@@ -35,34 +35,4 @@
 .controls .control.close:active {
 	background: var(--color-error-container);
 	color: var(--color-on-error-container);
-}
-
-/* 播放器铺满窗口：只在右上角浮一组控件，不占位也不拦截画面点击，移上去才出现 */
-.bar[data-player] {
-	position: fixed;
-	top: 0;
-	right: 0;
-	height: var(--titlebar-h);
-	-webkit-app-region: no-drag;
-	opacity: 0;
-	transition: opacity var(--dur-base) var(--ease-out);
-}
-
-.bar[data-player]:hover,
-.bar[data-player]:focus-within {
-	opacity: 1;
-}
-
-.bar[data-player] .controls {
-	padding: var(--space-px-2);
-	border: 1px solid var(--glass-border);
-	border-radius: var(--radius-inset);
-	background: var(--veil-95);
-	box-shadow: var(--shadow-glass);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.bar[data-player] {
-		transition: none;
-	}
 }

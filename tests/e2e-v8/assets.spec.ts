@@ -72,10 +72,7 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 			expect(new Set(failures.map((e) => e.itemId)).size).toBe(6)
 			expect(new Set(failures.map((e) => e.failedAttemptId)).size).toBe(6)
 			await b('素材出错').click()
-			const pickCandidate = page.getByRole('button', {
-				name: /^挑选候选 · \d+$/,
-			})
-			await expect(pickCandidate).toBeVisible()
+			await expect(b('采用这张')).toBeEnabled()
 			const actions = page.getByTestId('error-actions')
 			await expect(actions.getByRole('button')).toHaveCount(5)
 			await expect(page.getByTestId('resolution')).toContainText(
@@ -83,9 +80,9 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 			)
 			await expect(page.getByTestId('failed-image')).toBeInViewport()
 			const stripImage = page
-				.getByTestId('error-content')
-				.locator('[data-tile-variant="strip"] button:has(img)')
+				.getByTestId('failed-image')
 				.first()
+				.locator('button:has(img)')
 			const original = await stripImage.locator('img').getAttribute('src')
 			if (!original) throw new Error('素材缩略图缺少图源')
 			await stripImage.press('Space')
@@ -96,7 +93,7 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 			await expect(zoom).toBeHidden()
 			await expect(stripImage).toBeFocused()
 			await shot('asset-error', undefined, async (width) => {
-				await expect(pickCandidate).toBeInViewport()
+				await expect(b('采用这张')).toBeInViewport()
 				if (width < 1440) return
 				for (const viewport of ['error-content', 'error-actions']) {
 					expect(
@@ -117,9 +114,6 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 			}
 			const first = failures[0]
 			const initial = await asset(first.target.id)
-			await pickCandidate.click()
-			await expect(b('采用这张')).toBeEnabled()
-			await shot('asset-choice')
 			await b('采用这张').click()
 			await done(0)
 			expect((await asset(first.target.id))?.revision).toBe(
@@ -720,7 +714,6 @@ test('35b · 采用出错立绘候选，过期筛选只续画派生表情', asyn
 				await draw(page, workId, base, 'character', true)
 				server.inspect = false
 				await b('素材出错').click()
-				await page.getByRole('button', { name: /^挑选候选 · \d+$/ }).click()
 				await b('采用这张').click()
 				await expect
 					.poll(async () => (await asset(base))?.revision)

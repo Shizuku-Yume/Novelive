@@ -183,19 +183,50 @@ export function availableImageTasks(
 	return tasks.filter((task) => !blocked.has(task.assetId))
 }
 
+/** 还没画或上次没画成的素材，继续制作时接着画；等创作者确认改画面的除外。 */
+function drawableAssets(project: DomainProject, workId: string) {
+	const awaitingRevision = new Set(
+		project.database
+			.prepare(
+				"SELECT target_id FROM proposal WHERE work_id=? AND status='pending' AND action_kind='art.desensitize'",
+			)
+			.all(workId)
+			.map((row) => String(row.target_id)),
+	)
+	return (asset: AssetRecord) =>
+		asset.status === 'pending' ||
+		asset.status === 'stale' ||
+		(asset.status === 'needs_attention' && !awaitingRevision.has(asset.assetId))
+}
+
 export function collectPendingInitialVisualTasks(
 	project: DomainProject,
 	workId: string,
 	skipInspection: boolean,
 ): AssetPoolTask[] {
 	const { outfits } = visualAssets(project, workId)
+	const drawable = drawableAssets(project, workId)
 	return availableImageTasks(
 		project,
 		workId,
 		outfits
-			.filter((a) => a.status === 'pending' || a.status === 'stale')
+			.filter(drawable)
 			.map((a) => assetRecordToPoolTask(a, undefined, skipInspection)),
 	)
+}
+
+/** 这张图还没照着重画的那次要求。 */
+function repaintRequest(project: DomainProject, asset: AssetRecord) {
+	const row = project.database
+		.prepare(
+			`SELECT json_extract(b.preview,'$.reason') reason FROM rework_batch b, json_each(b.preview,'$.repaintIds') r
+			WHERE b.work_id=? AND r.value=? AND NOT EXISTS (
+				SELECT 1 FROM asset_candidate c WHERE c.work_id=b.work_id AND c.asset_id=r.value
+				AND c.state='adopted' AND c.created_at>b.created_at
+			) ORDER BY b.created_at DESC LIMIT 1`,
+		)
+		.get(asset.workId, asset.assetId)
+	return row && String(row.reason)
 }
 
 export function collectPendingChapterAssets(
@@ -205,6 +236,7 @@ export function collectPendingChapterAssets(
 	skipInspection: boolean,
 ): AssetPoolTask[] {
 	const assets = project.store.listAssets(workId)
+	const drawable = drawableAssets(project, workId)
 	const byId = new Map(assets.map((asset) => [asset.assetId, asset]))
 	const selected = new Map<string, AssetRecord>()
 
@@ -213,18 +245,29 @@ export function collectPendingChapterAssets(
 		selected.set(asset.assetId, asset)
 		if (asset.baseAssetId) {
 			const base = byId.get(asset.baseAssetId)
-			if (base && (base.status === 'pending' || base.status === 'stale')) {
+			if (base && drawable(base)) {
 				includeWithBase(base)
 			}
 		}
 	}
 
+	// 前面章节登记、本章也用到的图，过期后同样要画。
+	const used = new Set(
+		project.database
+			.prepare(
+				'SELECT asset_id FROM chapter_asset_ref WHERE work_id=? AND chapter_id=?',
+			)
+			.all(workId, chapter.chapterId)
+			.map((row) => String(row.asset_id)),
+	)
 	for (const asset of assets) {
-		if (asset.status !== 'pending' && asset.status !== 'stale') {
-			continue
-		}
+		if (!drawable(asset)) continue
 		const metaChapterId = asset.metadata.chapterId
-		if (metaChapterId === chapter.chapterId || metaChapterId === undefined) {
+		if (
+			metaChapterId === chapter.chapterId ||
+			metaChapterId === undefined ||
+			used.has(asset.assetId)
+		) {
 			includeWithBase(asset)
 		}
 	}
@@ -232,9 +275,25 @@ export function collectPendingChapterAssets(
 	return availableImageTasks(
 		project,
 		workId,
-		Array.from(selected.values()).map((asset) =>
-			assetRecordToPoolTask(asset, chapter.chapterId, skipInspection),
-		),
+		Array.from(selected.values()).map((asset) => {
+			const task = assetRecordToPoolTask(
+				asset,
+				chapter.chapterId,
+				skipInspection,
+			)
+			const request = repaintRequest(project, asset)
+			return request
+				? {
+						...task,
+						promptSummary: [
+							task.promptSummary,
+							`创作者这次重画的要求（和前面冲突时以此为准）：${request}`,
+						]
+							.filter(Boolean)
+							.join('\n'),
+					}
+				: task
+		}),
 	)
 }
 

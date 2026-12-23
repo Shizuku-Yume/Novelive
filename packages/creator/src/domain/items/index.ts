@@ -63,9 +63,9 @@ const currentProposals = `FROM proposal p JOIN work w USING(work_id)
  WHERE p.work_id=? AND p.status='pending' AND json_array_length(p.allowed_actions)>0
  AND (p.gate_id IS NULL OR (g.status='waiting' AND part.status='ready' AND part.proposal_id=p.proposal_id
  AND part.target_ref=p.result_ref AND part.result_revision=p.result_revision
- AND json_extract(g.input_ref,'$.revision')=CASE WHEN g.scope_kind='chapter'
+ AND (g.step_id IN ('outline','first_chapter_visual') OR json_extract(g.input_ref,'$.revision')=CASE WHEN g.scope_kind='chapter'
  THEN (SELECT revision FROM chapter WHERE work_id=p.work_id AND chapter_id=g.scope_id)
- ELSE w.revision END))
+ ELSE w.revision END)))
  AND CASE WHEN p.decision_kind='outline' THEN w.outline_revision=json_extract(p.result_ref,'$.revision')
  WHEN json_extract(p.result_ref,'$.kind')='asset' THEN
  coalesce((SELECT revision FROM asset WHERE work_id=p.work_id AND asset_id=json_extract(p.result_ref,'$.id')),
@@ -144,7 +144,6 @@ function mapItem(
 			}
 		}
 	} else if (active && sourceKind === 'asset_failure') {
-		// 同一张图只有一个核对入口；未知交付须转到原请求，不能直接走素材重画。
 		const attempt = db
 			.prepare(`SELECT a.session_id,a.execution_id,a.status,a.request_key FROM asset_attempt a
    LEFT JOIN asset s USING(work_id,asset_id)
@@ -155,10 +154,6 @@ function mapItem(
 			.get(workId, target.id, itemId, row.failed_attempt_id, target.revision)
 		if (!attempt) actions = []
 		else if (!ref) {
-			if (attempt.status === 'unknown') {
-				route.view = 'queue'
-				route.requestKey = String(attempt.request_key)
-			}
 			executionId = String(attempt.execution_id)
 			if (attempt.session_id) sessionId = String(attempt.session_id)
 		}

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { posix } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { join, posix } from 'node:path'
 import {
 	type AssetRegistry,
 	defaultWorkSettings,
@@ -20,6 +21,8 @@ import {
 } from '@novelive/format/package/codec'
 import type { ExportPreview, Release } from '../contract/share'
 import { DomainProject, primaryStyle } from '../domain'
+import { withNames, withStature } from '../domain/assets'
+import { resolveInheritedBible } from '../domain/bible'
 import { snapshot } from '../domain/publication'
 import { optionalFile } from '../project'
 
@@ -107,6 +110,26 @@ async function source(
 	return { path, locations }
 }
 
+/** 设定集与术语表随包走：装包的人能扮演原作人物，导入为工程的人能接着做。 */
+async function freezeBible({ project, files }: State, scope: ProjectScope) {
+	const { path: glossary } = projectFiles.glossary(scope)
+	const base = posix.dirname(glossary)
+	const names =
+		(await optionalFile(() =>
+			readdir(join(project.root, base, 'bible'), { recursive: true }),
+		)) ?? []
+	for (const path of [
+		glossary,
+		...names.map((name) =>
+			posix.join(base, 'bible', name.replaceAll('\\', '/')),
+		),
+	]) {
+		if (!path.endsWith('.json') || !includePackageEntry(path, false)) continue
+		const bytes = await optionalFile(() => project.readFile(path))
+		if (bytes) files.set(path, bytes)
+	}
+}
+
 async function freezeWork(
 	state: State,
 	volumeId: string,
@@ -140,6 +163,11 @@ async function freezeWork(
 		sourceEntries: [],
 	}
 	const registry = new Map<string, AssetRegistry['entries'][number]>()
+	const { character: characters } = await resolveInheritedBible(project, {
+		level: 'work',
+		volumeId,
+		workId,
+	})
 	const counted = new Set<string>()
 	function adopt(
 		path: string,
@@ -190,7 +218,8 @@ async function freezeWork(
 			}),
 		)
 		if (!frozen) continue
-		const { scene, publication, assets } = frozen
+		const { scene, publication } = frozen
+		const assets = withStature(frozen.assets, characters)
 		const { chapter, script, speakers, speakerNames, customMarks } = scene
 		const refs: (typeof assets)[number][] = []
 		const contents = new Map<string, Buffer>()
@@ -209,14 +238,6 @@ async function freezeWork(
 			const path = `${root}/assets/published/${entry.contentId}.webp`
 			refs.push({ ...entry, path })
 			contents.set(path, bytes)
-			if (publication.placeholderIds.includes(entry.id))
-				warnings.push({
-					workId,
-					chapterId,
-					title: chapterTitle,
-					assetId: entry.id,
-					reason: 'placeholder',
-				})
 			if (project.store.getAsset(workId, entry.id)?.status === 'stale')
 				warnings.push({
 					workId,
@@ -227,6 +248,14 @@ async function freezeWork(
 				})
 		}
 		if (refs.length !== assets.length) continue
+		for (const assetId of publication.placeholderIds)
+			warnings.push({
+				workId,
+				chapterId,
+				title: chapterTitle,
+				assetId,
+				reason: 'placeholder',
+			})
 		for (const entry of refs) {
 			const bytes = contents.get(entry.path)
 			if (!bytes) stale()
@@ -266,14 +295,14 @@ async function freezeWork(
 					placeholderIds: item.placeholderIds,
 					assets: refs,
 					speakers,
-					speakerNames,
+					speakerNames: withNames(speakerNames, characters),
 					customMarks,
 				},
 			}),
 		)
 	}
 	const local = await project.readOptional(projectFiles.assetRegistry(scope))
-	for (const entry of local?.entries ?? []) {
+	for (const entry of withStature(local?.entries ?? [], characters)) {
 		const active = project.store.getAsset(workId, entry.id)
 		if (
 			!active?.currentContent ||
@@ -363,6 +392,8 @@ export async function previewExport({
 			volumeIds: ids,
 		}),
 	)
+	const state = { project, files, warnings, includeSource }
+	await freezeBible(state, { level: 'series' })
 	for (const [order, volumeId] of ids.entries()) {
 		if (!series.volumeIds.includes(volumeId)) error('所选卷不在本系列。')
 		const doc = projectFiles.volume(volumeId)
@@ -372,6 +403,7 @@ export async function previewExport({
 			doc.path,
 			json({ formatVersion: 1, volumeId, title: volume.title, workIds }),
 		)
+		await freezeBible(state, { level: 'volume', volumeId })
 		const items: Release[] = []
 		for (const [i, workId] of workIds.entries()) {
 			if (
@@ -381,12 +413,8 @@ export async function previewExport({
 				error('所选作品与目录不符。')
 			const work = await project.read(projectFiles.work(volumeId, workId))
 			if (work.workId !== workId) error('作品身份与目录不符。')
-			const result = await freezeWork(
-				{ project, files, warnings, includeSource },
-				volumeId,
-				work,
-				i,
-			)
+			await freezeBible(state, { level: 'work', volumeId, workId })
+			const result = await freezeWork(state, volumeId, work, i)
 			works.push(result)
 			items.push(result.work.release)
 		}

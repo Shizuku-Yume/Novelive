@@ -16,6 +16,8 @@ export const totalsSchema = obj({
 	total: int(),
 	published: int(),
 	playable: int(),
+	/** 改过稿、还没重新发布的章数；游玩的仍是上一版。 */
+	outdated: int(),
 	needsAttention: int(),
 	placeholderCount: int(),
 })
@@ -76,7 +78,8 @@ const row = obj({
 	publicationId: opt(nonEmptyId),
 	placeholderCount: int(),
 	itemIds: arr(nonEmptyId),
-	thumbnails: arr(obj({ assetId: nonEmptyId, cachePath: nonEmptyId })),
+	/** 最能代表这一章的一张：本章的事件图，其次用到的地点。 */
+	thumbnail: opt(obj({ assetId: nonEmptyId, cachePath: nonEmptyId })),
 })
 export const boardCommands = {
 	'crew.chapters': {

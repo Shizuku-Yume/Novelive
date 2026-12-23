@@ -22,6 +22,7 @@ import {
 import { errorCard, errorResult, translateBibleError } from './errors'
 import {
 	clampLimit,
+	findEntry,
 	getCollectionArray,
 	normalizeGlossaryView,
 	normalizeOffset,
@@ -128,9 +129,14 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 
 				const collected: BibleEntryWithProvenance[] = []
 				for (const col of collectionsToRead) {
-					const rawEntries = getCollectionArray(resolved, col)
-					for (const item of rawEntries) {
-						if (params.id !== undefined && item.id !== params.id) continue
+					const entries = getCollectionArray(resolved, col)
+					const found =
+						params.id === undefined ? undefined : findEntry(entries, params.id)
+					for (const item of params.id === undefined
+						? entries
+						: found
+							? [found]
+							: []) {
 						const filtered =
 							params.revealedUpToChapterSeq !== undefined
 								? filterEntryForSpoiler(
@@ -186,7 +192,7 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 					params.id !== undefined
 						? page.length > 0
 							? `在「${COLLECTION_LABELS[params.collection]}」中找到条目「${params.id}」：`
-							: `在「${COLLECTION_LABELS[params.collection]}」中未找到编号为「${params.id}」的条目。`
+							: `在「${COLLECTION_LABELS[params.collection]}」中没有「${params.id}」。`
 						: `设定集「${COLLECTION_LABELS[params.collection]}」共 ${collected.length} 条，本次返回 ${page.length} 条${hasMore && nextOffset !== undefined ? `（下一页 offset=${nextOffset}）` : ''}：`
 
 				const itemLines = page.map((item) => {

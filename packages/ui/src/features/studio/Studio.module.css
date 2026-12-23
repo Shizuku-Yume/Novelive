@@ -15,6 +15,11 @@
 .board {
 	gap: var(--space-5);
 }
+.needs {
+	display: grid;
+	gap: var(--space-6);
+	min-width: 0;
+}
 .chapters {
 	min-width: 0;
 }
@@ -99,6 +104,15 @@
 	align-items: center;
 	gap: var(--space-3);
 	inline-size: var(--pane-w-300);
+}
+
+/* 没有章节在做、也没有待办时，把这两列让给章节名。 */
+.chapters:not(:has(.flags > *, .activity > *)) .columns {
+	grid-template-columns: var(--tile-strip-h);
+	inline-size: var(--tile-strip-h);
+}
+.chapters:not(:has(.flags > *, .activity > *)) :is(.flags, .activity) {
+	display: none;
 }
 
 .flags {

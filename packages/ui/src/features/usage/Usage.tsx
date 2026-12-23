@@ -79,19 +79,17 @@ type Point = {
 	unreportedRequestCount?: number
 }
 
-function tokenStatus(
+/** 这组请求全都没有返回 Token 数，不能当作 0。 */
+function unreported(
 	counts: Pick<Point, 'requestCount' | 'unreportedRequestCount'>,
 	metric: Metric,
 ) {
-	if (
-		metric === 'requestCount' ||
-		metric === 'imageCount' ||
-		!counts.unreportedRequestCount
+	return (
+		metric !== 'requestCount' &&
+		metric !== 'imageCount' &&
+		Boolean(counts.unreportedRequestCount) &&
+		counts.unreportedRequestCount === counts.requestCount
 	)
-		return 'reported'
-	return counts.unreportedRequestCount === counts.requestCount
-		? 'unreported'
-		: 'partial'
 }
 
 function Usage({ go }: { go: (path: string) => void }) {
@@ -171,21 +169,17 @@ function Usage({ go }: { go: (path: string) => void }) {
 	}
 	const names = Object.keys(metrics) as Metric[]
 	const number = new Intl.NumberFormat(i18n.language)
-	const pointLabel = (
-		status: ReturnType<typeof tokenStatus>,
-		count: number,
-	) => {
-		if (status === 'unreported') return t('未报告')
-		const value = number.format(count)
-		return status === 'partial' ? t('{{value}}（有未报告）', { value }) : value
+	const pointLabel = (missing: boolean, count: number) => {
+		if (missing) return t('未报告')
+		return number.format(count)
 	}
 	const countLabel = (counts: Report['totals'], id: Metric) =>
-		pointLabel(tokenStatus(counts, id), metricValue(counts, id))
+		pointLabel(unreported(counts, id), metricValue(counts, id))
 	const orderValue = (counts: Report['totals'], id: Metric) =>
-		tokenStatus(counts, id) === 'unreported' ? -1 : metricValue(counts, id)
+		unreported(counts, id) ? -1 : metricValue(counts, id)
 	const totalInput = result && metricValue(result.totals, 'inputTokens')
 	const cacheShare =
-		result && totalInput && !result.totals.unreportedRequestCount
+		result && totalInput
 			? (result.totals.cacheReadTokens / totalInput).toLocaleString(
 					i18n.language,
 					{
@@ -353,18 +347,17 @@ function Usage({ go }: { go: (path: string) => void }) {
 										id === 'cacheReadTokens' && cacheShare
 											? `${metrics[id]} · ${cacheShare}`
 											: metrics[id],
-									value:
-										tokenStatus(result.totals, id) === 'unreported'
-											? t('未报告')
-											: number.format(metricValue(result.totals, id)),
-									detail:
-										tokenStatus(result.totals, id) === 'partial'
-											? t('有未报告')
-											: undefined,
+									value: unreported(result.totals, id)
+										? t('未报告')
+										: number.format(metricValue(result.totals, id)),
 								}))}
 							/>
 							{result.totals.unreportedRequestCount && (
-								<StatusWord>{t('未报告的请求仍计入调用次数。')}</StatusWord>
+								<StatusWord>
+									{t('有 {{count}} 次请求没有返回 Token 数。', {
+										count: result.totals.unreportedRequestCount,
+									})}
+								</StatusWord>
 							)}
 							<div className={s.tools}>
 								<h2>{metrics[metric]}</h2>
@@ -422,7 +415,7 @@ function Usage({ go }: { go: (path: string) => void }) {
 										values: points.map(({ value }) => value),
 										valueLabels: result.totals.unreportedRequestCount
 											? points.map((point) =>
-													pointLabel(tokenStatus(point, metric), point.value),
+													pointLabel(unreported(point, metric), point.value),
 												)
 											: undefined,
 									}))}

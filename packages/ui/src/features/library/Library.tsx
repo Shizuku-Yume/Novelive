@@ -142,9 +142,13 @@ export function Library({
 		isLoading,
 		mutate: refresh,
 	} = useCachedQuery(installedKey, loadInstalled)
-	const [tab, switchTo] = useState<'projects' | 'installed'>(
-		params.get('tab') === 'installed' ? 'installed' : 'projects',
+	const [chosenTab, switchTo] = useState(
+		params.get('tab') === 'installed' ? 'installed' : undefined,
 	)
+	// 只装作品包来玩的人没有工程，直接给他看装好的作品。
+	const tab =
+		chosenTab ??
+		(installed.length && !store.works.length ? 'installed' : 'projects')
 	const [details, expand] = useState(params.get('details') ?? '')
 	const [multi, manage] = useState(false)
 	const [marked, mark] = useState<string[]>([])
@@ -341,6 +345,7 @@ export function Library({
 					selectedWork?.workId === book.workId &&
 					selectedWork.imported === 'version' in book
 				}
+				unread={readCounts[id] === 0}
 				multi={multi}
 				checked={checked}
 				manage={(deleteProject) => request([book], deleteProject)}

@@ -13,6 +13,7 @@ import {
 	seedPreferences,
 	stageImportIdea,
 } from '../bootstrap/creation'
+import { volumeTitleOr } from '../bootstrap/sources'
 import type {
 	ImportProjectOptions,
 	ImportWizardView,
@@ -175,6 +176,7 @@ export async function joinImportedVolumes(
 			const original = originals[index] ?? { format, bytes, images: [] }
 			return {
 				...volume,
+				title: volumeTitleOr(volume, volumes.length, options.title.trim()),
 				language,
 				settings:
 					options.creation || options.defaults

@@ -1392,7 +1392,7 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 						interruptedExecutionId: undefined,
 					}),
 				).rejects.toMatchObject({
-					message: expect.stringContaining('凭据'),
+					message: expect.stringContaining('还没有结果'),
 				})
 				expect(requests).toHaveLength(3)
 				project.store.bumpChapterRevision(workId, chapterId)

@@ -53,6 +53,8 @@ export const productionCommands = {
 			speakers: arr(entityId, { uniqueItems: true }),
 			speakerNames: map(str()),
 			customMarks: customMarksSchema,
+			/** 作品主色：手动设置优先，否则取自主视觉。 */
+			accent: opt(str({ pattern: '^#[0-9a-f]+$' })),
 		}),
 	},
 	'production.resolveAsset': {

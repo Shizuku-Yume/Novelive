@@ -30,7 +30,7 @@ export const WORKFLOW_PRESETS: Record<
 			role: 'painter',
 			enabled: true,
 			gate: 'manual',
-			maxRetries: 3,
+			maxRetries: 2,
 		},
 		{
 			id: 'ch1_playtest',
@@ -72,7 +72,7 @@ export const WORKFLOW_PRESETS: Record<
 			role: 'painter',
 			enabled: true,
 			gate: 'auto',
-			maxRetries: 3,
+			maxRetries: 1,
 		},
 		{
 			id: 'chapter_inspect',
@@ -98,7 +98,7 @@ export const WORKFLOW_PRESETS: Record<
 			role: 'painter',
 			enabled: true,
 			gate: 'auto',
-			maxRetries: 3,
+			maxRetries: 2,
 		},
 		{
 			id: 'ch1_playtest',
@@ -140,7 +140,7 @@ export const WORKFLOW_PRESETS: Record<
 			role: 'painter',
 			enabled: true,
 			gate: 'auto',
-			maxRetries: 3,
+			maxRetries: 1,
 		},
 		{
 			id: 'chapter_inspect',

@@ -8,7 +8,6 @@ import {
 } from '../../crew'
 import {
 	adoptFormalAssetCandidate,
-	assetCardLabel,
 	claimFailure,
 	type DomainProject,
 	DomainProjectError,
@@ -19,6 +18,7 @@ import {
 	retryDemand,
 	selectedResolution,
 	validateFailure,
+	workAssetLabel,
 	writeAssetPlaceholder,
 } from '../../domain'
 import { requestTask } from '../../domain/execution'
@@ -462,7 +462,7 @@ export const assetHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 						assetId,
 						objectRevision: asset.revision,
 					},
-					message: `只提出一份新的画面方案，不调用工具，不开始绘制。只输出新构图本身。\n画面：${assetCardLabel(assetId)}\n原方案：${previousVisual}\n失败原因：${failed.error}\n创作者意见：${instruction}`,
+					message: `只提出一份新的画面方案，不调用工具，不开始绘制。只输出新构图本身。\n画面：${workAssetLabel(project, workId, assetId)}\n原方案：${previousVisual}\n失败原因：${failed.error}\n创作者意见：${instruction}`,
 					...(picture
 						? {
 								images: [
@@ -492,7 +492,7 @@ export const assetHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 						project,
 						workId,
 						task: { assetId, kind: asset.kind, promptSummary: previousVisual },
-						assetLabel: assetCardLabel(assetId),
+						assetLabel: workAssetLabel(project, workId, assetId),
 						reason: instruction,
 						versionId: failed.candidateId ?? undefined,
 						failedAttemptId: failed.attemptId,

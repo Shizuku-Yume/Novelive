@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { projectFiles } from '@novelive/format/model'
 import {
@@ -31,6 +32,7 @@ import {
 	type SessionRecord,
 	saveAttachment,
 } from '../../domain'
+import { chapterDisplayLabel } from '../../domain/assets'
 import {
 	attachToDraft,
 	consumeDraft,
@@ -55,7 +57,8 @@ import {
 } from '../../domain/sessions'
 import { effectiveWork, preferences } from '../../domain/settings'
 import { refreshAssetPublications } from './assets'
-import { tryOralDecision } from './decisions'
+import { adoptCandidate } from './bible-assets'
+import { answerCard, tryOralDecision } from './decisions'
 import {
 	ANCHOR_KIND_LABELS,
 	IMAGE_EXT_TO_MIME,
@@ -212,6 +215,8 @@ async function prepareSessionTurn(
 		projectFiles.work(volumeId, workId),
 	)
 	signal.throwIfAborted()
+	const effective =
+		workDoc && effectiveWork(workDoc, prefs, config?.creationDefaults)
 	const assembled = assembleRoleSession({
 		onChildStarted: childHandoff(project, runtime, session.sessionId),
 		role: session.role,
@@ -219,8 +224,25 @@ async function prepareSessionTurn(
 		anchorId: session.anchorId,
 		context: {
 			...baseToolCtx,
+			async adoptCandidate(assetId: string, candidateId: string) {
+				const written = await adoptCandidate(ctx, project, {
+					workId,
+					assetId,
+					candidateId,
+					targetRevision:
+						project.store.getAsset(workId, assetId)?.revision ?? 0,
+				})
+				return {
+					staleDependentAssetIds:
+						'staleDependentAssetIds' in written
+							? written.staleDependentAssetIds
+							: [],
+				}
+			},
 			manualImagePool:
-				session.role === 'painter' ? scheduler.assetPool : undefined,
+				session.role === 'painter' || session.role === 'producer'
+					? scheduler.assetPool
+					: undefined,
 			project,
 			workId,
 			volumeId,
@@ -236,16 +258,17 @@ async function prepareSessionTurn(
 				onResume: async (w) => {
 					await scheduler.resumeWork(w)
 				},
+				onAnswer: (w, answer) =>
+					answerCard(ctx, project, w, session.sessionId, answer),
 				onPriorityChange: async (w, priority) => {
 					scheduler.queue.setPriority(w, priority)
 				},
 			},
 		},
 		promptVars: {
-			targetLanguage: workDoc
-				? effectiveWork(workDoc, prefs, config?.creationDefaults).language
-				: 'zh-CN',
+			targetLanguage: effective?.language ?? 'zh-CN',
 		},
+		requirements: effective?.settings.requirements,
 		focus: promptInput?.focus,
 		config,
 	})
@@ -255,6 +278,7 @@ async function prepareSessionTurn(
 			? `${prompt}\n专项讨论范围：${session.scopeRefs.map((ref) => `${ref.kind} ${ref.id}（修订 ${ref.revision}）`).join('、')}`
 			: prompt
 	let refreshSourceReview: (() => void) | undefined
+	const republished = new Set<string>()
 	const wrapTool = (tool: (typeof assembled.tools)[number]) => {
 		const source =
 			tool.name === 'source_edit_volumes' ||
@@ -263,7 +287,9 @@ async function prepareSessionTurn(
 			!source &&
 			tool.name !== 'art_paint' &&
 			tool.name !== 'art_inspect' &&
-			tool.name !== 'edit_scene'
+			tool.name !== 'assets_adopt' &&
+			tool.name !== 'edit_scene' &&
+			tool.name !== 'text_replace'
 		) {
 			return tool
 		}
@@ -299,38 +325,68 @@ async function prepareSessionTurn(
 				if (review && details?.workRevision !== undefined)
 					refreshSourceReview = review
 				toolSignal?.throwIfAborted()
-				if (tool.name === 'edit_scene' && result?.isError !== true) {
-					const id =
-						typeof details?.chapterId === 'string'
-							? details.chapterId
-							: isPlainRecord(params) && typeof params.chapterId === 'string'
-								? params.chapterId
-								: session.anchorKind === 'chapter'
-									? session.anchorId
-									: undefined
-					const chapter = id ? project.store.getChapter(workId, id) : undefined
-					if (chapter) {
-						const { publication, changed } = await publishChapter(
-							project,
-							chapter,
-							'text',
-							chapter.revision,
-							toolSignal,
+				const replaced = details?.chapterIds
+				const editedIds =
+					result?.isError === true
+						? []
+						: tool.name === 'text_replace' && Array.isArray(replaced)
+							? replaced.map(String)
+							: tool.name === 'edit_scene'
+								? [
+										typeof details?.chapterId === 'string'
+											? details.chapterId
+											: isPlainRecord(params) &&
+													typeof params.chapterId === 'string'
+												? params.chapterId
+												: session.anchorKind === 'chapter'
+													? session.anchorId
+													: '',
+									]
+								: []
+				const behind: string[] = []
+				let live = false
+				for (const id of editedIds) {
+					const chapter = project.store.getChapter(workId, id)
+					if (!chapter) continue
+					const outcome = await publishChapter(
+						project,
+						chapter,
+						'text',
+						chapter.revision,
+						toolSignal,
+					)
+					const { publication, changed } = outcome
+					if (!publication.published) continue
+					if (!changed) {
+						behind.push(
+							`${chapterDisplayLabel(project, workId, id)}：${outcome.problem ?? '还有制作没做完，做完会一起换上'}`,
 						)
-						if (changed)
-							ctx.publishWorkEvent(workId, {
-								type: 'chapter.changed',
-								payload: {
-									workId,
-									chapterId: chapter.chapterId,
-									revision: String(chapter.revision),
-									chapterRevision: chapter.revision,
-									publicationId: publication.publicationId,
-									reason: 'republish',
-								},
-							})
+						continue
 					}
+					live = true
+					republished.add(chapter.chapterId)
+					ctx.publishWorkEvent(workId, {
+						type: 'chapter.changed',
+						payload: {
+							workId,
+							chapterId: chapter.chapterId,
+							revision: String(chapter.revision),
+							chapterRevision: chapter.revision,
+							publicationId: publication.publicationId,
+							reason: 'republish',
+						},
+					})
 				}
+				if (behind.length)
+					result.content.push({
+						type: 'text',
+						text: `剧本已改，但游玩里还是旧版。${behind.join('；')}。`,
+					})
+				else if (live)
+					result.content.push({
+						type: 'text',
+						text: '游玩里已经是改后的样子。',
+					})
 				const assetId =
 					typeof details?.assetId === 'string'
 						? details.assetId
@@ -340,9 +396,11 @@ async function prepareSessionTurn(
 				if (assetId) {
 					const asset = project.store.getAsset(workId, assetId)
 					if (
-						tool.name === 'art_paint' &&
+						details &&
 						result?.isError !== true &&
-						details?.checkPassed === true
+						(tool.name === 'art_paint'
+							? details.checkPassed === true
+							: details.discarded === true)
 					) {
 						if (!asset)
 							throw new DomainProjectError(
@@ -358,7 +416,7 @@ async function prepareSessionTurn(
 							: undefined
 						if (version)
 							ctx.publishWorkEvent(workId, {
-								type: 'asset.candidateCreated',
+								type: 'asset.candidatesChanged',
 								payload: {
 									workId,
 									assetId,
@@ -440,7 +498,10 @@ async function prepareSessionTurn(
 			})
 			.then(() => undefined)
 			// 工具已落盘的修改不依赖最后一句回复是否成功。同一轮只核对一次。
-			.finally(() => refreshSourceReview?.())
+			.finally(() => {
+				refreshSourceReview?.()
+				for (const id of republished) scheduler.reviewPublication(workId, id)
+			})
 			.finally(() => {
 				ctx.activeSessionTurns.delete(session.sessionId)
 				const anyRunning = runtime.registry.listActive(workId).length > 0
@@ -851,6 +912,15 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					const images = await loadAttachmentImages(project, attachmentPaths)
 					signal.throwIfAborted()
 					const runtime = ctx.getRoleRuntime(workId, project)
+					// 连着发两句时，上一句可能还在启动：等它开跑，这句接着插进去。
+					for (
+						let waited = 0;
+						waited < 15_000 &&
+						!runtime.registry.isRunning(sessionId) &&
+						ctx.activeSessionTurns.has(sessionId);
+						waited += 50
+					)
+						await delay(50, undefined, { signal })
 					const live = runtime.registry.get(sessionId)
 					const start =
 						!live && ctx.deps.resolveModel
@@ -981,6 +1051,15 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 
 			registry.register('session.retry', (input) =>
 				retrySessionTail(ctx, input),
+			)
+
+			registry.register('session.resend', async ({ workId, sessionId }) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(workId)
+					return {
+						resent: ctx.getRoleRuntime(workId, project).resend(sessionId),
+					}
+				}),
 			)
 
 			registry.register('session.abort', async (input) =>

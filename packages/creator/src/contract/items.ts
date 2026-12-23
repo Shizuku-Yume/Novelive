@@ -77,6 +77,7 @@ export const gatePartSchema = obj({
 			groupId: nonEmptyId,
 			assetId: nonEmptyId,
 			cachePath: opt(str()),
+			note: opt(str()),
 		}),
 	),
 })
@@ -87,6 +88,11 @@ export const illustrationSchema = obj({
 	use: opt(str()),
 	category: opt(str()),
 	note: opt(str()),
+})
+const edge = int({ minimum: 0, maximum: 1000 })
+export const illustrationSubjectSchema = obj({
+	id: nonEmptyId,
+	box: opt(obj({ top: edge, left: edge, bottom: edge, right: edge })),
 })
 export const illustratedSourceSchema = obj({
 	illustrationId: nonEmptyId,
@@ -101,6 +107,8 @@ export const illustratedSourceSchema = obj({
 	volumeId: opt(nonEmptyId),
 	sceneIds: arr(nonEmptyId),
 	screenedBy: opt(oneOf(['archivist', 'user'])),
+	// 图里画的是谁或哪里；框按整图 0–1000 归一。
+	subjects: opt(arr(illustrationSubjectSchema)),
 })
 export type IllustratedSource = Static<typeof illustratedSourceSchema>
 export const itemCommands = {

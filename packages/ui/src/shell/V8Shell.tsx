@@ -94,6 +94,8 @@ export function V8Shell({
 	const [currentWork, setCurrentWork] = useState<CurrentWork>()
 	const [session, setSession] = useState<SessionHost>()
 	const [maximized, setMaximized] = useState(false)
+	// 播放与互动都铺满窗口，外壳和它的快捷键一起让开。
+	const onStage = pathname === '/player' || pathname === '/story'
 	const closeAlerts = useCallback(() => setAlerts(false), [])
 	const closeSession = useCallback(() => setSession(undefined), [])
 	const attachment = session?.attachment
@@ -105,13 +107,7 @@ export function V8Shell({
 	}, [pathname])
 	// 新页面一显示，Esc 就必须和该页的返回按钮使用同一父级。
 	useLayoutEffect(() => {
-		if (
-			pathname === '/player' ||
-			(!parent && !currentWork) ||
-			alerts ||
-			session
-		)
-			return
+		if (onStage || (!parent && !currentWork) || alerts || session) return
 		const keydown = (event: KeyboardEvent) => {
 			if (
 				event.key !== 'Escape' ||
@@ -133,11 +129,11 @@ export function V8Shell({
 		go,
 		parent,
 		session,
-		pathname,
+		onStage,
 		returnToPlayer,
 		navigate,
 	])
-	if (pathname === '/player')
+	if (onStage)
 		return render({
 			go,
 			back: () => go('/'),

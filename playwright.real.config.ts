@@ -16,6 +16,7 @@ process.env.TEMP = process.env.TMPDIR
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'
 
 export default defineConfig({
+	globalSetup: './tests/headless-display.ts',
 	testDir: './tests/e2e-real',
 	testMatch: '**/*.spec.ts',
 	outputDir,

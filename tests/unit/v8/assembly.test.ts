@@ -359,13 +359,15 @@ describe('real contract assembly', () => {
 				'crew.boardChanged',
 				'crew.settingsChanged',
 				'crew.reworkChanged',
-				'asset.candidateCreated',
+				'asset.candidatesChanged',
 				'workflow.assetChanged',
 				'crew.decisionChanged',
 				'crew.queueChanged',
 				'session.delta',
 				'asset.changed',
 				'crew.alert',
+				'story.view',
+				'story.step',
 			].sort(),
 		)
 	})

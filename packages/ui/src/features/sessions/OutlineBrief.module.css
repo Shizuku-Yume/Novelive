@@ -1,0 +1,31 @@
+.brief {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	margin-block-start: var(--space-3);
+}
+
+.brief ol {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.brief li span {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.brief li strong {
+	display: block;
+}
+
+.more {
+	color: var(--color-on-surface-variant);
+}

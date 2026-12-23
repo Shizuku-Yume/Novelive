@@ -77,6 +77,11 @@ export const libraryCommands = {
 		// 只在显式确认时永久删除工程，返回该次清掉的全部绑定。
 		output: obj({ removed: lit(true), removedWorkIds: arr(str()) }),
 	},
+	// 把已有工程文件夹（或装着多个工程的上级文件夹）放回书库。
+	'library.open': {
+		input: obj({ directory: str({ minLength: 1 }) }),
+		output: obj({ added: int(), found: int() }),
+	},
 	'library.relocate': {
 		input: obj({
 			workId: str({ minLength: 1 }),
@@ -103,16 +108,6 @@ export const libraryCommands = {
 			revision: str({ minLength: 1 }),
 			settings: workSettingsSchema,
 		}),
-		output: obj({
-			revision: str({ minLength: 1 }),
-			settings: workSettingsSchema,
-		}),
-	},
-	'work.restoreDerivedAccent': {
-		// 从当前主视觉重新提取默认主色，写入 settings.accent 并标记
-		// accentSource: 'main-visual'；返回最新修订号与整份设置。
-		// 尚未生成主视觉时抛 invalid_state。
-		input: obj({ workId: str({ minLength: 1 }) }),
 		output: obj({
 			revision: str({ minLength: 1 }),
 			settings: workSettingsSchema,

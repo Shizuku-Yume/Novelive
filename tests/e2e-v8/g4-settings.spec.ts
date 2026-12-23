@@ -195,7 +195,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 					.getByTestId('work-requirements')
 					.getByRole('tab', { name: '跟随全局' }),
 			).toHaveAttribute('aria-selected', 'true')
-			await switchVolume('第一卷', '雾港夜色')
+			await switchVolume('雾港夜色', '雾港夜色')
 			await expect(field('作品名称')).toHaveValue('未提交的卷名')
 			await expect(field('改编要求')).toHaveValue('第一卷的草稿')
 			await action('还原')

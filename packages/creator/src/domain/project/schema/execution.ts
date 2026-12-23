@@ -29,7 +29,7 @@ export const executionSchema: SchemaFragment = {
 			execution_id TEXT NOT NULL REFERENCES task_execution(execution_id) ON DELETE CASCADE,
 			target_id TEXT NOT NULL,
 			provider_ref TEXT,
-   retry_approved_at INTEGER,verification_unavailable INTEGER NOT NULL DEFAULT 0,
+   retry_approved_at INTEGER,
 			state TEXT NOT NULL CHECK (state IN ('requested','accepted','delivered','unknown','rejected')),
 			result_ref TEXT
 		) STRICT`,

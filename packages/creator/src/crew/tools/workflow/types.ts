@@ -1,5 +1,6 @@
 import type { WorkSettings } from '@novelive/format/model'
 import type { UiCardField } from '../../../agent-runtime'
+import type { CardAnswer } from '../../../domain/decisions'
 import type {
 	CrewRole,
 	DomainProject,
@@ -13,6 +14,7 @@ import type { WorkflowControlArgs, WorkflowDispatchArgs } from './params'
 export interface WorkflowControlHooks {
 	onPause?: (workId: string, reason?: string) => Promise<void> | void
 	onResume?: (workId: string, reason?: string) => Promise<void> | void
+	onAnswer?: (workId: string, answer: CardAnswer) => Promise<void>
 	onPriorityChange?: (
 		workId: string,
 		priority: number,
@@ -97,6 +99,8 @@ export interface WorkflowControlDetails {
 	work?: WorkRecord
 	priority?: number
 	reason?: string
+	/** 点了哪张卡。 */
+	card?: string
 }
 
 export interface WorkflowDispatchDetails {

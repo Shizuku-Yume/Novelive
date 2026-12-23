@@ -18,6 +18,13 @@ import { chapterId, ref, volumeId, workId } from '../../fixtures/v8-k6'
 const draft = (title: string) =>
 	`scene ${title}\nsource p0001-p0001\n\n: 灯下，雨声渐远。 #aaaa`
 const guidance = '请把第二稿的场名改成雨夜。'
+const edit = (title: string) => (raw: string) =>
+	kernelSse('edit_scene', {
+		chapterId,
+		sceneId: raw.match(/--- 场景 ([0-9a-f]{8})/u)?.[1],
+		mode: 'replace_scene',
+		script: draft(title),
+	})
 function revise(summary: string) {
 	return kernelSseTurn('需要返修。', [
 		{
@@ -46,28 +53,26 @@ it.each(['继续返修', '审稿规则变更'])(
 			textSse('初稿笔记。'),
 			textSse(draft('初稿')),
 			revise('改成第二稿。'),
-			textSse('一审结束。'),
-			textSse('首轮笔记。'),
-			textSse(draft('第二稿')),
+			edit('第二稿'),
+			textSse('已改成第二稿。'),
 			revise(guidance),
-			textSse('二审结束。'),
-			textSse('二审返修笔记。'),
 			...Array.from(
 				{ length: 3 },
-				() => new Response('离线中断', { status: 503 }),
+				() => () => new Response('离线中断', { status: 503 }),
 			),
-			...(changed ? [] : [textSse(draft('雨夜'))]),
-			kernelSse('script_read_chapter', { chapterId }),
+			...(changed ? [] : [edit('雨夜'), textSse('场名已改。')]),
 			kernelSse('review_submit', {
 				chapterId,
 				verdict: 'pass',
 				summary: '已核实本章。',
 				issues: [],
 			}),
-			textSse('审稿完成。'),
 		]
 		const h = crewHarness(root, 'record', new Map([[workId, p]]), {
-			offlineTurn: () => replies.shift(),
+			offlineTurn: (_n, raw) => {
+				const next = replies.shift()
+				return typeof next === 'function' ? next(raw) : next
+			},
 		})
 		try {
 			await prepareVisualResult({ project: p, workId, volumeId })
@@ -110,17 +115,17 @@ it.each(['继续返修', '审稿规则变更'])(
 				.map((s) => kernelRequest(JSON.parse(s)))
 			if (!changed) {
 				const write = resumed.shift()
-				expect(write?.tools).toEqual([])
-				expect(write?.text).toContain('二审返修笔记。')
+				expect(write?.tools).toContain('edit_scene')
+				resumed.shift()
 				expect(write?.text).toContain(guidance)
 				expect(write?.text).toContain('scene 第二稿')
 			} else {
 				expect(resumed[0].text).toContain('不因场名退回。')
 				expect(resumed[0].text).not.toContain(guidance)
 			}
-			expect(resumed).toHaveLength(3)
+			expect(resumed).toHaveLength(1)
 			expect(resumed[0].tools).toContain('review_submit')
-			expect(resumed[1].text).toContain(changed ? 'scene 第二稿' : 'scene 雨夜')
+			expect(resumed[0].text).toContain(changed ? 'scene 第二稿' : 'scene 雨夜')
 			expect(after.state, after.reason).toBe('done')
 			expect((await script()).chapterRecord?.published).toBe(true)
 		} finally {

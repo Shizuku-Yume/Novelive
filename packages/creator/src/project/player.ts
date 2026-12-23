@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
-import { type ChapterRef, projectFiles } from '@novelive/format/model'
+import {
+	type ChapterRef,
+	projectFiles,
+	type Work,
+} from '@novelive/format/model'
+import { withNames, withStature } from '../domain/assets'
 import { snapshot } from '../domain/publication'
 import { isFsError } from '../fs-error'
+import { deriveAccentFromImage } from '../models'
 import { Project } from './document'
 import { chapterStates, isChapterPublished } from './publication'
+import { resolveWorkMainVisualPath } from './series/main-visual'
 import { resolveBible, resolveRegistry } from './series/resolve'
 
 const chapterProgressLabels: Record<string, string> = {
@@ -208,7 +215,10 @@ async function readPlayerResources(
 	])
 	const characters = bible.character.map(({ id, name }) => [id, name] as const)
 	return {
-		registry,
+		registry: {
+			...registry,
+			entries: withStature(registry.entries, bible.character),
+		},
 		speakers: characters.map(([id]) => id),
 		speakerNames: Object.fromEntries(characters),
 	}
@@ -238,6 +248,21 @@ export async function* loadPlayerCompilation(
 			...resources,
 			customMarks: work.settings.customMarks,
 		}
+	}
+}
+
+/** 手动主色优先；没有时从主视觉取色，尚无主视觉则由播放器用默认色。 */
+async function workAccent(project: Project, volumeId: string, work: Work) {
+	if (work.settings.accent) return work.settings.accent.toLowerCase()
+	try {
+		return await deriveAccentFromImage(
+			await project.readFile(
+				resolveWorkMainVisualPath(project, volumeId, work.workId),
+			),
+		)
+	} catch (error) {
+		if (isFsError(error, 'ENOENT')) return undefined
+		throw error
 	}
 }
 
@@ -273,13 +298,18 @@ export function loadPlayerChapter(
 		if (chapterId === undefined || !selected?.published)
 			throw { code: 'unpublished', message: '章节尚未发布' }
 		const frozen = snapshot(project.database, workId, chapterId)
+		const characters = frozen
+			? (await resolveBible(project, { level: 'work', volumeId, workId }))
+					.character
+			: []
 		const [{ chapter, script }, { registry, speakers, speakerNames }] = frozen
 			? ([
 					frozen.scene,
 					{
-						registry: { entries: frozen.assets },
+						// 身高比例和名字跟着当前设定走，改完不用重新发布。
+						registry: { entries: withStature(frozen.assets, characters) },
 						speakers: frozen.scene.speakers,
-						speakerNames: frozen.scene.speakerNames,
+						speakerNames: withNames(frozen.scene.speakerNames, characters),
 					},
 				] as const)
 			: await Promise.all([
@@ -349,6 +379,7 @@ export function loadPlayerChapter(
 			await Promise.allSettled(started)
 			throw error
 		}
+		const accent = await workAccent(project, volumeId, work)
 		return {
 			chapters,
 			script,
@@ -357,6 +388,7 @@ export function loadPlayerChapter(
 			speakers,
 			speakerNames,
 			customMarks: frozen?.scene.customMarks ?? work.settings.customMarks,
+			...(accent ? { accent } : {}),
 			...(frozen ? { publication: frozen.publication } : {}),
 		}
 	})

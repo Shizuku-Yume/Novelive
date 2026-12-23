@@ -146,7 +146,13 @@ test('W1 四语 · 真实两步欢迎、书库、制作和已发布作品的正�
 			)
 			await page.keyboard.press('Escape')
 			await visit(page, '/')
-			await namedButton(book, copy('library', '继续游玩')).click()
+			await book
+				.getByRole('button', {
+					name: new RegExp(
+						`${copy('library', '开始游玩')}|${copy('library', '继续游玩')}`,
+					),
+				})
+				.click()
 			await audit.take(
 				locale,
 				'player',
@@ -201,7 +207,7 @@ test('W1 四语 · 真生图失败与缺模型卡，不泄漏内部原因对象'
 					await callCreator(page, 'config.preflight', { workId: secondWorkId }),
 				).toMatchObject({ ok: false })
 				await audit.take(locale, 'preflight', page.getByTestId('preflight'))
-				await studio.getByText('第一卷', { exact: true }).first().click()
+				await studio.getByText('雾港夜色', { exact: true }).first().click()
 				await expect(page.getByTestId('shell-current-work')).toContainText(
 					'雾港夜色',
 				)

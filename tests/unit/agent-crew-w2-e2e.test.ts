@@ -237,10 +237,7 @@ function directFixture(
 				name: 'art_direct',
 				arguments: {
 					chapterId,
-					sceneId,
-					directives: [],
-					newAssets: [],
-					merges: {},
+					scenes: [{ sceneId, directives: [], newAssets: [], merges: {} }],
 				},
 			},
 		])
@@ -973,7 +970,7 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 			expect(() =>
 				assertHonestProvenance(
 					'pipeline',
-					'资料员已整理好「测试作品」第 1 卷的分卷与章节大纲，请在画布里核对后继续。',
+					'资料员已整理好「测试作品」第 1 卷的分卷与章节大纲，请核对后继续。',
 				),
 			).not.toThrow()
 		})
@@ -1535,44 +1532,54 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						if (chapterId === 'ch0001') {
 							return kernelSse('art_direct', {
 								chapterId,
-								sceneId,
-								directives: [
+								scenes: [
 									{
-										afterLineId: firstLineId,
-										op: 'bg',
-										asset: 'bg-corridor/day',
-									},
-									{
-										afterLineId: firstLineId,
-										op: 'show',
-										asset: 'alice/casual/neutral',
-										slot: 'center',
-									},
-								],
-								newAssets: [
-									{
-										id: 'alice/casual/neutral',
-										kind: 'character',
-										characterId: 'alice',
-										description: '爱丽丝雨夜提灯常服立绘',
-									},
-									{
-										id: 'bg-corridor/day',
-										kind: 'location',
-										locationId: 'bg-corridor',
-										description: '旧校舍走廊背景',
+										sceneId,
+										directives: [
+											{
+												atLineId: firstLineId,
+												op: 'bg',
+												asset: 'bg-corridor/day',
+											},
+											{
+												atLineId: firstLineId,
+												op: 'show',
+												asset: 'alice/casual/neutral',
+												slot: 'center',
+											},
+										],
+										newAssets: [
+											{
+												id: 'alice/casual/neutral',
+												kind: 'character',
+												characterId: 'alice',
+												name: '爱丽丝雨夜提灯常服立绘',
+												description: '爱丽丝雨夜提灯常服立绘',
+											},
+											{
+												id: 'bg-corridor/day',
+												kind: 'location',
+												locationId: 'bg-corridor',
+												name: '旧校舍走廊背景',
+												description: '旧校舍走廊背景',
+											},
+										],
 									},
 								],
 							})
 						}
 						return kernelSse('art_direct', {
 							chapterId,
-							sceneId,
-							directives: [
+							scenes: [
 								{
-									afterLineId: firstLineId,
-									op: 'bg',
-									asset: 'bg-corridor/day',
+									sceneId,
+									directives: [
+										{
+											atLineId: firstLineId,
+											op: 'bg',
+											asset: 'bg-corridor/day',
+										},
+									],
 								},
 							],
 						})
@@ -2041,9 +2048,11 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 								.map((c) => c.text)
 								.join('\n')
 						: ''
-				const chId = promptText.includes('ch0002') ? 'ch0002' : 'ch0001'
+				const chId =
+					promptText.match(/（(ch\d+)）/u)?.[1] ??
+					(promptText.includes('ch0002') ? 'ch0002' : 'ch0001')
 
-				if (promptText.includes('备料，输出带出处的笔记'))
+				if (promptText.includes('备料，输出带段落出处的工作笔记'))
 					return emitTextTurn(
 						model as Model<'openai-completions'>,
 						'按原文前两段交代场景与人物。',
@@ -3202,6 +3211,14 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 					} else {
 						await Promise.resolve()
 					}
+					if (
+						task.assetId === 'cg-opening' ||
+						task.assetId === 'villain/dark/neutral'
+					)
+						return {
+							ok: false,
+							errorMessage: `第 ${attempt} 次图片服务没有给出可用的图。`,
+						}
 					const isPortrait =
 						task.kind === 'character_base' ||
 						task.kind === 'character_expression'
@@ -3239,15 +3256,6 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						return {
 							approved: false,
 							feedback: '笑容弧度略僵硬，请调整嘴角并提亮眼神光。',
-						}
-					}
-					if (
-						task.assetId === 'cg-opening' ||
-						task.assetId === 'villain/dark/neutral'
-					) {
-						return {
-							approved: false,
-							feedback: `第 ${attempt} 次画面结构仍有严重崩坏。`,
 						}
 					}
 					return {
@@ -3296,28 +3304,29 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 				boot.project.store.getAsset(boot.workId, 'alice/casual/happy')?.status,
 			).toBe('drawn')
 
-			// Verify 1:1 linked painter + art_supervisor review cards
-			const alicePainter = boot.project.store.findSessionByAnchor(
-				boot.workId,
-				'painter',
-				'character',
-				'alice',
+			// 同一角色的表情同时画，各用一对画师与监修会话。
+			const supervisors = boot.project.store.listSessions(boot.workId, {
+				role: 'art_supervisor',
+				anchorKind: 'character',
+				anchorId: 'alice',
+			})
+			const painters = boot.project.store
+				.listSessions(boot.workId, {
+					role: 'painter',
+					anchorKind: 'character',
+					anchorId: 'alice',
+				})
+				.map((session) => session.sessionId)
+			expect(supervisors.map((s) => s.linkedSessionId).sort()).toEqual(
+				painters.sort(),
 			)
-			const aliceSupervisor = boot.project.store.findSessionByAnchor(
-				boot.workId,
-				'art_supervisor',
-				'character',
-				'alice',
-			)
-			expect(alicePainter).toBeDefined()
-			expect(aliceSupervisor?.linkedSessionId).toBe(alicePainter?.sessionId)
-			const supCards = loadSessionTimeline(
-				boot.project,
-				aliceSupervisor?.sessionId ?? '',
-			).filter((e) => e.kind === 'card')
 			expect(
-				supCards.some((c) =>
-					JSON.stringify(c.content.card).includes('笑容弧度略僵硬'),
+				supervisors.some(({ sessionId }) =>
+					loadSessionTimeline(boot.project, sessionId).some(
+						(e) =>
+							e.kind === 'card' &&
+							JSON.stringify(e.content.card).includes('笑容弧度略僵硬'),
+					),
 				),
 			).toBe(true)
 
@@ -3363,7 +3372,7 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 					return (
 						card?.status === 'warning' &&
 						card.title.includes('占位图') &&
-						card.summary.includes('资产「插画」') &&
+						card.summary.includes('「插画」') &&
 						!card.summary.includes('cg-opening')
 					)
 				}),

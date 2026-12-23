@@ -11,9 +11,11 @@ import type {
 	EventEnvelope,
 } from '../../packages/creator/src/contract'
 import {
+	isProducerUpdate,
 	makeProject,
 	noChapterModel,
 	prepareVisualResult,
+	producerUpdateSse,
 	volumeId,
 } from './crew-decisions'
 import { textSse } from './kernel-sse'
@@ -188,7 +190,6 @@ export async function recorded(
 	let recording = true
 	const server = createServer(async (req, res) => {
 		try {
-			if (!recording) throw new Error('严格回放意外访问了本地 HTTP 服务。')
 			const chunks: Buffer[] = []
 			for await (const chunk of req) chunks.push(chunk)
 			const path = req.url
@@ -205,8 +206,13 @@ export async function recorded(
 						'',
 				),
 			}
-			requests.push(request)
-			const response = await reply(request, requests.length)
+			const update = isProducerUpdate(JSON.stringify(body))
+			if (!recording && !update)
+				throw new Error('严格回放意外访问了本地 HTTP 服务。')
+			if (!update) requests.push(request)
+			const response = update
+				? await producerUpdateSse()
+				: await reply(request, requests.length)
 			res.writeHead(response.status, Object.fromEntries(response.headers))
 			res.end(Buffer.from(await response.arrayBuffer()))
 		} catch (error) {

@@ -4,10 +4,12 @@ import type {
 	StyleDto,
 	WorkStyleReference,
 } from '@novelive/creator/contract'
+import { lookName } from '@novelive/format/model'
 import {
 	BookmarkPlus,
 	Brush,
 	Check,
+	CheckCheck,
 	MessageCircle,
 	Pencil,
 	Plus,
@@ -168,13 +170,16 @@ export function Visual(props: VisualProps) {
 		const outfit = owner?.costumes?.find(
 			(x) => x.id === (gate?.outfitId ?? id.split('/')[1]),
 		)
+		const name =
+			owner?.name ??
+			data.book.assets.find((a) => a.assetId === id)?.name ??
+			t('角色立绘')
 		return {
 			owner,
 			outfit,
 			gate,
-			label: [owner?.name ?? t('角色立绘'), outfit?.description]
-				.filter(Boolean)
-				.join(' · '),
+			name,
+			label: [name, outfit && lookName(outfit)].filter(Boolean).join(' · '),
 		}
 	}
 	const aside = (
@@ -258,14 +263,12 @@ export function Visual(props: VisualProps) {
 						>
 							<Tile variant="avatar" src={image && thumbnail(image)} />
 							<span className={s.choiceMeta}>
-								<strong className={s.choiceTitle}>
-									{info.owner?.name ?? t('角色立绘')}
-								</strong>
+								<strong className={s.choiceTitle}>{info.name}</strong>
 								<span className={s.lookSummary}>
-									{info.outfit?.description && (
+									{info.outfit && (
 										<>
 											<span className={s.choiceTitle}>
-												{info.outfit.description}
+												{lookName(info.outfit)}
 											</span>{' '}
 											·{' '}
 										</>
@@ -333,6 +336,12 @@ function VisualPart({
 	const asset = book.assets.find((a) => a.assetId === assetId)
 	const ref =
 		!revisit && part?.status === 'ready' ? part.decisionRef : undefined
+	const waiting =
+		style || revisit
+			? []
+			: (data.canvas.requiredParts?.filter(
+					(p) => p.kind === 'outfit' && p.status === 'ready',
+				) ?? [])
 	const revision = asset?.revision ?? 0
 	const { rows: assetCandidates } = useCandidates(
 		workId,
@@ -368,6 +377,7 @@ function VisualPart({
 	const [tag, setTag] = useState('')
 	const [addingTag, setAddingTag] = useState(false)
 	const [feedbackOpen, setFeedbackOpen] = useState(false)
+	const [redrawing, setRedrawing] = useState<string>()
 	const label = style
 		? (active?.name ?? t('自由创作'))
 		: (look?.label ?? t('主要角色'))
@@ -390,6 +400,7 @@ function VisualPart({
 	const candidate =
 		draft.content?.visual?.candidateId ??
 		(!revisit && options.length ? options[0].candidateId : undefined)
+	const note = part?.candidates.find((c) => c.candidateId === candidate)?.note
 	const description =
 		visualDraft?.notes ??
 		(style
@@ -437,14 +448,41 @@ function VisualPart({
 					? { assetId, candidateId: candidate, styleRef: part?.styleRef }
 					: undefined,
 			)
-			if (
-				style ||
-				data.canvas.requiredParts?.every(
-					(p) => p.status !== 'ready' || p === part,
+			const next = waiting.find((p) => p !== part)?.decisionRef
+			if (next)
+				navigate('/review/characters', {
+					replace: true,
+					state: { review: next },
+				})
+			else back()
+		})
+	}
+	// 每套造型沿用各自页面里已选的候选，没动过的取推荐的第一张。
+	function acceptAll() {
+		void draft.run(async () => {
+			await draft.flush()
+			for (const p of waiting) {
+				if (!p.decisionRef) continue
+				const id = p.target.id
+				const saved = await call('crew.draft.get', {
+					workId,
+					kind: 'review',
+					ownerId: id,
+					baseRevision:
+						book.assets.find((a) => a.assetId === id)?.revision ?? 0,
+					partId: p.partId,
+				})
+				const candidateId =
+					saved.draft?.content.visual?.candidateId ??
+					p.candidates.find((c) => c.cachePath)?.candidateId
+				await resolve(
+					p.decisionRef,
+					candidateId
+						? { assetId: id, candidateId, styleRef: p.styleRef }
+						: undefined,
 				)
-			)
-				back()
-			else refresh()
+			}
+			back()
 		})
 	}
 	function feedback() {
@@ -464,6 +502,22 @@ function VisualPart({
 				navigate('/redraw', {
 					state: { assetId, candidateId: candidate, reason },
 				})
+		})
+	}
+	// 没画出来的这张不用再填意见、看影响，直接交给画师。
+	function redraw() {
+		void draft.run(async () => {
+			await draft.flush()
+			const input = {
+				workId,
+				actionKind: 'batch_redraw' as const,
+				targets: [assetId],
+				count: 1,
+				reason: description || t('上次没有画出来，请重新画。'),
+			}
+			const { previewRef } = await call('crew.rework.preview', input)
+			await call('crew.rework.propose', { ...input, previewRef, start: true })
+			setRedrawing(assetId)
 		})
 	}
 	function store() {
@@ -524,14 +578,25 @@ function VisualPart({
 								</Button>
 							)
 						) : (
-							<Button
-								variant="primary"
-								icon={Check}
-								disabled={!ready || !ref || part?.status !== 'ready'}
-								onClick={accept}
-							>
-								{style ? t('确认画风') : t('采用造型')}
-							</Button>
+							<>
+								{waiting.length > 1 && (
+									<Button
+										icon={CheckCheck}
+										disabled={!ready}
+										onClick={acceptAll}
+									>
+										{t('全部采用（{{count}}）', { count: waiting.length })}
+									</Button>
+								)}
+								<Button
+									variant="primary"
+									icon={Check}
+									disabled={!ready || !ref || part?.status !== 'ready'}
+									onClick={accept}
+								>
+									{style ? t('确认画风') : t('采用造型')}
+								</Button>
+							</>
 						)}
 					</div>
 				)
@@ -637,9 +702,32 @@ function VisualPart({
 							</div>
 							<div className={style ? s.sampleGroup : s.candidateGroup}>
 								{!style && <h3>{t('造型候选')}</h3>}
+								{!style && !values.length && (
+									<div className={s.head}>
+										<p className={s.note}>
+											{redrawing === assetId
+												? t('画师正在画，画好会出现在这里。')
+												: t('这套造型还没画出来。')}
+										</p>
+										<Button
+											variant="primary"
+											icon={Brush}
+											disabled={!ready || redrawing === assetId}
+											onClick={redraw}
+										>
+											{t('重新画')}
+										</Button>
+									</div>
+								)}
 								<TileGrid
 									cell={style ? 'scene' : 'portrait'}
-									className={style ? s.samples : s.candidates}
+									className={
+										style
+											? values.length > 1
+												? s.samples
+												: s.sample
+											: s.candidates
+									}
 								>
 									{values.map(({ id, url }, i) => {
 										const text = id
@@ -859,61 +947,64 @@ function VisualPart({
 												</div>
 											)}
 										</KvRow>
-										<KvRow label={t('美术监修')}>
-											<div className={s.head}>
-												<StatusWord
-													tone={
-														part?.inspection === 'passed'
-															? 'success'
+										{values.length > 0 && (
+											<KvRow label={t('美术监修')}>
+												<div className={s.head}>
+													<StatusWord
+														tone={
+															part?.inspection === 'passed'
+																? 'success'
+																: part?.inspection === 'failed'
+																	? 'danger'
+																	: 'neutral'
+														}
+													>
+														{part?.inspection === 'passed'
+															? t('已通过')
 															: part?.inspection === 'failed'
-																? 'danger'
-																: 'neutral'
-													}
-												>
-													{part?.inspection === 'passed'
-														? t('已通过')
-														: part?.inspection === 'failed'
-															? t('未通过')
-															: part?.inspection === 'skipped'
-																? t('已跳过')
-																: t('待确认')}
-												</StatusWord>
-												<div className={s.lineup}>
-													{!feedbackOpen && (
-														<Button
-															variant={
-																candidate && asset ? 'ghost' : 'secondary'
-															}
-															icon={Brush}
-															disabled={!ready}
-															onClick={() => setFeedbackOpen(true)}
-														>
-															{t('带意见重出候选')}
-														</Button>
-													)}
-													{candidate && asset && (
-														<Button
-															icon={Pencil}
-															disabled={!ready}
-															onClick={() =>
-																void draft.run(async () => {
-																	await draft.flush()
-																	navigate('/redraw', {
-																		state: {
-																			assetId,
-																			candidateId: candidate,
-																			reason: extra,
-																		},
+																? t('未通过')
+																: part?.inspection === 'skipped'
+																	? t('已跳过')
+																	: t('待确认')}
+													</StatusWord>
+													<div className={s.lineup}>
+														{!feedbackOpen && (
+															<Button
+																variant={
+																	candidate && asset ? 'ghost' : 'secondary'
+																}
+																icon={Brush}
+																disabled={!ready}
+																onClick={() => setFeedbackOpen(true)}
+															>
+																{t('带意见重出候选')}
+															</Button>
+														)}
+														{candidate && asset && (
+															<Button
+																icon={Pencil}
+																disabled={!ready}
+																onClick={() =>
+																	void draft.run(async () => {
+																		await draft.flush()
+																		navigate('/redraw', {
+																			state: {
+																				assetId,
+																				candidateId: candidate,
+																				reason: extra,
+																			},
+																		})
 																	})
-																})
-															}
-														>
-															{t('基于这张修改')}
-														</Button>
-													)}
+																}
+															>
+																{t('基于这张修改')}
+															</Button>
+														)}
+													</div>
 												</div>
-											</div>
-										</KvRow>
+												{note && <p className={s.note}>{note}</p>}
+											</KvRow>
+										)}
 									</div>
 									{feedbackOpen && (
 										<div className={s.editRow}>

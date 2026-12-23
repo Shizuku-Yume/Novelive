@@ -6,7 +6,12 @@ import type { CommandInput, CommandOutput } from '../contract'
 import type { CrewRoleDto } from '../contract/refs'
 import { aggregateUsage, sampleDirectory, sampleWorkId } from '../domain/usage'
 import { isFsError } from '../fs-error'
-import { Project, parseBinding } from '../project'
+import {
+	installationsDirectory,
+	Project,
+	parseBinding,
+	readInstallations,
+} from '../project'
 import type { UsagePhase } from './context.js'
 
 const ROLE_TO_PHASE: Record<string, UsagePhase> = {
@@ -88,6 +93,13 @@ export async function listUsage(
 				...(binding?.directory ? { directory: binding.directory } : {}),
 			})
 		}
+	}
+	// 在导入的作品包里进入故事也会用到模型。
+	for (const { installation } of await readInstallations(dataDir)) {
+		const directory = join(installationsDirectory(dataDir), installation)
+		if (directories.has(directory)) continue
+		directories.add(directory)
+		result.records.push(...(await projectUsage(directory, filter)).records)
 	}
 	result.records.sort(
 		(a, b) => b.usage.at - a.usage.at || a.id.localeCompare(b.id),

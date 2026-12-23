@@ -1,8 +1,16 @@
 import { type ChapterRef, projectFiles } from '@novelive/format/model'
-import { compileEditorScript } from '@novelive/format/script'
+import {
+	compileEditorScript,
+	parseScript,
+	withExtraSpeakers,
+} from '@novelive/format/script'
 import type { DraftRecord } from '../../contract'
 import type { Impact } from '../../contract/rework'
-import { resolveInheritedAssetRegistry } from '../assets'
+import {
+	plannedAssetName,
+	resolveInheritedAssetRegistry,
+	scriptLabeler,
+} from '../assets'
 import { resolveInheritedBible } from '../bible'
 import { adaptationChapters } from '../outline'
 import { type DomainProject, validateDomainDocument } from '../project'
@@ -31,10 +39,17 @@ export async function prepareScript(
 		resolveInheritedAssetRegistry(p, scope),
 		resolveInheritedBible(p, scope),
 	])
+	const customMarks = Object.keys(work.settings.customMarks)
 	const options = {
 		assets: registry.entries,
-		speakers: bible.character.map((c) => c.id),
-		customMarks: Object.keys(work.settings.customMarks),
+		speakers: Object.keys(
+			withExtraSpeakers(
+				Object.fromEntries(bible.character.map((c) => [c.id, c.name])),
+				scenes.flatMap((s) => parseScript(s.source, { customMarks }).scenes),
+				(id) => plannedAssetName(p, workId, id),
+			),
+		),
+		customMarks,
 		paragraphIds: chapter.paragraphIds,
 	}
 	if ((content.scenes || content.rewrite) && baseRevision !== revision)
@@ -103,7 +118,11 @@ export async function prepareScript(
 			nvs = next.get(id)
 		if (prev === nvs) continue
 		files.set(projectFiles.scene(ref, id), nvs ?? null)
-		const change = scriptChange(prev ?? '', nvs ?? '')
+		const change = scriptChange(
+			prev ?? '',
+			nvs ?? '',
+			scriptLabeler(p, ref.workId),
+		)
 		const actual =
 			change.before === change.after
 				? { before: prev ?? '', after: nvs ?? '' }

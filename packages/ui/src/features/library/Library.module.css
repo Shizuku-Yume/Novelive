@@ -287,7 +287,6 @@
 }
 .bookActions {
 	display: flex;
-	justify-content: space-between;
 	align-items: center;
 	gap: var(--space-2);
 	width: 100%;
@@ -297,6 +296,7 @@
 }
 .disclosure {
 	display: inline-flex;
+	margin-inline-end: auto;
 	align-items: center;
 	gap: var(--space-1);
 	padding: 0;

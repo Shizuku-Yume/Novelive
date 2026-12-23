@@ -16,7 +16,11 @@ type Report = (
 ) => void
 type Sprite = { character: string; costume: string; assetId: string }
 type Stage = {
+	/** 正盖着一张 CG。 */
+	cg?: boolean
 	cast: Map<Slot, Sprite>
+	/** 每个人最近一次站的位置和穿的衣服，退场后还记得。 */
+	last?: Map<string, { slot: Slot; costume: string }>
 	location?: string
 	relocations?: Map<StageAction, Slot[]>
 }
@@ -40,6 +44,8 @@ export interface CompileOptions extends IdentityOptions {
 	assets: readonly Asset[]
 	speakers: Iterable<string>
 	customMarks?: Iterable<string>
+	/** 播放已发布的章节：缺一张图就跳过那条指令，不拦住整章。 */
+	playback?: boolean
 }
 
 function lookup(entries: readonly Asset[]) {
@@ -87,7 +93,7 @@ function validateSource(
 		}
 		if (valid && from !== expected)
 			report(
-				'E_SOURCE_COVERAGE',
+				'W_SOURCE_COVERAGE',
 				source,
 				'场景原文范围有重叠、断档或顺序错误。',
 				`该场景应从 ${paragraphs[expected] ?? '章末'} 开始。`,
@@ -97,7 +103,7 @@ function validateSource(
 	const last = scenes.at(-1)
 	if (valid && last && expected !== paragraphs.length)
 		report(
-			'E_SOURCE_COVERAGE',
+			'W_SOURCE_COVERAGE',
 			last.source,
 			'最后一个场景没有覆盖到章末。',
 			'各范围按顺序覆盖本章每一段一次。',
@@ -140,22 +146,46 @@ function compileAction(
 		assets.push(slot ? { id: asset.id, slot } : { id: asset.id })
 		return asset
 	}
-	const stageError = (target: string) =>
+	const absent = (target: string) => {
 		report(
-			'E_STAGE',
+			'W_STAGE',
 			line,
 			`舞台上找不到 ${target}`,
-			'先用 @show 将对应角色放到舞台。',
+			'这条指令没有效果；先用 @show 让角色上台。',
 		)
+		return { ...line, args, assets: [] }
+	}
+	// 给没上台的人换表情或衣服，就是让他这样上台：换地点清场后常这么写。
+	const enter = (asset: Asset) => {
+		const [character] = asset.id.split('/')
+		const wanted = [
+			stage.last?.get(character)?.slot,
+			...(cast.size ? (['right', 'left', 'center'] as const) : []),
+			'center' as const,
+		]
+		const slot = wanted.find((s) => s && !cast.has(s))
+		// 台上站满了：这次不上台，图仍算用到，发布时一起带上。
+		if (!slot) return { ...absent(character), assets }
+		return compileAction(
+			{ ...line, name: 'show', args: { asset: asset.id, slot } },
+			stage,
+			find,
+			report,
+		)
+	}
+	const remember = (slot: Slot, character: string, costume: string) => {
+		stage.last ??= new Map()
+		stage.last.set(character, { slot, costume })
+	}
+	const onStage = (character: string) =>
+		[...cast.values()].some((sprite) => sprite.character === character)
 	const changeCostume = (asset: Asset) => {
 		const [character, costume] = asset.id.split('/')
-		let onstage = false
 		for (const [key, sprite] of cast) {
 			if (sprite.character !== character) continue
-			onstage = true
 			cast.set(key, { character, costume, assetId: asset.id })
+			remember(key, character, costume)
 		}
-		if (!onstage) stageError(character)
 	}
 	const input = String(args.asset)
 	const slot = args.slot as Slot
@@ -171,7 +201,8 @@ function compileAction(
 			break
 		}
 		case 'cg':
-			if (input !== 'none') resolve(input, ['cg'])
+			stage.cg = input !== 'none'
+			if (stage.cg) resolve(input, ['cg'])
 			break
 		case 'fg':
 			if (input !== 'none') resolve(input)
@@ -180,16 +211,15 @@ function compileAction(
 			const asset = resolve(input, ['character', 'expression'], slot)
 			if (asset) {
 				const [character, costume] = asset.id.split('/')
-				// Only an authoring edit moves an existing portrait. Playback retains
-				// the literal slot semantics of already published scripts.
-				if (stage.relocations && line.line === 0) {
-					const old = slots.filter(
-						(s) => s !== slot && cast.get(s)?.assetId === asset.id,
-					)
-					if (old.length) stage.relocations.set(line, old)
-					for (const s of old) cast.delete(s)
-				}
+				// 同一个人只站一处：换位置登场时，原来的位置空出来。
+				const old = slots.filter(
+					(s) => s !== slot && cast.get(s)?.character === character,
+				)
+				if (old.length && stage.relocations && line.line === 0)
+					stage.relocations.set(line, old)
+				for (const s of old) cast.delete(s)
 				cast.set(slot, { character, costume, assetId: asset.id })
+				remember(slot, character, costume)
 			}
 			break
 		}
@@ -202,18 +232,27 @@ function compileAction(
 			break
 		}
 		case 'move':
-			if (!cast.has(slot)) stageError(slot)
+			if (!cast.has(slot)) return absent(slot)
 			break
 		case 'face': {
 			const [character, second, expression] = input.split('/')
 			if (expression) {
 				const asset = resolve(input, ['character', 'expression'])
+				if (asset && !onStage(character)) return enter(asset)
 				if (asset) changeCostume(asset)
 			} else {
 				const matches = [...cast].filter(
 					([, sprite]) => sprite.character === character,
 				)
-				if (!matches.length) stageError(character)
+				if (!matches.length) {
+					const worn = stage.last?.get(character)?.costume
+					if (!worn) return absent(character)
+					const asset = resolve(`${character}/${worn}/${second}`, [
+						'character',
+						'expression',
+					])
+					return asset ? enter(asset) : { ...line, args, assets }
+				}
 				for (const [key, sprite] of matches) {
 					const asset = resolve(
 						`${character}/${sprite.costume}/${second}`,
@@ -227,6 +266,7 @@ function compileAction(
 		}
 		case 'costume': {
 			const asset = resolve(input, ['character'])
+			if (asset && !onStage(asset.id.split('/')[0])) return enter(asset)
 			if (asset) changeCostume(asset)
 			break
 		}
@@ -244,11 +284,25 @@ function compileScene(
 	const beats: Beat[] = []
 	let actions: CompiledAction[] = []
 	let seenBg = false
+	// 上一场的 CG 还盖着，本场也没写怎么收：开始摆背景或立绘时随之退出。
+	let carried =
+		stage.cg && !scene.lines.some((l) => l.type === 'action' && l.name === 'cg')
 	for (const line of scene.lines) {
 		if (line.type === 'action') {
 			const prevLocation = stage.location
 			const compiled = compileAction(line, stage, find, report)
 			actions.push(compiled)
+			if (carried && (line.name === 'bg' || line.name === 'show')) {
+				carried = stage.cg = false
+				actions.push({
+					type: 'action',
+					line: line.line,
+					col: line.col,
+					name: 'cg',
+					args: { asset: 'none', transition: 'none', duration: 0 },
+					assets: [],
+				})
+			}
 			// 换地点清场：本场首个合法 `@bg` 指向与上一场不同的 location 时，
 			// 当前舞台上的立绘随背景一起退场（见 work-format「槽位规则」）。
 			if (line.name === 'bg' && !seenBg && compiled.assets.length > 0) {
@@ -300,6 +354,15 @@ function compileScene(
 	return { scene, beats }
 }
 
+/** 演完这几场后还站在台上的人。 */
+export function castAfter(scenes: readonly Scene[], assets: readonly Asset[]) {
+	const stage: Stage = { cast: new Map() }
+	const find = lookup(assets)
+	for (const scene of scenes)
+		compileScene(scene, stage, find, undefined, () => {})
+	return new Set([...stage.cast.values()].map((s) => s.character))
+}
+
 // Validate only the stage track, with the same cross-scene cast and background
 // rules as playback. An unrelated issue in an unfinished scene must not block an edit.
 export function prepareStageEdit(
@@ -315,7 +378,8 @@ export function prepareStageEdit(
 	for (const [i, old] of scenes.entries()) {
 		const scene = i === index ? next : old
 		stage.relocations = i === index ? relocations : undefined
-		compileScene(scene, stage, find, undefined, (_, at, message, hint) => {
+		compileScene(scene, stage, find, undefined, (code, at, message, hint) => {
+			if (code.startsWith('W_')) return
 			const action = at as StageAction
 			issues.set(
 				at,
@@ -353,7 +417,13 @@ export function compileScript(input: string, options: CompileOptions) {
 	const parsed = parseScript(input, options)
 	const diagnostics = [...parsed.diagnostics]
 	const report: Report = (code, at, message, hint) =>
-		diagnostics.push({ code, line: at.line, col: at.col, message, hint })
+		diagnostics.push({
+			code: options.playback && code === 'E_ASSET' ? 'W_ASSET' : code,
+			line: at.line,
+			col: at.col,
+			message,
+			hint,
+		})
 	const errors = () => diagnostics.some(({ code }) => code.startsWith('E_'))
 	if (errors()) return { ok: false as const, diagnostics }
 	validateSource(parsed.scenes, options.paragraphIds, report)
@@ -372,9 +442,18 @@ export function compileScript(input: string, options: CompileOptions) {
 		const text = scene.lines.filter((line) => line.type !== 'action')
 		return {
 			scene,
-			beats: beats.map((beat, j) =>
-				beat.line ? { ...beat, line: text[j] } : beat,
-			),
+			beats: beats.map((beat, j) => ({
+				...beat,
+				...(beat.line ? { line: text[j] } : {}),
+				...(options.playback
+					? {
+							actions: beat.actions.filter(
+								({ args, assets }) =>
+									assets.length || !args.asset || args.asset === 'none',
+							),
+						}
+					: {}),
+			})),
 		}
 	})
 	return { ok: true as const, scenes, diagnostics }

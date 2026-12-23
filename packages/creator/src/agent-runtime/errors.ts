@@ -1,5 +1,6 @@
 import { getOverflowPatterns, type Usage } from '@earendil-works/pi-ai'
 import type { StructuredRuntimeErrorDto } from '../contract/refs'
+import { NO_CHANNEL } from '../models'
 
 export type RuntimeErrorCode = StructuredRuntimeErrorDto['code']
 export type RuntimeErrorAction = StructuredRuntimeErrorDto['actions'][number]
@@ -77,17 +78,20 @@ const AUTH_ERROR_PATTERNS: readonly RegExp[] = [
 	/API\s*Key\s*无效/i,
 ]
 
-const MODEL_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
+const MODEL_MISSING_PATTERNS: readonly RegExp[] = [
 	/model[_ -]?not[_ -]?found/i,
 	/not[_ -]?found[_ -]?error/i,
 	/unknown model/i,
+	/model\s+\S+\s+(?:is\s+)?not\s+found/i,
+	/模型不存在/,
+]
+
+const MODEL_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
 	/invalid model/i,
 	/does not support/i,
 	/not supported/i,
 	/unsupported[_ -](?:model|parameter|feature|capability|tool|image|thinking|reasoning)/i,
-	/model\s+\S+\s+(?:is\s+)?not\s+found/i,
 	/不支持该模型/,
-	/模型不存在/,
 	/不支持工具调用/,
 ]
 
@@ -107,6 +111,8 @@ const NETWORK_ERROR_CODES: Record<string, string> = {
 	EHOSTUNREACH: '无法连接服务器',
 	ENETUNREACH: '网络不可达',
 	UND_ERR_SOCKET: '连接已断开',
+	UND_ERR_CONNECT_TIMEOUT: '连接超时',
+	ETIMEDOUT: '连接超时',
 }
 
 const RATE_LIMIT = /rate[_ -]?limit|too many requests|限流|请求过于频繁/i
@@ -294,6 +300,8 @@ export function classifyLengthLimit(
 export function classifyRuntimeError(
 	error: unknown,
 	receivedText = false,
+	/** 我们没有取消时填 false：供应商正文里的 canceled 是它自己断了。 */
+	cancellable = true,
 ): StructuredRuntimeError {
 	if (error instanceof AgentRuntimeError) {
 		return error.structured
@@ -317,9 +325,14 @@ export function classifyRuntimeError(
 		Object.hasOwn(NETWORK_ERROR_CODES, code),
 	)
 	const timedOut =
-		primaryStatus === 408 || primaryStatus === 504 || TIMEOUT.test(combined)
+		primaryStatus === 408 ||
+		primaryStatus === 504 ||
+		(!networkCode && TIMEOUT.test(combined))
 
+	// 带状态码就是服务端答复，不是我们取消的。
 	if (
+		cancellable &&
+		primaryStatus === undefined &&
 		!networkCode &&
 		!timedOut &&
 		(info.names.includes('AbortError') ||
@@ -445,13 +458,25 @@ export function classifyRuntimeError(
 
 	if (
 		primaryStatus === 404 ||
-		MODEL_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(combined))
+		MODEL_MISSING_PATTERNS.some((pattern) => pattern.test(combined))
 	) {
 		return {
 			code: 'model_unsupported',
-			title: '所选模型不支持当前请求',
+			title: '找不到所选模型',
 			message:
-				'当前模型不存在，或不支持本次任务所需的工具调用、推理或输入格式等能力。',
+				'供应商那边没有这个模型，可能已下架或改名，也可能是接口地址填错。',
+			suggestion: '请在设置中重新拉取模型列表，换一个可用的模型后继续。',
+			actions: ['switch_model', 'open_settings'],
+			retryable: false,
+			...status,
+		}
+	}
+
+	if (MODEL_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(combined))) {
+		return {
+			code: 'model_unsupported',
+			title: '所选模型不支持当前请求',
+			message: '当前模型不支持本次任务所需的工具调用、推理或输入格式等能力。',
 			suggestion: '请在设置中更换兼容的模型后重新运行。',
 			actions: ['switch_model', 'open_settings'],
 			retryable: false,
@@ -491,6 +516,18 @@ export function classifyRuntimeError(
 		(primaryStatus !== undefined && primaryStatus >= 500) ||
 		(primaryStatus === undefined && SERVICE_FAILURE.test(combined))
 	) {
+		if (NO_CHANNEL.test(combined))
+			return {
+				code: 'service_unavailable',
+				title: '所选模型现在用不了',
+				message:
+					'供应商那边，这个模型没有可用的账号或渠道，多半是额度用完了或暂时停用。',
+				suggestion: '换一个模型就能接着做，也可以等额度恢复后再继续。',
+				actions: ['switch_model', 'retry'],
+				retryable: true,
+				details: { noChannel: true },
+				...status,
+			}
 		return {
 			code: 'service_unavailable',
 			title: '模型服务暂时不可用',
@@ -516,7 +553,8 @@ export function classifyRuntimeError(
 
 	if (
 		networkCode ||
-		NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
+		NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(combined)) ||
+		(!cancellable && ABORT_PATTERNS.some((pattern) => pattern.test(combined)))
 	) {
 		return {
 			code: 'network_error',
@@ -560,7 +598,7 @@ export function classifyRuntimeError(
 			code: 'invalid_output',
 			title: '模型回复中途停止',
 			message: '只收到部分正文，未作为完整结果保存。',
-			suggestion: '请先核对服务商记录和用量，再决定是否重新生成。',
+			suggestion: '可以直接继续；重新生成会多用一次额度。',
 			actions: ['retry'],
 			retryable: true,
 			details: { incomplete: true },

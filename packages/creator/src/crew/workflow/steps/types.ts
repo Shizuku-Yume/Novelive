@@ -203,6 +203,10 @@ export interface StepRunRoleTurnInput {
 	preparation?: boolean
 	stepId?: string
 	allowedTools?: readonly string[]
+	/** 其中任一工具交付后本轮就结束，不再让模型总结。 */
+	deliverWith?: readonly string[]
+	/** 本轮只画这一张：由程序锁定，不看模型填的编号。 */
+	paintAssetId?: string
 	proposalOnly?: boolean
 	project: DomainProject
 	runtime: RoleSessionRuntime
@@ -245,6 +249,8 @@ export interface StepExecutionInput {
 export interface StepExecutionResult {
 	haltOutcome?: WorkRunOutcome
 	needsAttention?: boolean
+	/** 需要处理时给创作者看的具体原因。 */
+	detail?: string
 	ran?: boolean
 	session?: SessionRecord
 }

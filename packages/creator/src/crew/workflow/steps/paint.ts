@@ -1,6 +1,5 @@
 import { sanitizeUserFacingError } from '../../../agent-runtime'
 import {
-	assetCardLabel,
 	assetInputChanged,
 	attemptForTask,
 	attemptIsCurrent,
@@ -9,6 +8,7 @@ import {
 	getAttempt,
 	listAssetCandidates,
 	primaryStyle,
+	workAssetLabel,
 } from '../../../domain/assets'
 import {
 	ExecutionStore,
@@ -40,6 +40,7 @@ import {
 } from '../plan'
 import type { WorkRunOutcome } from '../queue'
 import { isAbortError } from '../recovery'
+import { assetBrief, distinctLook, mainVisualBrief } from './brief'
 import {
 	assetRecordToPoolTask,
 	availableImageTasks,
@@ -67,6 +68,8 @@ function paintReason(details: Record<string, unknown>) {
 	)
 }
 
+const paintTools = ['art_paint', 'assets_read', 'bible_read'] as const
+
 export async function defaultPaintAsset(
 	ctx: StepExecutionContext,
 	workId: string,
@@ -86,7 +89,11 @@ export async function defaultPaintAsset(
 
 	const versions = listAssetCandidates(project, workId, input.task.assetId)
 	// 绘制已经落盘、监修尚未完成时，恢复同一候选，不重复发图像请求。
-	if (input.attempt === 1 && input.task.metadata?.initialVisual === true) {
+	if (
+		input.attempt === 1 &&
+		!input.fresh &&
+		input.task.metadata?.initialVisual === true
+	) {
 		const asset = project.store.getAsset(workId, input.task.assetId)
 		const style = primaryStyle(project, workId)?.currentContent
 		const candidate = versions.find(
@@ -125,12 +132,15 @@ export async function defaultPaintAsset(
 			? `基准参考资产：${input.task.baseAssetId}`
 			: undefined,
 		input.task.promptSummary
-			? `画面描述要点：${input.task.promptSummary}`
+			? `画面描述要点（色调和笔法以下面的画风为准，样貌和服装以设定为准）：${input.task.promptSummary}`
 			: undefined,
 		input.retryFeedback
 			? `上次验收/校验反馈（请务必针对性修正）：${input.retryFeedback}`
 			: undefined,
-		'请先确认设定集与参考图信息后执行 art_paint，无需输出冗长解释。',
+		'画风与设定附在下面，参考图由工具自动带上。直接调用 art_paint 画这一张。',
+		await assetBrief(project, { workId, volumeId }, input.task),
+		(input.task.kind === 'character' || input.task.kind === 'character_base') &&
+			(await distinctLook(project, { workId, volumeId }, input.task.assetId)),
 	].filter(Boolean)
 
 	try {
@@ -140,9 +150,12 @@ export async function defaultPaintAsset(
 			workId,
 			volumeId,
 			session: input.painterSession,
+			allowedTools: paintTools,
+			deliverWith: ['art_paint'],
+			paintAssetId: input.task.assetId,
 			prompt: {
 				text: promptLines.join('\n'),
-				displaySummary: `绘制美术资产「${assetCardLabel(input.task.assetId)}」`,
+				displaySummary: `绘制美术资产「${workAssetLabel(ctx.project, workId, input.task.assetId)}」`,
 			},
 			chapterId: input.task.chapterId,
 			isPainterVariant: isVariant,
@@ -159,6 +172,7 @@ export async function defaultPaintAsset(
 			.filter((entry) => entry.seq > sinceSeq)
 
 		let lastIssue: string | undefined
+		let failedVersion: string | undefined
 		for (let i = newEntries.length - 1; i >= 0; i--) {
 			const entry = newEntries[i]
 			if (entry.kind !== 'tool' || !isPlainRecord(entry.content.message)) {
@@ -195,7 +209,7 @@ export async function defaultPaintAsset(
 				return {
 					ok: false,
 					requestUncertain: true,
-					errorMessage: paintReason(details) ?? '图片请求结果尚未核实。',
+					errorMessage: paintReason(details) ?? '没有拿到绘制结果。',
 				}
 			}
 			if (
@@ -229,6 +243,8 @@ export async function defaultPaintAsset(
 				}
 			}
 			lastIssue ??= paintReason(details)
+			if (typeof details.versionId === 'string')
+				failedVersion = details.versionId
 		}
 
 		// Fallback check: recover the actual new candidate if the tool response is absent.
@@ -241,6 +257,7 @@ export async function defaultPaintAsset(
 			.reverse()
 			.find(
 				(v) =>
+					v.state === 'pending' &&
 					v.sessionId === input.painterSession.sessionId &&
 					!existingVersionsBefore.has(v.candidateId),
 			)
@@ -257,7 +274,7 @@ export async function defaultPaintAsset(
 			return {
 				ok: false,
 				requestUncertain: true,
-				errorMessage: '画师请求结果尚未核实。',
+				errorMessage: '画师的回复中断了。',
 			}
 		}
 
@@ -265,6 +282,7 @@ export async function defaultPaintAsset(
 			ok: false,
 			errorMessage:
 				lastIssue ?? '原画师未生成有效的候选图像，请调整提示词后重试。',
+			...(failedVersion ? { versionId: failedVersion } : {}),
 		}
 	} catch (error) {
 		if (isAbortError(error, input.signal)) {
@@ -274,7 +292,7 @@ export async function defaultPaintAsset(
 			return {
 				ok: false,
 				requestUncertain: true,
-				errorMessage: '画师请求结果尚未核实。',
+				errorMessage: '画师的回复中断了。',
 			}
 		}
 		return {
@@ -372,7 +390,7 @@ export async function runSingleAsset(
 	}
 	if (a.status !== 'queued' && !resume) {
 		if (a.status === 'painting' || a.status === 'inspecting')
-			failAttempt(project, a, '绘制结果尚未核实。', 'unknown')
+			failAttempt(project, a, '没有拿到绘制结果。', 'unknown')
 		return {
 			status: 'needs_attention',
 			disposition: 'not_dispatched',
@@ -545,16 +563,19 @@ export async function runStyleVisualPaint(
 		sessionId: painterSession.sessionId,
 		origin: painterSession.origin,
 	})
+	const brief = await mainVisualBrief(ctx.project, { workId, volumeId })
+	signal?.throwIfAborted()
 	const promptText = isRetry
 		? [
 				`请继续完成作品「${workTitle}」的首章视觉定调与主视觉重绘（第 ${attempt}/${maxAttempts} 次尝试）：调用 art_paint 重新绘制主视觉样张（assetId 固定填 "main_visual"，kind 填 "main-visual"）。角色立绘、地点背景与章节 CG 须待画风确认后按正式画风统一绘制，本轮只绘制主视觉。`,
 				input.retryFeedback
 					? `上次美术验收/校验反馈（请务必针对性修正，保留已通过的构图与配色要素）：\n${input.retryFeedback}`
 					: undefined,
+				brief,
 			]
 				.filter(Boolean)
 				.join('\n')
-		: `请完成作品「${workTitle}」的首章视觉定调与主视觉绘制：先查询画风设定与参考图，再调用 art_paint 绘制主视觉样张（assetId 固定填 "main_visual"，kind 填 "main-visual"）。角色立绘、地点背景与章节 CG 须待画风确认后按正式画风统一绘制，本轮只绘制主视觉。`
+		: `请为作品「${workTitle}」完成首章视觉定调，画一张主视觉样张：调用 art_paint（assetId 固定填 "main_visual"，kind 填 "main-visual"）。画风、本卷概要和角色设定附在下面，参考图由工具自动带上。画面以最重要的一到三位角色为主，不要画全员群像。本轮只画这一张，立绘、背景与 CG 等画风确认后再画。\n\n${brief}`
 	const painterResult = await ctx.runRoleTurn({
 		stepId: 'first_chapter_visual',
 		project: ctx.project,
@@ -562,6 +583,9 @@ export async function runStyleVisualPaint(
 		workId,
 		volumeId,
 		session: painterSession,
+		allowedTools: paintTools,
+		deliverWith: ['art_paint'],
+		paintAssetId: 'main_visual',
 		prompt: {
 			text: promptText,
 			displaySummary: isRetry
@@ -638,7 +662,7 @@ export async function runStyleVisualPaint(
 
 	if (unverifiedImageRequests(ctx.project, workId).has(styleId)) {
 		requestUncertain = true
-		errorMessage ??= '主视觉图片请求结果尚未核实，请在确认后再处理。'
+		errorMessage ??= '主视觉没有拿到结果，继续制作会重新画。'
 	}
 
 	return {
@@ -729,7 +753,7 @@ export const paintStepExecutor: StepExecutor = {
 			}
 
 			if (batch.unsupportedAssetIds.length > 0) {
-				const detail = `章节「${chapter.title}」存在当前出图模型不支持的资产：${batch.unsupportedAssetIds.map((id) => assetCardLabel(id)).join('、')}。`
+				const detail = `章节「${chapter.title}」存在当前出图模型不支持的资产：${batch.unsupportedAssetIds.map((id) => workAssetLabel(ctx.project, workId, id)).join('、')}。`
 				ctx.project.store.updateChapterStatus(
 					workId,
 					chapter.chapterId,

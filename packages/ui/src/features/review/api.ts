@@ -250,7 +250,7 @@ export function watchReview(workId: string, refresh: () => void) {
 			(type === 'crew.decisionChanged' ||
 				type === 'crew.itemsChanged' ||
 				type === 'asset.changed' ||
-				type === 'asset.candidateCreated') &&
+				type === 'asset.candidatesChanged') &&
 			payload.workId === workId
 		)
 			refresh()

@@ -71,6 +71,7 @@ export const LEAK_TOOL_NAME_RES = ALL_CREW_TOOL_NAMES.map((name) => ({
 export const LEAK_MACHINE_HANDLE_KEYS: Record<string, true> = {
 	// 导航/定位句柄：id 类字段
 	entryId: true,
+	candidateIds: true,
 	sessionId: true,
 	linkedSessionId: true,
 	activeSessionId: true,

@@ -1,14 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { formatVersion, projectFiles } from '@novelive/format/model'
-import { compileEditorScript } from '@novelive/format/script'
+import {
+	type Character,
+	formatVersion,
+	projectFiles,
+} from '@novelive/format/model'
+import {
+	compileEditorScript,
+	parseScript,
+	withExtraSpeakers,
+} from '@novelive/format/script'
 import type {
 	ChapterChangedEvent,
 	CommandInput,
 	CommandOutput,
 } from '../../contract'
-import { resolveInheritedAssetRegistry } from '../../domain/assets'
+import {
+	plannedAssetName,
+	resolveInheritedAssetRegistry,
+	withStature,
+} from '../../domain/assets'
 import {
 	chapterResourceLockKey,
 	contentRevision,
@@ -366,7 +378,7 @@ export class ProjectEditor {
 		const ref = this.chapterRef(chapterId)
 		const readSource = () =>
 			project.readFile(projectFiles.chapterText(chapterId))
-		const [chapter, body, { assets, speakerNames }] = await Promise.all([
+		const [chapter, body, { assets, characterNames }] = await Promise.all([
 			project.read(projectFiles.chapter(ref)),
 			work.derivedFrom ? existing(readSource) : readSource(),
 			this.resources(),
@@ -409,10 +421,16 @@ export class ProjectEditor {
 				),
 			})),
 		)
+		const customMarks = Object.keys(work.settings.customMarks)
+		const speakerNames = withExtraSpeakers(
+			characterNames,
+			scripts.flatMap((s) => parseScript(s.nvs, { customMarks }).scenes),
+			(id) => plannedAssetName(project, workId, id),
+		)
 		const options = {
 			assets,
 			speakers: Object.keys(speakerNames),
-			customMarks: Object.keys(work.settings.customMarks),
+			customMarks,
 			paragraphIds: chapter.paragraphIds,
 		}
 		const compiled = scripts.length ? compileEditorScript(scripts, options) : []
@@ -468,6 +486,7 @@ export class ProjectEditor {
 			workId,
 		})
 		const names = new Map<string, string>()
+		const characters: Character[] = []
 		for (const scope of [
 			{ level: 'series' },
 			{ level: 'volume', volumeId },
@@ -483,12 +502,15 @@ export class ProjectEditor {
 				const { entries } = await project.read(
 					projectFiles.character(scope, file.name.slice(0, -5)),
 				)
-				for (const { id, name } of entries) names.set(id, name)
+				for (const entry of entries) {
+					names.set(entry.id, entry.name)
+					characters.push(entry)
+				}
 			}
 		}
 		return {
-			assets: registry.entries,
-			speakerNames: Object.fromEntries(names),
+			assets: withStature(registry.entries, characters),
+			characterNames: Object.fromEntries(names),
 		}
 	}
 }

@@ -67,6 +67,7 @@ export async function launchV8Electron(
 		env: {
 			...env,
 			ELECTRON_RENDERER_URL: '',
+			NL_RECONNECT_MS: '250,500',
 			NL_REPLAY: options.replay === 'off' ? '' : 'strict',
 			XDG_CONFIG_HOME: xdgConfig,
 			XDG_DATA_HOME: xdgData,

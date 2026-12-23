@@ -517,6 +517,7 @@ async function referenceHash(key: string): Promise<string> {
 function runnerHarness(
 	options: {
 		scenario?: string
+		concurrency?: number
 		failOn?: readonly number[]
 		holdAt?: number
 		onHoldEntered?: () => void
@@ -540,6 +541,7 @@ function runnerHarness(
 	}
 	const deps: RunnerDeps = {
 		store,
+		imageConcurrency: async () => options.concurrency ?? 1,
 		vision: async () => visionFor(options.scenario ?? 'runner-full'),
 		render: async (signal) => {
 			const handle = renderFor({
@@ -625,9 +627,8 @@ test('runner executes 3 steps, routes cleanSprite pass-through vs conversion vs 
 	expect(exported.references).toHaveLength(11)
 })
 
-test('samples review-fail triggers one redraw with issues; second fail drops sample without failing step', async () => {
+test('samples review-fail triggers one redraw with issues', async () => {
 	strictReplayEnv()
-	// 1) Fail once -> redraw with issues appended -> pass on attempt 2.
 	const retryStyle = await store.create({ name: 'review-retry-pass' })
 	await uploadReferences(retryStyle.id, ['rival'])
 	const retryHarness = runnerHarness({ scenario: 'review-retry-pass' })
@@ -641,27 +642,45 @@ test('samples review-fail triggers one redraw with issues; second fail drops sam
 	// First two render calls were rival attempt 1 and rival attempt 2 (with review issues).
 	expect(retryHarness.calls[1].prompt).toContain('Fix these issues')
 	expect(retryHarness.calls[1].prompt).toContain('椅子')
+})
 
-	// 2) Fail twice -> conversion sample dropped, progress mentions skip, step still succeeds.
-	const dropStyle = await store.create({ name: 'review-fail-drop' })
-	await uploadReferences(dropStyle.id, ['rival'])
-	const dropHarness = runnerHarness({ scenario: 'review-fail-drop' })
-	await startAnalysis(dropHarness.deps, dropStyle.id)
-	const afterDrop = await store.get(dropStyle.id)
-	expect(afterDrop.steps.samples.state).toBe('done')
+test('a redraw the reviewer would refuse again is kept for the creator to judge', async () => {
+	await setupCommandRegistry()
+	const kept = await store.create({ name: 'review-always-refuses' })
+	await uploadReferences(kept.id, ['rival'])
+	await store.update(kept.id, (draft) => {
+		draft.generatedDescription = '画法：赛璐璐平涂\n不要：不要灰调。'
+		const [reference] = draft.references
+		reference.assetType = 'sprite'
+		reference.figures = [
+			{ locator: 'the character', gender: 'female', age: 'adult' },
+		]
+	})
+	let reviews = 0
+	vi.stubGlobal('fetch', async () => {
+		reviews += 1
+		return kernelSse('submit_sample_review', {
+			pass: false,
+			issues: ['发饰不对'],
+		})
+	})
+	let draws = 0
+	// Only the conversion matters here; the fill-up design has no reply to use.
+	await runSamples(
+		stepContext(kept.id, 'happy', {
+			render: async () => {
+				draws += 1
+				expect(reviews).toBe(draws - 1)
+				return { bytes: await sampleWebp(`kept-${draws}`) }
+			},
+		}),
+	).catch(() => {})
+	expect(draws).toBe(2)
 	expect(
-		afterDrop.references.filter(
+		(await store.get(kept.id)).references.filter(
 			(r) => r.origin === 'sample' && r.sampleSource === 'converted',
 		),
-	).toHaveLength(0)
-	expect(
-		dropHarness.progress.some(
-			(p) =>
-				p.step === 'samples' &&
-				p.detail?.includes('未通过审核') &&
-				p.detail?.includes('发饰'),
-		),
-	).toBe(true)
+	).toHaveLength(1)
 })
 
 test('female-only library designs 3 male fill-ups (plus missing female) with gender and age in prompts and reuses persisted designs on resume', async () => {
@@ -937,7 +956,7 @@ test('runner step failure marks needs_attention with structured details and no i
 	strictReplayEnv()
 	const style = await store.create({ name: 'runner-failure' })
 	await uploadReferences(style.id, runnerReferenceKeys)
-	const harness = runnerHarness({ failOn: [0] })
+	const harness = runnerHarness({ failOn: [0], concurrency: 4 })
 	await startAnalysis(harness.deps, style.id)
 
 	const current = await store.get(style.id)
@@ -952,7 +971,26 @@ test('runner step failure marks needs_attention with structured details and no i
 		expect(detail.unit).toMatch(/^样本·/)
 		expect(detail.message).not.toContain('originals/')
 	}
-	expect(harness.usage.image).toHaveLength(0)
+	expect(current.steps.samples.details).toHaveLength(1)
+	const drawn = harness.usage.image.length
+	expect(drawn).toBeGreaterThan(0)
+
+	// 同时画的其余几张都留着，重试只补失败的那张和它挡住的补画。
+	const slots = () =>
+		store
+			.get(style.id)
+			.then(({ references }) =>
+				references.flatMap(({ origin, slot }) =>
+					origin === 'sample' && slot ? [slot] : [],
+				),
+			)
+	const kept = await slots()
+	const retry = runnerHarness({ concurrency: 4 })
+	await resumeAnalysis(retry.deps, style.id)
+	expect((await store.get(style.id)).steps.samples.state).toBe('done')
+	const all = await slots()
+	expect(all).toEqual(expect.arrayContaining(kept))
+	expect(retry.usage.image.length).toBeLessThan(all.length)
 })
 
 test('deriveStyleStatus: three steps done without confirmed samples is review', async () => {
@@ -1024,7 +1062,7 @@ async function setupCommandRegistry() {
 	return { registry, config, events, signal: new AbortController().signal }
 }
 
-test('styleLibrary.confirm succeeds without any trials and enforces 3-step + confirmed-sample gates', async () => {
+test('styleLibrary.confirm succeeds without any trials and enforces 3-step + sample gates', async () => {
 	const { registry, signal } = await setupCommandRegistry()
 	const style = await store.create({ name: 'confirm-gate' })
 	await uploadReferences(style.id, ['heroine'])
@@ -1043,7 +1081,7 @@ test('styleLibrary.confirm succeeds without any trials and enforces 3-step + con
 		registry.run('styleLibrary.confirm', { styleId: style.id }, signal),
 	).rejects.toMatchObject({
 		code: 'invalid_state',
-		message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+		message: '一张样本都没有留下，重新分析后再确认入库',
 	})
 
 	await store.update(style.id, (draft) => {
@@ -1054,7 +1092,7 @@ test('styleLibrary.confirm succeeds without any trials and enforces 3-step + con
 			color: 'color',
 			origin: 'sample',
 			classificationEdited: false,
-			sampleStatus: 'confirmed',
+			sampleStatus: 'pending',
 			sampleSource: 'original',
 		})
 	})
@@ -1070,6 +1108,9 @@ test('styleLibrary.confirm succeeds without any trials and enforces 3-step + con
 	expect(confirmed.status).toBe('ready')
 	expect(confirmed.version).toBe(1)
 	expect(confirmed.trials).toEqual([])
+	expect(
+		confirmed.references.find((r) => r.id === 'sample-ok')?.sampleStatus,
+	).toBe('confirmed')
 	expect(confirmed.generatedDescription).toBe('画法：修改后\n不要：不要模糊。')
 
 	// Confirm gate error survives IPC boundary verbatim.
@@ -1564,165 +1605,6 @@ test('conversion persists candidate bytes before review so stop/crash during rev
 	expect(final.references.some((r) => r.sampleSource === 'converted')).toBe(
 		true,
 	)
-})
-
-test('dropped conversion slot is persisted and skipped on resume, but cleared on deliberate discard-all regenerate', async () => {
-	const { registry, signal } = await setupCommandRegistry()
-	const style = await store.create({ name: 'dropped-slot-persist' })
-	const pngBytes = await referencePng('rival')
-	const heroineBytes = await referencePng('heroine')
-	await store.addReference(style.id, { fileName: 'rival.png', bytes: pngBytes })
-	await store.addReference(style.id, {
-		fileName: 'heroine.png',
-		bytes: heroineBytes,
-	})
-	await store.update(style.id, (draft) => {
-		draft.generatedDescription = '画法：赛璐璐平涂\n不要：不要灰调。'
-		draft.steps.classify = { state: 'done' }
-		draft.steps.describe = { state: 'done' }
-		draft.references[0].assetType = 'sprite'
-		draft.references[0].cleanSprite = false
-		draft.references[0].classified = true
-		draft.references[0].figures = [
-			{ locator: 'the character', gender: 'female', age: 'adult' },
-		]
-		draft.references[0].tags = { gender: 'female', age: 'adult' }
-		draft.references[1].assetType = 'sprite'
-		draft.references[1].cleanSprite = true
-		draft.references[1].classified = true
-		draft.references[1].tags = { gender: 'female', age: 'teen' }
-		// Pre-seed fillDesigns so fill-up doesn't need vision design call.
-		draft.fillDesigns = [
-			{
-				key: 'fill:female:0',
-				gender: 'female',
-				age: 'teen',
-				name: '林晚',
-				hair: '黑长直',
-				eyes: '紫眼',
-				build: '纤细',
-				costume: '校服',
-				colors: { hair: '黑', eyes: '紫', clothing: '白' },
-			},
-			{
-				key: 'fill:female:1',
-				gender: 'female',
-				age: 'adult',
-				name: '苏晴',
-				hair: '金发',
-				eyes: '绿眼',
-				build: '高挑',
-				costume: '风衣',
-				colors: { hair: '金', eyes: '绿', clothing: '杏' },
-			},
-			{
-				key: 'fill:male:2',
-				gender: 'male',
-				age: 'teen',
-				name: '周屿',
-				hair: '蓝短发',
-				eyes: '灰眼',
-				build: '修长',
-				costume: '衬衫',
-				colors: { hair: '蓝', eyes: '灰', clothing: '白' },
-			},
-			{
-				key: 'fill:male:3',
-				gender: 'male',
-				age: 'adult',
-				name: '顾言',
-				hair: '银发',
-				eyes: '琥珀眼',
-				build: '挺拔',
-				costume: '西装',
-				colors: { hair: '银', eyes: '琥珀', clothing: '藏青' },
-			},
-			{
-				key: 'fill:male:4',
-				gender: 'male',
-				age: 'child',
-				name: '陆沉',
-				hair: '栗色短发',
-				eyes: '蓝眼',
-				build: '娇小',
-				costume: '卫衣',
-				colors: { hair: '栗', eyes: '蓝', clothing: '黄' },
-			},
-		]
-	})
-
-	let reviewDecision = false
-	vi.stubGlobal('fetch', async () =>
-		kernelSse(
-			'submit_sample_review',
-			reviewDecision
-				? { pass: true, issues: [] }
-				: { pass: false, issues: ['姿势不对'] },
-		),
-	)
-
-	let convertCalls = 0
-	let fillCalls = 0
-	// Fail on first fill-up render after rival conversion fails twice and is dropped.
-	await expect(
-		runSamples(
-			stepContext(style.id, 'happy', {
-				render: async (prompt) => {
-					if (prompt.includes('Redraw')) {
-						convertCalls += 1
-						return { bytes: await sampleWebp(`conv-${convertCalls}`) }
-					}
-					fillCalls += 1
-					if (fillCalls === 1) {
-						return { error: { code: 'network', message: 'fail fill' } }
-					}
-					return { bytes: await sampleWebp(`fill-${fillCalls}`) }
-				},
-			}),
-		),
-	).rejects.toThrow()
-
-	expect(convertCalls).toBe(2) // attempt 1 + attempt 2 -> dropped
-	let current = await store.get(style.id)
-	expect(current.droppedSampleSlots).toHaveLength(1)
-
-	// Resume: dropped conversion must NOT be retried!
-	reviewDecision = true
-	await runSamples(
-		stepContext(style.id, 'happy', {
-			render: async (prompt) => {
-				if (prompt.includes('Redraw')) convertCalls += 1
-				else fillCalls += 1
-				return { bytes: await sampleWebp(`resume-${fillCalls}`) }
-			},
-		}),
-	)
-	expect(convertCalls).toBe(2)
-
-	// Deliberate regenerate: discard all samples via confirmSamples -> droppedSampleSlots cleared.
-	current = await store.get(style.id)
-	const allSampleIds = current.references
-		.filter((r) => r.origin === 'sample')
-		.map((r) => r.id)
-	const afterDiscard = (await registry.run(
-		'styleLibrary.confirmSamples',
-		{ styleId: style.id, keep: [], discard: allSampleIds },
-		signal,
-	)) as StyleRecord
-	expect(afterDiscard.steps.samples.state).toBe('pending')
-	expect((await store.get(style.id)).droppedSampleSlots).toEqual([])
-
-	// Re-running runSamples now retries the previously dropped conversion slot!
-	await runSamples(
-		stepContext(style.id, 'happy', {
-			render: async (prompt) => {
-				if (prompt.includes('Redraw')) convertCalls += 1
-				else fillCalls += 1
-				return { bytes: await sampleWebp(`regen-${convertCalls}-${fillCalls}`) }
-			},
-		}),
-	)
-	expect(convertCalls).toBe(3)
 })
 
 test('startAnalysis rejects while drawTrial is in flight, and deleteStyle aborts/waits for in-flight drawTrial without recreating directory', async () => {

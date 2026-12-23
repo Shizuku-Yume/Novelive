@@ -26,9 +26,17 @@
 
 .surface :global(.nl-player-caption) {
 	align-self: center;
-	padding: var(--space-6);
-	border-radius: var(--radius-inset);
-	background: var(--veil-90);
+	width: 100%;
+	padding: var(--space-6) 17%;
+	/* 横贯画面的一道暗带，两端化进画面，不像弹出来的卡片。 */
+	background: linear-gradient(
+		to right,
+		transparent,
+		var(--stage-scrim) 28% 72%,
+		transparent
+	);
+	color: var(--stage-text);
+	text-align: center;
 }
 
 .surface[data-ui-hidden="true"] :global(.nl-player-overlay) {
@@ -91,8 +99,7 @@
 	align-self: flex-start;
 	padding-bottom: var(--space-px-6);
 	margin-bottom: var(--space-4);
-	border-bottom: 1px solid
-		color-mix(in srgb, var(--stage-text) 55%, transparent);
+	border-bottom: 1px solid var(--stage-accent);
 	font-size: var(--text-20);
 	font-weight: 700;
 	line-height: 1.5;
@@ -102,12 +109,19 @@
 .surface :global(.nl-player-textbox) :global(.nl-text-viewport) {
 	--nl-text-line-height: 1.7;
 	width: 100%;
-	text-shadow: 0 1px 4px var(--stage-scrim);
+	/* 亮背景上靠描边式阴影保证可读，不把底部渐变加深到遮住画面。 */
+	text-shadow:
+		0 0 2px var(--stage-scrim),
+		0 1px 3px var(--stage-scrim),
+		0 0 12px var(--stage-scrim);
 }
 
 /* 字幕卡仍随阅读字号等比缩放。 */
 .surface :global(.nl-player-caption) :global(.nl-text-viewport) {
+	width: 100%;
 	font-size: calc(var(--player-font-size) * 1.2);
+	letter-spacing: 0.06em;
+	text-shadow: 0 1px 3px var(--stage-scrim);
 }
 
 .surface

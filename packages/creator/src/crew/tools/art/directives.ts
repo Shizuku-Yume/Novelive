@@ -217,34 +217,25 @@ export function applyDirectivesToScene(
 	scene: Scene,
 	directives: readonly DirectiveInputItem[],
 	replaceScene: boolean,
-): Scene {
+): { scene: Scene; misplaced: number } {
 	const anchored = new Map<string, number>()
+	// 写在这一句之前，也就是跟在上一句后面。
+	let before = -1
 	scene.lines.forEach((line, index) => {
-		if (line.type !== 'action' && line.id) {
-			anchored.set(line.id.toLowerCase(), index)
-		}
+		if (line.type === 'action') return
+		if (line.id) anchored.set(line.id.toLowerCase(), before)
+		before = index
 	})
 	const inserts = new Map<number, StageAction[]>()
+	// 指令按先后顺序列出。行号对不上时跟在前一条后面，不为一个行号丢掉整场演出。
+	let previous = -1
+	let misplaced = 0
 	for (const directive of directives) {
-		const normalizedAfter = directive.afterLineId
-			.trim()
-			.replace(/^#/, '')
-			.toLowerCase()
-		const at = normalizedAfter === '' ? -1 : anchored.get(normalizedAfter)
-		if (at === undefined) {
-			const available = Array.from(anchored.keys())
-			const sample = available
-				.slice(0, 8)
-				.map((id) => `#${id}`)
-				.join('、')
-			const hint =
-				available.length > 0
-					? `可用行锚点：""（场首）或 ${sample}${available.length > 8 ? ` 等共 ${available.length} 个 4 位十六进制编号` : ''}（请填行尾 4 位编号，不要填台词正文）。`
-					: '当前场景暂无行锚点，仅可使用 ""（场首）。'
-			throw new Error(
-				`锚点行号「${directive.afterLineId}」不存在于当前场景中。${hint}`,
-			)
-		}
+		const lineId = directive.atLineId.trim().replace(/^#/, '').toLowerCase()
+		const found = lineId === '' ? -1 : anchored.get(lineId)
+		if (found === undefined) misplaced += 1
+		const at = found ?? previous
+		previous = at
 		const args: Record<string, string | number> =
 			directive.op === 'hide'
 				? { target: directive.target ?? directive.asset ?? '' }
@@ -267,6 +258,13 @@ export function applyDirectivesToScene(
 			args,
 		}
 		const list = inserts.get(at) ?? []
+		// 同一句既放 CG 又收起，画面会一闪而过：留着，换场或下一条 @cg 时再收。
+		if (
+			action.name === 'cg' &&
+			args.asset === 'none' &&
+			list.some((a) => a.name === 'cg')
+		)
+			continue
 		list.push(action)
 		inserts.set(at, list)
 	}
@@ -287,5 +285,5 @@ export function applyDirectivesToScene(
 		if (line.type !== 'action' && replaceScene) flush()
 	})
 	if (!replaceScene) flush()
-	return { ...scene, lines }
+	return { scene: { ...scene, lines }, misplaced }
 }

@@ -270,7 +270,6 @@ describe('agent-crew 创作者文案：确认卡/时间线/预览不含内部措
 			expect(alert.payload.title).not.toMatch(INTERNAL_WORDING_RE)
 			expect(alert.payload.summary).toContain('资料员')
 			expect(alert.payload.summary).toContain('大纲')
-			expect(alert.payload.summary).toContain('画布')
 			expect(alert.payload.summary).not.toMatch(INTERNAL_WORDING_RE)
 			scanAll('确认告警', [alert.payload])
 
@@ -381,7 +380,7 @@ describe('agent-crew 创作者文案：确认卡/时间线/预览不含内部措
 			expect(nextAlert.payload.summary).not.toMatch(INTERNAL_WORDING_RE)
 			expect(nextAlert.payload.title).not.toMatch(INTERNAL_WORDING_RE)
 
-			// 面向模型的确认注记：时间线只显示「已确认」摘要，不显示括号注记原文
+			// 面向模型的确认注记不进时间线：同意已写在原卡片上
 			const producerAfter = await call('session.get', {
 				workId: FIXED_WORK_ID,
 				sessionId: producer.sessionId,
@@ -389,8 +388,8 @@ describe('agent-crew 创作者文案：确认卡/时间线/预览不含内部措
 			const noteEntry = producerAfter.entries
 				.filter((entry) => entry.messageRole === 'user')
 				.at(-1)
-			expect(noteEntry?.text).toContain('已确认')
-			expect(noteEntry?.text).not.toContain('[创作者已确认')
+			expect(noteEntry).toBeDefined()
+			expect(noteEntry?.text).toBeUndefined()
 			const sessionsAfter = await call('session.list', {
 				workId: FIXED_WORK_ID,
 			})

@@ -24,6 +24,7 @@ import {
 	type ImageConfig,
 	imageError,
 	imageHttpStatus,
+	refusedImageStatus,
 	safeImageRequestNumber,
 	temporaryImageFailure,
 } from './error'
@@ -108,6 +109,8 @@ export function imageBatchCost(
 	}
 	return null
 }
+
+class EmptyImageResponse extends Error {}
 
 export function imageRenderer(
 	config: ImageConfig,
@@ -281,7 +284,7 @@ function imageRequest(
 			const attempt = dispatches ? `已发送 ${dispatches} 次。` : ''
 			const next =
 				resultUnknown && (stage === 'request' || stage === 'response')
-					? '请先核对服务商记录。'
+					? '重新画会再发一次请求。'
 					: ''
 			const message =
 				stage === 'download'
@@ -289,7 +292,9 @@ function imageRequest(
 					: stage === 'checkpoint'
 						? '图片已返回，但保存本地交付凭据失败。'
 						: stage === 'response' && failure.code === 'internal'
-							? '图片服务已响应，但响应为空或无法解析，未取得可交付图片。'
+							? error instanceof EmptyImageResponse
+								? '图片服务答复了，但没有给出图片。'
+								: '图片传到一半断了，没有收完整。'
 							: `${failure.message.replace(/。$/, '')}${http}。`
 			return {
 				code: stage === 'download' ? 'network' : failure.code,
@@ -379,7 +384,8 @@ function imageRequest(
 						: 2,
 			})
 			let retries = options.confirmedTransientRetries ?? 0
-			let retriedUncertain = false
+			let refusals = 0
+			let resent = false
 			let transientRetries =
 				refs.length && !options.requestKey ? transientParameterRetries : 0
 			// 下发语句从不携带流式参数，重载解析恒落在非流式的
@@ -424,13 +430,22 @@ function imageRequest(
 					// APIPromise 在构造时就发出请求，拒绝只在兑现时抛出；必须在循环
 					// 内兑现一次，参数抖动重试才有机会拦截本次失败。成功后外层复用
 					// 同一 promise，不会重复下发。
-					await generation.asResponse()
+					const raw = await generation.asResponse()
+					generationSucceeded = raw.ok
+					stage = 'response'
+					providerRef = raw.headers.get('x-request-id')
+					const body = await generation
+					// 服务答复了却没给图，和断线一样补发一次。
+					if (!body?.data?.some((d) => d.b64_json || d.url || 'error' in d))
+						throw new EmptyImageResponse()
+					if (providerRef) options.onAccepted?.(providerRef)
 					break
 				} catch (error) {
 					if (replay.failure || budgetRefusal) throw error
 					const status = imageHttpStatus(error)
 					const failure = imageError(error, capability)
-					const refused = status === 429 && failure.code === 'network'
+					const refused =
+						refusedImageStatus(status) && failure.code === 'network'
 					if (refused) {
 						options.onRefusal?.()
 						receipt?.({ imageCount: 0 })
@@ -438,10 +453,11 @@ function imageRequest(
 					signal?.throwIfAborted()
 					const uncertain =
 						dispatches > beforeDispatch &&
-						!retriedUncertain &&
 						options.onUncertainRetry &&
-						failure.code === 'network' &&
-						temporaryImageFailure(error)
+						// 答复了却没有图，多半再发也一样，只补一次；传到一半断了照常重发。
+						(stage === 'response'
+							? !resent || !(error instanceof EmptyImageResponse)
+							: failure.code === 'network' && temporaryImageFailure(error))
 					if (retries > 0 && (refused || uncertain)) {
 						retries--
 						const retryAfter =
@@ -451,22 +467,26 @@ function imageRequest(
 						await delay(
 							retryAfter > 0 && Number.isFinite(retryAfter)
 								? retryAfter * 1000
-								: 500,
+								: refused || resent
+									? // 限流和故障多按分钟计，没给等待时间时逐次拉长。
+										5000 * 3 ** refusals++
+									: 500,
 							undefined,
 							{ signal },
 						)
 						signal?.throwIfAborted()
 						if (uncertain && options.onUncertainRetry) {
-							retriedUncertain = true
+							resent = true
 							requestKey = options.onUncertainRetry(
-								diagnose(error, failure, false).message +
-									'原请求可能已受理或计费，已补发。',
+								diagnose(error, failure, false).message + '已自动补发。',
 							)
 						} else if (options.onRefusedRetry) {
 							requestKey = options.onRefusedRetry(
 								diagnose(error, failure, false).message,
 							)
 						}
+						stage = 'request'
+						generationSucceeded = false
 						continue
 					}
 					if (
@@ -480,11 +500,6 @@ function imageRequest(
 					await delay(500, undefined, { signal })
 				}
 			}
-			const raw = await generation.asResponse()
-			generationSucceeded = raw.ok
-			stage = 'response'
-			providerRef = raw.headers.get('x-request-id')
-			if (providerRef) options.onAccepted?.(providerRef)
 			const response = await generation
 			const image = response.data?.[0] as
 				| {
@@ -520,7 +535,7 @@ function imageRequest(
 				await options.checkpointUrl?.(image.url)
 				return await downloadImage(image.url)
 			}
-			throw new Error('Empty image response')
+			throw new EmptyImageResponse()
 		} catch (error) {
 			if (replay.failure) throw replay.failure
 			if (
@@ -544,7 +559,7 @@ function imageRequest(
 						(error instanceof OpenAI.APIConnectionError ||
 							status === 408 ||
 							status === 409 ||
-							(status ?? 0) >= 500)))
+							((status ?? 0) >= 500 && !refusedImageStatus(status)))))
 			const referenceModerated =
 				failure.code === 'moderation' &&
 				error instanceof OpenAI.APIError &&
@@ -555,7 +570,7 @@ function imageRequest(
 				error: diagnose(error, failure, doNotRegenerate),
 				...(doNotRegenerate && { doNotRegenerate: true }),
 				...(referenceModerated && { referenceModerated: true }),
-				...(status === 429 &&
+				...(refusedImageStatus(status) &&
 					failure.code === 'network' && { generationRefused: true }),
 			}
 		}

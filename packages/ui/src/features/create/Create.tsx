@@ -37,6 +37,7 @@ import {
 	Tile,
 	TileGrid,
 } from '../../kit'
+import type { LibrarySelection } from '../library'
 import { SeriesPicker, type Target } from '../series'
 import {
 	blank,
@@ -68,14 +69,18 @@ type ImportProgress = {
 	workId?: string
 }
 const progressKey = (join: string | null) => `${draftKey}.import.${join ?? ''}`
-type Navigation = { go: (path: string) => void; back: () => void }
+type Navigation = {
+	go: (path: string) => void
+	back: () => void
+	onSelectWork: (work: LibrarySelection) => void
+}
 
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? ''
 function initial(restore: boolean): Draft {
 	const saved = restore && sessionStorage.getItem(draftKey)
 	return saved ? JSON.parse(saved) : blank
 }
-export function Create({ go, back }: Navigation) {
+export function Create({ go, back, onSelectWork }: Navigation) {
 	const { t, i18n } = useTranslation('create')
 	const languageNames = new Intl.DisplayNames([i18n.language], {
 		type: 'language',
@@ -289,14 +294,15 @@ export function Create({ go, back }: Navigation) {
 			}
 			if (!id) return
 			remember({ ...attempt, workId: id })
-			await start(id, d.title.trim())
+			const work = await start(id, d.title.trim())
 			remember(undefined)
 			sessionStorage.removeItem(draftKey)
 			if (parsed)
 				void forget(parsed.parseRef).catch((error: unknown) => {
 					console.warn('Unable to release the import preview', error)
 				})
-			go('/')
+			onSelectWork(work)
+			go('/studio')
 		} catch (error) {
 			if (commandError.check(error) && error.code === 'cancelled') pause(true)
 			else
@@ -412,7 +418,8 @@ export function Create({ go, back }: Navigation) {
 																info.format === 'markdown'
 																	? 'Markdown'
 																	: info.format.toUpperCase(),
-																info.encoding.toUpperCase(),
+																info.encoding !== 'unicode' &&
+																	info.encoding.toUpperCase(),
 																/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/.test(
 																	info.language,
 																)

@@ -16,16 +16,18 @@ import {
 	calculateCost,
 	type ImageContent,
 	type Model,
+	normalizeContext,
 	type SimpleStreamOptions,
+	type TranscriptContext,
 	type Usage,
 } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/compat'
 import type { BoundTextModel } from '../models'
 import { AgentRuntimeError, classifyRuntimeError } from './errors.js'
 import {
-	createToolLoopGuard,
 	getStreamStallError,
 	type StallGuardOptions,
+	watchToolLoops,
 	wrapStreamWithStallGuard,
 } from './stall-guard.js'
 import { recoverTextStream } from './text-recovery.js'
@@ -38,6 +40,23 @@ export interface CoreStreamOptions {
 	headers?: Record<string, string | null>
 	samplingParams?: Record<string, unknown>
 	stallGuard?: StallGuardOptions | false
+}
+
+/** 多数接口的工具回执不带出错标记，只看文字，模型会把报错当成做完了。 */
+function markFailures(context: TranscriptContext): TranscriptContext {
+	if (!context.messages.some((m) => m.role === 'toolResult' && m.isError))
+		return context
+	return normalizeContext({
+		...context,
+		messages: context.messages.map((m) =>
+			m.role === 'toolResult' && m.isError
+				? {
+						...m,
+						content: [{ type: 'text', text: '【没有成功】' }, ...m.content],
+					}
+				: m,
+		),
+	})
 }
 
 export function createCoreStreamFn(options?: CoreStreamOptions): StreamFn {
@@ -66,7 +85,7 @@ export function createCoreStreamFn(options?: CoreStreamOptions): StreamFn {
 				? { samplingParams: mergedSamplingParams }
 				: {}),
 		}
-		return rawBase(model, context, mergedOptions)
+		return rawBase(model, markFailures(context), mergedOptions)
 	}
 
 	if (options?.stallGuard === false) {
@@ -235,10 +254,31 @@ export async function runCoreAgent(
 
 	const stallGuardConfig =
 		options.stallGuard === false ? undefined : options.stallGuard
-	const toolLoopGuard =
+	const loops =
 		options.stallGuard === false
 			? undefined
-			: createToolLoopGuard(options.stallGuard)
+			: watchToolLoops(
+					{
+						...stallGuardConfig,
+						onNudge(reason, message) {
+							stallNudges += 1
+							options.onStallNudge?.(reason)
+							stallGuardConfig?.onNudge?.(reason, message)
+						},
+					},
+					{
+						nudge: (text) =>
+							agent.steer({
+								role: 'user',
+								content: [{ type: 'text', text }],
+								timestamp: Date.now(),
+							}),
+						abort(error) {
+							stallAbortError = error
+							agent.abort()
+						},
+					},
+				)
 
 	let stallNudges = 0
 	let stallAbortError: AgentRuntimeError | undefined
@@ -280,49 +320,26 @@ export async function runCoreAgent(
 		convertToLlm: options.convertToLlm,
 		beforeToolCall: options.beforeToolCall,
 		afterToolCall:
-			toolLoopGuard || options.afterToolCall
+			loops || options.afterToolCall
 				? async (context, signal) => {
-						const callerResult = options.afterToolCall
-							? await options.afterToolCall(context, signal)
-							: undefined
-						if (!toolLoopGuard) {
-							return callerResult
-						}
-
-						const finalContent = callerResult?.content ?? context.result.content
-						const finalIsError = callerResult?.isError ?? context.isError
-						const resultText = extractTextFromToolContent(finalContent)
-						const decision = toolLoopGuard.recordToolCall({
-							toolName: context.toolCall.name,
-							args: context.args,
-							resultText,
-							isError: finalIsError,
-							turnKey: context.assistantMessage,
-						})
-
-						if (decision.action === 'nudge') {
-							stallNudges += 1
-							options.onStallNudge?.(decision.reason)
-							stallGuardConfig?.onNudge?.(decision.reason, decision.message)
-							agent.steer({
-								role: 'user',
-								content: [{ type: 'text', text: decision.message }],
-								timestamp: Date.now(),
-							})
-							return callerResult
-						}
-
-						if (decision.action === 'abort') {
-							stallAbortError = decision.error
-							stallGuardConfig?.onStall?.(decision.error)
-							agent.abort()
-							return { ...callerResult, terminate: true }
-						}
-
-						return callerResult
+						const callerResult = await options.afterToolCall?.(context, signal)
+						const aborted = loops?.record(
+							context.assistantMessage,
+							context.args,
+							{
+								toolCallId: context.toolCall.id,
+								toolName: context.toolCall.name,
+								content: callerResult?.content ?? context.result.content,
+								isError: callerResult?.isError ?? context.isError,
+							},
+						)
+						return aborted ? { ...callerResult, terminate: true } : callerResult
 					}
 				: undefined,
-		finishTurn: options.finishTurn,
+		finishTurn: (turn, signal) =>
+			loops?.finishTurn(turn)
+				? { action: 'end' }
+				: options.finishTurn?.(turn, signal),
 		prepareNextTurn: options.prepareNextTurn,
 		prepareNextTurnWithContext: options.prepareNextTurnWithContext,
 	})

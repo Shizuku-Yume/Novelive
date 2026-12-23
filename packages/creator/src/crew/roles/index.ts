@@ -15,7 +15,12 @@ import {
 	resolveCrewRoleModel,
 	type WorkRoleModelOverrides,
 } from './model-resolver'
-import { delegationPrompt, renderRolePrompt, showCardPrompt } from './prompts'
+import {
+	delegationPrompt,
+	renderRolePrompt,
+	requirementsPrompt,
+	showCardPrompt,
+} from './prompts'
 import {
 	formatMessageFocusContext,
 	getRoleDefinition,
@@ -37,6 +42,8 @@ export interface AssembleRoleSessionInput {
 	anchorId: string
 	context: Omit<CrewToolsetContext, 'role'>
 	promptVars?: Record<string, string | undefined>
+	/** 创作者写给整部作品的改编要求。 */
+	requirements?: string
 	focus?: MessageFocus | null
 	config?: CrewConfigLike
 	workModelOverrides?: WorkRoleModelOverrides
@@ -156,7 +163,10 @@ export function assembleRoleSession(
 		)
 		return {
 			systemPrompt:
-				prompt + delegationPrompt(input.role, tools) + showCardPrompt(tools),
+				prompt +
+				requirementsPrompt(input.requirements) +
+				delegationPrompt(input.role, tools) +
+				showCardPrompt(tools),
 			tools,
 		}
 	}

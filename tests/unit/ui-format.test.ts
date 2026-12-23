@@ -12,7 +12,6 @@ import {
 	humanizeSlug,
 } from '../../packages/ui/src/format/asset'
 import {
-	chapterNumberLabel,
 	formatChapterLabel,
 	formatChapterLabelFor,
 	formatChapterNumeral,
@@ -65,13 +64,6 @@ describe('chapter labels', () => {
 		// 标题与生成前缀相同也直接返回，不出现「第 2 章 · 第 2 章」
 		expect(formatChapterLabel({ index: 2, title: '第 2 章' })).toBe('第 2 章')
 	})
-	it('只省略与目录顺位相同的原题章号，调序后保留两者', () => {
-		expect(chapterNumberLabel('第十二章 风雪', '12')).toBe('')
-		expect(chapterNumberLabel('第十二章 风雪', '04')).toBe('04')
-		expect(chapterNumberLabel('Chapter 3', '03')).toBe('')
-		expect(chapterNumberLabel('Chapter 3', '01')).toBe('01')
-	})
-
 	it('falls back to the ordinal when the title is missing', () => {
 		expect(formatChapterLabel({ index: 3 })).toBe('第 3 章')
 		expect(formatChapterLabel({ index: 3, title: '  ' })).toBe('第 3 章')

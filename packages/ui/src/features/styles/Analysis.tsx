@@ -42,7 +42,7 @@ export function Analysis({
 	const done = steps.filter((x) => x.state === 'done').length
 	const failed = steps.find((x) => x.state === 'failed')
 	const hasImages = style.references.some((r) => r.origin === 'original')
-	const ready = style.references.some((r) => r.sampleStatus === 'confirmed')
+	const ready = style.status === 'ready'
 	const unknown = failed?.error === uncertainSample
 	const toggle = () =>
 		void run(async () => {
@@ -62,8 +62,8 @@ export function Analysis({
 					{t('画风分析')} · {done} / {steps.length}
 				</h3>
 				{done === 3 ? (
-					<StatusWord tone={ready ? 'success' : 'warning'}>
-						{ready ? t('分析完成') : t('请至少确认一张样本，再确认入库。')}
+					<StatusWord tone="success">
+						{ready ? t('分析完成') : t('去掉不像的样本，留下的一起入库')}
 					</StatusWord>
 				) : (
 					<Button
@@ -342,12 +342,12 @@ export function Samples({
 		fill: t('补画角色'),
 		adopted: t('作品定稿'),
 	}
-	const decide = (id: string, keep: boolean) =>
+	const discard = (id: string) =>
 		void run(() =>
 			call('styleLibrary.confirmSamples', {
 				styleId: style.id,
-				keep: keep ? [id] : [],
-				discard: keep ? [] : [id],
+				keep: [],
+				discard: [id],
 			}),
 		)
 	if (!samples.length)
@@ -355,7 +355,7 @@ export function Samples({
 			<EmptyState
 				icon={Images}
 				title={t('还没有样本')}
-				text={t('先在参考图页完成分析，再逐张确认或弃用样本。')}
+				text={t('分析参考图后，样本会一张张出现在这里。')}
 			/>
 		)
 	return (
@@ -364,7 +364,6 @@ export function Samples({
 				const origin = style.references.find(
 					(o) => o.id === r.sourceReferenceId,
 				)
-				const confirmed = r.sampleStatus === 'confirmed'
 				return (
 					<div className={s.tight} key={r.id}>
 						<Picture
@@ -389,27 +388,14 @@ export function Samples({
 									</Button>
 								)}
 							</div>
-							<div className={s.wrap}>
-								{confirmed ? (
-									<StatusWord tone="success">{t('已确认')}</StatusWord>
-								) : (
-									<Button
-										size="sm"
-										disabled={locked || busy}
-										onClick={() => decide(r.id, true)}
-									>
-										{t('确认')}
-									</Button>
-								)}
-								<Button
-									size="sm"
-									variant="ghost"
-									disabled={locked || busy}
-									onClick={() => decide(r.id, false)}
-								>
-									{t('弃用')}
-								</Button>
-							</div>
+							<Button
+								size="sm"
+								variant="ghost"
+								disabled={locked || busy}
+								onClick={() => discard(r.id)}
+							>
+								{t('弃用')}
+							</Button>
 						</div>
 					</div>
 				)

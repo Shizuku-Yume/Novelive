@@ -69,15 +69,15 @@ test('G4 78 · 从书库指定首章，跨章去剧本后回到原场原句', as
 				exact: true,
 			})
 			await nextLine('清晨的阳光')
-			await verifyPosition(mainline, '“我们出发吧。”')
+			await verifyPosition(mainline, '我们出发吧。')
 			await button('去剧本').click()
 			await expect(script).toContainText(second.chapter.title)
-			await expect(scriptLine).toHaveValue('“我们出发吧。”')
+			await expect(scriptLine).toHaveValue('我们出发吧。')
 			await expect
 				.poll(() => page.evaluate(() => window.history.state.usr.position))
 				.toEqual(mainline)
 			await script.getByRole('button', { name: '返回', exact: true }).click()
-			await verifyPosition(mainline, '“我们出发吧。”')
+			await verifyPosition(mainline, '我们出发吧。')
 
 			// 重读不是主线：退回首章第二句后，返回必须恢复该句而不回写第二章的进度。
 			await button('章节').click()
@@ -90,12 +90,12 @@ test('G4 78 · 从书库指定首章，跨章去剧本后回到原场原句', as
 				sceneId: first.chapter.sceneIds[0],
 				sentenceId: '0002',
 			}
-			await verifyPosition(reread, '“你终于来了。”')
+			await verifyPosition(reread, '你终于来了。')
 			await button('去剧本').click()
 			await expect(script).toContainText(first.chapter.title)
-			await expect(scriptLine).toHaveValue('“你终于来了。”')
+			await expect(scriptLine).toHaveValue('你终于来了。')
 			await page.keyboard.press('Escape')
-			await verifyPosition(reread, '“你终于来了。”')
+			await verifyPosition(reread, '你终于来了。')
 			await expect(player).toHaveAttribute('data-mode', 'reread')
 		},
 		undefined,

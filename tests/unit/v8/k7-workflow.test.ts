@@ -9,6 +9,7 @@ import type {
 	CommandOutput,
 	EventEnvelope,
 } from '../../../packages/creator/src/contract'
+import { writePreferences } from '../../../packages/creator/src/domain/settings'
 import { createTestCipher } from '../../fixtures/test-cipher'
 
 async function hostTest(run: (ctx: ReturnType<typeof setup>) => Promise<void>) {
@@ -71,7 +72,7 @@ import {
 	readyOutline,
 	replayScenario,
 } from '../../fixtures/crew-decisions'
-import { kernelSseTurn, textSse } from '../../fixtures/kernel-sse'
+import { kernelSse, kernelSseTurn, textSse } from '../../fixtures/kernel-sse'
 import { journeyEpub } from '../../fixtures/source/polish-journey'
 import {
 	chapterId,
@@ -615,15 +616,27 @@ for (const verdict of ['missing', 'revise', 'pass', '补交'] as const)
 						s.stepId === 'chapter_review' ? { ...review, maxRetries: 0 } : s,
 					),
 				)
+				writePreferences(p, workId, {
+					writerOverride: {
+						style: '',
+						constraints: '',
+						replacements: [
+							{ find: '细雨', replace: '雨丝' },
+							{ find: '夜', replace: '晚', enabled: false },
+						],
+					},
+				})
 				await start(h)
 				const input = h.requests.filter((raw) =>
-					lastText(raw).includes('第 1 轮审校'),
+					lastText(raw).includes('请审校章节'),
 				)
-				const approved = verdict === 'pass' || verdict === '补交'
+				// 审稿知道哪些写法是创作者要的，才不会当成错字改回去。
+				expect(lastText(input[0])).toContain('「细雨」→「雨丝」')
+				expect(lastText(input[0])).not.toContain('「夜」')
+				const approved = verdict !== 'missing'
 				expect(input).toHaveLength(approved ? 2 : 1)
-				expect(lastText(input[0])).toContain('计划共 1 轮')
 				expect(status(p, 'chapter_review')).toBe(
-					approved ? 'completed' : verdict === 'revise' ? 'waiting' : 'failed',
+					approved ? 'completed' : 'failed',
 				)
 				expect(p.store.getChapter(workId, chapterId)?.published).toBe(approved)
 			},
@@ -633,13 +646,13 @@ for (const verdict of ['missing', 'revise', 'pass', '补交'] as const)
 					if (
 						verdict === '补交'
 							? prompt.includes('调用 review_submit 补交')
-							: prompt.includes('轮审校') && verdict !== 'missing'
+							: prompt.includes('请审校章节') && verdict !== 'missing'
 					)
 						return kernelSseTurn('核实本章。', [
 							{
 								name: 'review_submit',
 								args: {
-									chapterId: prompt.includes('ch-2') ? 'ch-2' : chapterId,
+									chapterId: prompt.includes('（ch-2）') ? 'ch-2' : chapterId,
 									verdict: verdict === '补交' ? 'pass' : verdict,
 									summary: '已与原文核对。',
 									issues: [],
@@ -822,7 +835,7 @@ for (const valid of [false, true] as const)
 								{
 									name: 'review_submit',
 									args: {
-										chapterId: all.includes('ch-2') ? 'ch-2' : chapterId,
+										chapterId: all.includes('（ch-2）') ? 'ch-2' : chapterId,
 										verdict: 'pass',
 										summary: '已核对原文与剧本。',
 										issues: [],
@@ -869,9 +882,13 @@ it('W3/W4 · 二审仍退回，接受现稿发布；试玩意见只返修本章�
 				target: { chapterId },
 			})
 			const writes = () =>
-				h.requests.filter((raw) =>
-					String(JSON.parse(raw).messages[0].content).includes('Writer）'),
-				)
+				h.requests.filter((raw) => {
+					const { messages } = JSON.parse(raw)
+					return (
+						String(messages[0].content).includes('Writer）') &&
+						messages.at(-1).role !== 'tool'
+					)
+				})
 			expect(writes()).toHaveLength(2)
 			await h.call('session.proposal.resolve', bindDecision(adjudication))
 			await h.idle()
@@ -924,11 +941,20 @@ it('W3/W4 · 二审仍退回，接受现稿发布；试玩意见只返修本章�
 					const system = String(messages[0].content)
 					if (system.includes('Writer notes'))
 						return textSse('备料：庭院只留清晰的声音。')
-					if (system.includes('Writer）'))
-						return textSse(
-							`scene 雨中庭院\nsource p0001-p0001\n\n: ${['雨落下。', '风起了。', '传来钟声。'][drafts++]} #ac01`,
-						)
-					if (lastText(raw).includes('轮审校')) {
+					if (system.includes('Writer）')) {
+						if (messages.at(-1).role === 'tool') return textSse('已改好。')
+						const line = `: ${['雨落下。', '风起了。', '传来钟声。'][drafts++]}`
+						const id = lastText(raw).match(/--- 场景 ([0-9a-f]{8})/u)?.[1]
+						return id
+							? kernelSse('edit_scene', {
+									chapterId,
+									sceneId: id,
+									mode: 'replace_lines',
+									edits: [{ lineId: 'ac01', newLine: line }],
+								})
+							: textSse(`scene 雨中庭院\nsource p0001-p0001\n\n${line} #ac01`)
+					}
+					if (lastText(raw).includes('请审校章节')) {
 						const verdict = ++rounds <= 2 ? 'revise' : 'pass'
 						return kernelSseTurn('核实本章。', [
 							{
@@ -937,7 +963,17 @@ it('W3/W4 · 二审仍退回，接受现稿发布；试玩意见只返修本章�
 									chapterId,
 									verdict,
 									summary: '核对庭院里的声音。',
-									issues: [],
+									issues:
+										verdict === 'pass'
+											? []
+											: [
+													{
+														category: 'fidelity',
+														severity: 'critical',
+														description: '钟声与原文相反。',
+														suggestion: '按原文改。',
+													},
+												],
 								},
 							},
 						])

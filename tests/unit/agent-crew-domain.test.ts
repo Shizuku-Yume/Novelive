@@ -900,7 +900,7 @@ describe('agent-crew domain layer', () => {
 				producerEntries.some(
 					(e) => e.kind === 'sync' && e.content.kind === 'bible_edit',
 				),
-			).toBe(true)
+			).toBe(false)
 
 			const timelineResult = await applyManualBibleEdit(project, {
 				target: { volumeId: VOLUME_ID, workId: WORK_ID },
@@ -1112,7 +1112,7 @@ describe('agent-crew domain layer', () => {
 				producerSyncs.some(
 					(e) => e.kind === 'sync' && e.content.kind === 'asset_replaced',
 				),
-			).toBe(true)
+			).toBe(false)
 
 			let corruptErr: unknown
 			try {

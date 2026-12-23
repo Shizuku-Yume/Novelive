@@ -13,6 +13,7 @@ import type {
 	GlossaryEntry,
 	ResolvedBible,
 } from '../../../domain/bible'
+import { BIBLE_FIELD_LABELS } from './errors'
 import type { BibleToolsContext } from './types'
 
 export interface EntryLabelResolvers {
@@ -97,6 +98,54 @@ export function entrySummaryText(
 				.filter(Boolean)
 				.join('；')
 		}
+	}
+}
+
+// 编号、引用和程序写入的标注创作者看不懂，不列进改动对照。
+const HIDDEN_FIELDS = new Set([
+	'id',
+	'status',
+	'references',
+	'evidence',
+	'sources',
+	'origin',
+])
+
+function fieldText(value: unknown): string {
+	if (typeof value === 'boolean') return value ? '是' : '否'
+	if (typeof value !== 'object' || value === null) return String(value ?? '')
+	if (Array.isArray(value))
+		return value.map(fieldText).filter(Boolean).join('；')
+	return Object.entries(value)
+		.filter(([key]) => !HIDDEN_FIELDS.has(key))
+		.map(([, item]) => fieldText(item))
+		.filter(Boolean)
+		.join('，')
+}
+
+/** 条目改动对照：只列真正变了的字段。 */
+export function entryChange(
+	label: string,
+	previous: object | undefined,
+	next: object,
+) {
+	const old = Object.fromEntries(Object.entries(previous ?? {}))
+	const fresh = Object.fromEntries(Object.entries(next))
+	const before = [label]
+	const after = [label]
+	for (const key of new Set([...Object.keys(old), ...Object.keys(fresh)])) {
+		const name = BIBLE_FIELD_LABELS[key]
+		if (!name || HIDDEN_FIELDS.has(key)) continue
+		const was = fieldText(old[key])
+		const now = fieldText(fresh[key])
+		if (was === now) continue
+		if (was) before.push(`${name}：${was}`)
+		if (now) after.push(`${name}：${now}`)
+	}
+	return {
+		kind: 'text' as const,
+		before: before.length > 1 ? before.join('\n') : '',
+		after: after.join('\n'),
 	}
 }
 

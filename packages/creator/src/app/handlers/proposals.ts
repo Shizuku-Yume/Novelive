@@ -63,7 +63,8 @@ export function recordProposal(
 			origin: 'pipeline',
 			content: {
 				format: 'pi-message-v1',
-				displaySummary: rejection ?? summary,
+				// 同意已写在原卡片上，这条只告诉模型。
+				...(rejection ? { displaySummary: rejection } : { silent: true }),
 				message: {
 					role: 'user',
 					timestamp: Date.now(),
@@ -74,7 +75,7 @@ export function recordProposal(
 								rejection ??
 								'[创作者已确认执行「' +
 									sanitizeCardText(label) +
-									'」]\\n' +
+									'」]\n' +
 									summary,
 						},
 					],

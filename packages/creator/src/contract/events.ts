@@ -24,6 +24,7 @@ import { itemEventSchemas } from './items'
 import { libraryEventSchemas } from './library'
 import { queueEventSchemas } from './queue'
 import { sessionEventSchemas } from './sessions'
+import { storyEventSchemas } from './story'
 import { styleLibraryEventSchemas } from './style-library'
 import { usageEventSchemas } from './usage'
 
@@ -145,6 +146,7 @@ export const CONTRACT_EVENT_MODULES = [
 	{ capability: 'crew', events: crewEventSchemas },
 	{ capability: 'sessions', events: sessionEventSchemas },
 	{ capability: 'assets', events: assetEventSchemas },
+	{ capability: 'story', events: storyEventSchemas },
 ] as const satisfies readonly CapabilityEventModule[]
 
 const composedEvents = composeEventRegistry(CONTRACT_EVENT_MODULES)

@@ -13,7 +13,8 @@ export const ART_SPRITE_LIGHTING =
 const KIND_DESCRIPTIONS: Record<ArtPromptInput['kind'], string> = {
 	character: 'Draw a costume base sprite.',
 	expression: '',
-	location: 'Draw a location base background.',
+	location:
+		'Draw a location base background: the place itself, unoccupied, as a stage for characters added later.',
 	cg: 'Draw a full scene illustration.',
 	variant: 'Edit only the specified conditions in the base background.',
 	'main-visual':
@@ -71,7 +72,9 @@ export function buildColorLock(character: Character): string {
 	if (!color) {
 		return ''
 	}
-	return [color.hair, color.eyes, color.clothing].filter(Boolean).join(', ')
+	return [color.hair, color.eyes, color.clothing]
+		.filter((value) => value && !/未明确|未知|不明|未提及/.test(value))
+		.join(', ')
 }
 
 export function compileArtPrompt(input: ArtPromptInput): string {
@@ -92,6 +95,24 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 	].filter(Boolean)
 	const content = slotParts.join(' ')
 	const feedback = input.retryNote?.trim() ?? ''
+
+	if (input.change) {
+		const others = input.references.flatMap(({ role, label }, index) =>
+			role === 'base'
+				? []
+				: [`Image ${index + firstReference} is the ${label}.`],
+		)
+		const base =
+			input.references.findIndex(({ role }) => role === 'base') + firstReference
+		return [
+			`Edit Image ${base}. Change only this: ${input.change.trim()}`,
+			...others,
+			feedback,
+			`Everything else stays exactly as it is in Image ${base}: the same faces, hairstyles, clothing, accessories, pose, position, scale, framing, colors, shading and linework${spriteLight ? ', and the same transparent background' : ''}. Do not add or remove anything else.`,
+		]
+			.filter(Boolean)
+			.join(' ')
+	}
 
 	if (input.kind === 'expression') {
 		const cue =
@@ -118,11 +139,12 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 		styleIndices.length === 1
 			? `Image ${styleIndices[0]}`
 			: `Images ${styleIndices[0]}–${styleIndices.at(-1)}`
-	const subjectRule =
-		input.kind === 'character' &&
-		input.references.some(({ role }) => role === 'identity')
+	const identity = input.references.some(({ role }) => role === 'identity')
+	const subjectRule = identity
+		? input.kind === 'character'
 			? 'Use the character description and identity reference for the subject, never the style reference. Compose a pose from the brief, not the style reference’s pose or silhouette.'
-			: `Do not copy the people in ${styleIndices.length === 1 ? 'it' : 'them'}: face, hairstyle, hair and eye color, outfit and accessories come only from the description below.`
+			: 'Every named character keeps the face, hairstyle, colors and outfit of their own design reference; never take them from the people in the style references.'
+		: `Do not copy the people in ${styleIndices.length === 1 ? 'it' : 'them'}: face, hairstyle, hair and eye color, outfit and accessories come only from the description below.`
 	const declaration = styleIndices.length
 		? `${numbered} ${styleIndices.length === 1 ? 'is a style reference' : 'are style references'} only. Match how ${styleIndices.length === 1 ? 'it is' : 'they are'} drawn: line quality, coloring and shading method, brushwork, level of detail, lighting and overall color treatment, including whether ${styleIndices.length === 1 ? 'it is' : 'they are'} in color or monochrome. ${subjectRule}`
 		: ''
@@ -148,10 +170,14 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 			: []
 	const framing =
 		input.kind === 'character'
-			? `Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees. ${ART_SPRITE_MARGINS} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
+			? `${
+					(characters[0]?.stature ?? 1) < 0.5
+						? 'Center the whole body of this small character, from the top of the head to the feet or tail; nothing is cut by any edge.'
+						: 'Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees.'
+				} ${ART_SPRITE_MARGINS} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
 			: input.kind === 'variant'
 				? `Keep everything else aligned to Image ${firstReference}: ${keep.join('；')}.`
-				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right.${input.kind === 'location' ? ' Show an empty scene without people.' : ''}`
+				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right. The scene fills the canvas to every edge like a film frame; page borders, corner flowers, emblems and lettering on reference pages belong to the print layout and stay out.${input.kind === 'location' ? ' Show an empty scene without people.' : ''}`
 	const suffix = styleIndices.length
 		? ART_FINISH_SENTENCE.replaceAll('Image 1', numbered)
 		: ART_FINISH_SENTENCE.replace(' of Image 1', '').replace(

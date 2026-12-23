@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import type { OutlineSelection } from '../../contract/outline'
 import type { ObjectRef } from '../../contract/refs'
@@ -146,6 +147,8 @@ export async function prepareOutline(
 	const bases = validateBases(project, workId, selection)
 	const { volumes, works } = await catalog(project)
 	const initialVolumes = structuredClone(volumes)
+	const series = await project.readOptional(projectFiles.series)
+	const initialSeries = structuredClone(series)
 	const files = new Map<string, string | null>()
 	const plans = new Map<string, OutlinePlan>()
 	const queued: TaskExecution[] = []
@@ -169,8 +172,15 @@ export async function prepareOutline(
 		const plan = planFor(edit.workId)
 		const title = edit.title.trim()
 		if (!title) outlineConflict('目录标题不能为空。')
-		if (edit.kind === 'work') plan.title = title
-		else if (edit.kind === 'chapter') {
+		if (edit.kind === 'work') {
+			// 整个工程只有这一本时，系列、卷、章里沿用旧书名的跟着一起改。
+			if (works.length === 1) {
+				for (const named of [...volumes, ...plan.after])
+					if (named.title === plan.title) named.title = title
+				if (series?.title === plan.title) series.title = title
+			}
+			plan.title = title
+		} else if (edit.kind === 'chapter') {
 			const target =
 				plan.after.find((c) => c.chapterId === edit.id) ??
 				outlineConflict('找不到指定章节。')
@@ -291,13 +301,10 @@ export async function prepareOutline(
 			}),
 		)
 	}
-	if (selection.moves?.some((m) => m.kind === 'volume') && plans.size) {
-		const series = await project.read(projectFiles.series)
-		files.set(
-			projectFiles.series.path,
-			document({ ...series, volumeIds: roots.map((v) => v.volumeId) }),
-		)
-	}
+	if (series && selection.moves?.some((m) => m.kind === 'volume') && plans.size)
+		series.volumeIds = roots.map((v) => v.volumeId)
+	if (series && !isDeepStrictEqual(series, initialSeries))
+		files.set(projectFiles.series.path, document(series))
 	return {
 		files,
 		plans,

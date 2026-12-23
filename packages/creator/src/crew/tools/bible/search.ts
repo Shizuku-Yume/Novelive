@@ -78,32 +78,38 @@ export function createBibleSearchTool(ctx: BibleToolsContext) {
 					.filter(Boolean)
 					.map((t) => t.toLocaleLowerCase())
 
-				const allHits: BibleSearchHit[] = []
+				const matched: { score: number; hit: BibleSearchHit }[] = []
 				for (const col of targetCollections) {
 					const entries = getCollectionArray(resolved, col)
 					for (const item of entries) {
 						const haystack = collectSearchText(col, item)
-						if (terms.length > 0 && !terms.every((t) => haystack.includes(t))) {
-							continue
-						}
-						allHits.push({
-							collection: col,
-							id: item.id,
-							provenance: resolved.provenance[col][item.id] ?? 'work',
-							label: entryDisplayLabel(
-								col,
-								item,
-								entryLabelResolvers(ctx, resolved),
-							),
-							summary: entrySummaryText(col, item),
-							entry:
-								col === 'glossary'
-									? normalizeGlossaryView(item as GlossaryEntry)
-									: item,
+						const score = terms.filter((t) => haystack.includes(t)).length
+						if (terms.length > 0 && !score) continue
+						matched.push({
+							score,
+							hit: {
+								collection: col,
+								id: item.id,
+								provenance: resolved.provenance[col][item.id] ?? 'work',
+								label: entryDisplayLabel(
+									col,
+									item,
+									entryLabelResolvers(ctx, resolved),
+								),
+								summary: entrySummaryText(col, item),
+								entry:
+									col === 'glossary'
+										? normalizeGlossaryView(item as GlossaryEntry)
+										: item,
+							},
 						})
 					}
 				}
 
+				// 一次查几个词时，命中越多的排越前，不要求全部命中。
+				const allHits = matched
+					.sort((a, b) => b.score - a.score)
+					.map((m) => m.hit)
 				const hits = allHits.slice(0, limit)
 				const text =
 					hits.length === 0

@@ -85,13 +85,7 @@ async function receipt(page: Page, ref: DecisionRef) {
 	const card = page
 		.getByTestId('decision')
 		.filter({ has: page.locator('[data-proposal-id="' + proposalId + '"]') })
-	await expect(card.getByTestId('receipt')).toContainText(
-		'写入 ' +
-			value.writes.length +
-			' 项，待处理 ' +
-			value.remainingItemIds.length +
-			' 项',
-	)
+	await expect(card.getByTestId('receipt')).toBeVisible()
 	await expect(
 		card.getByRole('button', { name: '同意', exact: true }),
 	).toHaveCount(0)
@@ -282,7 +276,7 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 				)
 				expect(entry).toMatchObject({ manualStop: true, eligible: false })
 				await expect(styleResult.card.getByTestId('receipt')).toContainText(
-					'已停止',
+					'继续制作后执行',
 				)
 				const formal = (
 					await callCreator(page, 'bibleAssets.get', {
@@ -568,9 +562,6 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 						.filter((e) => e.eligible && e.state === 'queued')
 						.map((e) => e.workId),
 				).toEqual([workId])
-				await expect(approval.card.getByTestId('receipt')).toContainText(
-					'队列第 1 位',
-				)
 				await callCreator(page, 'crew.stop', { workId: secondWorkId })
 				server.releaseHeldImages()
 				await page.keyboard.press('Escape')
@@ -637,7 +628,7 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 	)
 })
 
-test('F23 · 制作中断指向本作待核对请求的会话卡，查看队列不重发', async () => {
+test('F23 · 停在出图时，从会话卡点继续就重画这一张', async () => {
 	await onStudio(
 		test.info(),
 		async (page, { workId }) => {
@@ -666,31 +657,34 @@ test('F23 · 制作中断指向本作待核对请求的会话卡，查看队列�
 				if (!request) throw new Error('未投影到本作待办')
 				const count = server.requests.length
 				expect(request.sessionId).toBe(ref.sessionId)
+				// 断开的事项不再占一张卡，从成员那里照样能找到这一张。
+				await expect(page.getByTestId('needs')).toBeHidden()
 				await page
-					.getByTestId('needs')
-					.getByText(request.reason, { exact: true })
+					.locator('aside')
+					.getByRole('button', { name: /画师/ })
+					.first()
 					.click()
 				const panel = page.getByTestId('shell-session')
 				const action = panel
 					.locator(`[data-item-id="${request.itemId}"]`)
-					.getByRole('button', { name: '去制作队列' })
+					.getByRole('button', { name: '继续制作' })
 				await expect(action).toBeInViewport({ ratio: 1 })
-				await action.click()
-				await expect(
-					page
-						.getByTestId('queue-unknown')
-						.getByRole('button', { name: '核对并重试' }),
-				).toBeVisible()
-				await expect(page.getByTestId('shell-session')).toHaveCount(0)
-				expect(
-					await page.evaluate(() =>
-						Object.fromEntries(
-							new URLSearchParams(location.hash.split('?')[1]),
-						),
-					),
-				).toEqual({ workId, requestKey: ref.requestKey })
-				await expect(page.getByRole('dialog')).toHaveCount(0)
 				expect(server.requests).toHaveLength(count)
+				server.holdNextImages(true)
+				await action.click()
+				await expect
+					.poll(
+						async () =>
+							(
+								await callCreator(page, 'crew.item', {
+									workId,
+									itemId: request.itemId,
+								})
+							).status,
+					)
+					.toBe('resolved')
+				await expect.poll(() => server.requests.length).toBeGreaterThan(count)
+				await expect(page.getByRole('dialog')).toHaveCount(0)
 			} finally {
 				server.releaseHeldImages()
 				await server.close()

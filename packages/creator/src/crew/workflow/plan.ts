@@ -1,3 +1,4 @@
+import { chapterHeading } from '../../domain/assets'
 import { latestGates } from '../../domain/gates'
 import type {
 	ChapterRecord,
@@ -462,16 +463,14 @@ export function buildGateSummary(input: {
 	chapter?: ChapterRecord
 }): string {
 	const { stepId, workTitle, volumeLabel, stepLabel, chapter } = input
-	const chapterPart = chapter
-		? `第 ${chapter.seq} 章「${chapter.title}」`
-		: '本章'
+	const chapterPart = chapter ? chapterHeading(chapter) : '本章'
 	switch (stepId) {
 		case 'outline':
-			return `资料员已整理好「${workTitle}」${volumeLabel}的分卷与章节大纲，请在画布里核对后继续。`
+			return `资料员已整理好「${workTitle}」${volumeLabel}的分卷与章节大纲，请核对后继续。`
 		case 'illustrations':
-			return `「${workTitle}」的原书插图已筛选完毕，请在画布里确认选用后继续。`
+			return `「${workTitle}」的原书插图已筛选完毕，请确认选用后继续。`
 		case 'first_chapter_visual':
-			return `画师已完成「${workTitle}」首章视觉与画风基准候选，请在画布里选定后继续。`
+			return `画师已完成「${workTitle}」首章视觉与画风基准候选，请选定后继续。`
 		case 'bible':
 			return `「${workTitle}」的设定集已整理更新，请核对后继续。`
 		case 'ch1_playtest':

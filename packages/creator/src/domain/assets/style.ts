@@ -1,4 +1,5 @@
 import { projectFiles, type Style, type Work } from '@novelive/format/model'
+import { originalPlates } from '../illustrations'
 import {
 	type AssetRecord,
 	type DomainProject,
@@ -58,7 +59,23 @@ export async function resolveWorkImageStyle(
 			)
 		selected = await read(project, scope, idea.styleId)
 	}
-	if (!selected) return style
+	if (!selected) {
+		if (style?.references?.length) return style
+		// 没选画风库：原书彩图定画法，没有彩图就跟已定稿的主视觉走。
+		const plates = await originalPlates(project, workId)
+		const main = primaryStyle(project, workId)?.currentContent
+		const references = plates.length
+			? plates.map((path) => ({ path, description: '原书彩图' }))
+			: main
+				? [{ path: main.path, description: '主视觉' }]
+				: undefined
+		if (!references) return style
+		return {
+			...(style ?? { id: 'work_style', status: 'confirmed', description: '' }),
+			...(plates.length ? { source: { kind: 'illustration' } } : {}),
+			references,
+		}
+	}
 	const references = [...(style?.references ?? [])]
 	const paths = new Set(references.map(({ path }) => path))
 	for (const { contentRef, assetType } of selected.samples) {

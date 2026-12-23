@@ -4,6 +4,7 @@ import {
 	type ALL_CREW_TOOL_NAMES,
 	ASSET_KIND_LABELS,
 	ASSET_STATUS_LABELS,
+	type AssetsAdoptDetails,
 	type BibleReadDetails,
 	type BibleResolveConflictDetails,
 	type BibleSearchDetails,
@@ -21,12 +22,14 @@ import {
 	SCOPE_LEVEL_LABELS,
 	type ScriptReadChapterDetails,
 	type ScriptReadContextDetails,
+	type ScriptSearchDetails,
 	type SourceEditVolumesDetails,
 	type SourceReadDetails,
 	type SourceReadNotesDetails,
 	type SourceScreenIllustrationsDetails,
 	type SourceSearchDetails,
 	stepLabel,
+	type TextReplaceDetails,
 	type UpdatePlanDetails,
 	type UpdateWorkSettingsDetails,
 	WORK_STATUS_LABELS,
@@ -36,11 +39,11 @@ import {
 } from '../../crew/tools'
 import {
 	type AssetCandidate,
-	assetCardLabel,
 	chapterDisplayLabel,
 	getAssetCandidate,
 	paragraphDisplayLabel,
 	sceneDisplayLabel,
+	workAssetLabel,
 } from '../../domain/assets'
 import type {
 	BibleCollectionName,
@@ -67,6 +70,7 @@ type Projection = (
 ) => Activity | undefined
 type Context = {
 	chapter: (id: string) => string
+	asset: (id: string) => string
 	image?: (row: Row, asset: AssetRecord | AssetCandidate) => void
 	candidate: (id: string) => AssetCandidate | undefined
 }
@@ -154,25 +158,23 @@ function illustrations(d: SourceScreenIllustrationsDetails, c: Context): View {
 			),
 		}
 	}
-	const item = d.updatedEntry
+	const updated = d.updated ?? []
 	return {
 		layout: 'changes',
-		title: item?.decision === 'reject' ? '已排除原作插图' : '已保留原作插图',
-		rows: item
-			? [
-					row(
-						labels[item.decision],
-						[
-							item.chapterId && c.chapter(item.chapterId),
-							item.category && categories[item.category],
-							d.targetEntityName,
-							item.note,
-						]
-							.filter(Boolean)
-							.join(' · '),
-					),
+		title: `筛选原作插图 · ${updated.length} 张${d.failedCount ? ` · ${d.failedCount} 张未保存` : ''}`,
+		rows: updated.map(({ entry, subjectNames }) =>
+			row(
+				labels[entry.decision],
+				[
+					entry.chapterId && c.chapter(entry.chapterId),
+					entry.category && categories[entry.category],
+					subjectNames.join('、'),
+					entry.note,
 				]
-			: [],
+					.filter(Boolean)
+					.join(' · '),
+			),
+		),
 	}
 }
 
@@ -242,7 +244,7 @@ function readBible(d: BibleReadDetails, c: Context): View {
 }
 
 type Assets = {
-	action: 'list' | 'search' | 'list_candidates' | 'list_styles'
+	action: 'list' | 'search' | 'look' | 'list_candidates' | 'list_styles'
 	styles?: CrewStyleSummary[]
 	assets: AssetRecord[]
 	candidates?: AssetCandidate[]
@@ -271,7 +273,7 @@ function assets(d: Assets, c: Context): View {
 	if (d.action === 'list_candidates') {
 		const rows = (d.candidates ?? []).map((candidate, i) => {
 			const result = row(
-				`候选图 ${i + 1} · ${assetCardLabel(candidate.assetId)}`,
+				`候选图 ${i + 1} · ${c.asset(candidate.assetId)}`,
 				candidate.inspectionSummary ?? '待核对',
 			)
 			c.image?.(result, candidate)
@@ -279,13 +281,13 @@ function assets(d: Assets, c: Context): View {
 		})
 		return {
 			layout: rows.length ? 'media' : 'list',
-			title: `待核对候选图 · ${rows.length} 张`,
+			title: `画过的候选图 · ${rows.length} 张`,
 			rows,
 		}
 	}
 	const rows = d.assets.map((asset) => {
 		const { metadata, kind } = asset
-		const name = assetCardLabel(asset.assetId)
+		const name = c.asset(asset.assetId)
 		const result = row(
 			`${name} · ${ASSET_KIND_LABELS[kind]}`,
 			[
@@ -303,7 +305,7 @@ function assets(d: Assets, c: Context): View {
 		if (!ids.has(match.id))
 			rows.push(
 				row(
-					assetCardLabel(match.id),
+					c.asset(match.id),
 					[
 						SCOPE_LEVEL_LABELS[match.provenance],
 						ASSET_KIND_LABELS[match.type],
@@ -314,6 +316,13 @@ function assets(d: Assets, c: Context): View {
 				),
 			)
 	}
+	for (const candidate of d.action === 'look' ? (d.candidates ?? []) : []) {
+		const result = row(`候选图 · ${c.asset(candidate.assetId)}`)
+		c.image?.(result, candidate)
+		rows.push(result)
+	}
+	if (d.action === 'look')
+		return { layout: 'media', title: `看图 · ${rows.length} 张`, rows }
 	return {
 		layout: d.assets.some((a) => a.currentContent) ? 'media' : 'list',
 		title: scope(
@@ -396,8 +405,11 @@ type Inspect = {
 	awaitingChoice?: boolean
 	placeholderGenerated?: boolean
 }
-function picture(d: Paint | Inspect, c: Context) {
-	const result = row(d.assetLabel ?? assetCardLabel(d.assetId))
+function picture(
+	d: { assetId: string; versionId?: string; assetLabel?: string },
+	c: Context,
+) {
+	const result = row(d.assetLabel ?? c.asset(d.assetId))
 	const candidate = d.versionId && c.candidate(d.versionId)
 	if (candidate && candidate.assetId === d.assetId) c.image?.(result, candidate)
 	return result
@@ -460,6 +472,8 @@ export const toolActivities = {
 				split_chapter: '拆分章节',
 				merge_chapters: '合并章节',
 				exclude_chapters: '排除章节',
+				skip_chapters: '不参与改编',
+				rename_chapters: '统一改章名',
 				reorder_chapters: '调整章节顺序',
 			} as Record<string, string>
 		)[d.action],
@@ -543,13 +557,29 @@ export const toolActivities = {
 				: [],
 		),
 	})),
+	script_search: adapt('read', (d: ScriptSearchDetails, c) => ({
+		layout: 'list',
+		title: scope('搜索剧本', d.total),
+		rows: d.hits.map((h) => row(c.chapter(h.chapterId), h.shown)),
+	})),
 	edit_scene: adapt('write', (d: EditSceneDetails, c) => ({
 		layout: 'changes',
 		title: `编辑场景 · ${d.chapterTitle ?? c.chapter(d.chapterId)}`,
+		position: { chapterId: d.chapterId, sceneId: d.sceneId },
 		rows: [
 			row(d.sceneLabel ?? sceneDisplayLabel(d.sceneId), d.summaryText),
 			...(d.warningMessages ?? []).map((w) => row('提醒', w)),
 		],
+	})),
+	text_replace: adapt('write', (d: TextReplaceDetails) => ({
+		layout: 'changes',
+		title: `「${d.find}」→「${d.replace}」`,
+		rows: d.count
+			? [
+					...d.chapters.map((c) => row(c.title, `${c.count} 处`)),
+					...d.entries.map((e) => row(e.name, e.collection)),
+				]
+			: [row('没有找到', d.find)],
 	})),
 	review_submit: adapt('write', (d: ReviewSubmitDetails) => ({
 		layout: 'report',
@@ -589,31 +619,44 @@ export const toolActivities = {
 				chapterId: string
 				sceneId: string
 				directivesApplied: number
+				sceneUpdated: boolean
+				/** 旧会话里一次只有一场，直接写在外层。 */
+				scenes?: {
+					sceneId: string
+					directivesApplied: number
+					sceneUpdated: boolean
+				}[]
 				plannedAssetIds: string[]
 				mergedExpressions: Record<string, string>
-				sceneUpdated: boolean
 			},
 			c,
 		) => ({
 			layout: 'changes',
 			title: `编排分镜 · ${c.chapter(d.chapterId)}`,
 			rows: [
-				row(
-					sceneDisplayLabel(d.sceneId),
-					d.sceneUpdated
-						? `已应用 ${d.directivesApplied} 条调度`
-						: '场景未变化',
-				),
-				...d.plannedAssetIds.map((id) => row('待绘制', assetCardLabel(id))),
-				...Object.entries(d.mergedExpressions).map(([from, to]) =>
+				...(d.scenes ?? [d]).map((s) =>
 					row(
-						'同义表情合并',
-						`${assetCardLabel(from)} → ${assetCardLabel(to)}`,
+						sceneDisplayLabel(s.sceneId),
+						s.sceneUpdated
+							? `已应用 ${s.directivesApplied} 条调度`
+							: '场景未变化',
 					),
+				),
+				...d.plannedAssetIds.map((id) => row('待绘制', c.asset(id))),
+				...Object.entries(d.mergedExpressions).map(([from, to]) =>
+					row('同义表情合并', `${c.asset(from)} → ${c.asset(to)}`),
 				),
 			],
 		}),
 	),
+	assets_adopt: adapt('write', (d: AssetsAdoptDetails, c) => ({
+		layout: 'media',
+		title: `${d.discarded ? '已放弃' : '已换上新图'} · ${c.asset(d.assetId)}`,
+		rows: [
+			picture(d, c),
+			...(d.staleAssetIds ?? []).map((id) => row('照旧图画的', c.asset(id))),
+		],
+	})),
 	art_paint: adapt('write', (d: Paint, c) => ({
 		layout: 'media',
 		title: d.checkPassed ? '候选图通过技术校验' : '候选图未通过技术校验',
@@ -673,8 +716,11 @@ export const toolActivities = {
 			pause: '已暂停制作',
 			resume: '已恢复制作',
 			set_priority: '已调整队列优先级',
+			approve: '已替你确认',
+			return: '已替你退回',
 		}[d.action],
 		rows: [
+			...(d.card ? [row('卡片', d.card)] : []),
 			...(d.work ? [row(d.work.title, WORK_STATUS_LABELS[d.work.status])] : []),
 			...(d.priority !== undefined ? [row('优先级', String(d.priority))] : []),
 			...(d.reason ? [row('原因', d.reason)] : []),
@@ -798,6 +844,7 @@ export function toolActivity(
 	if (!Object.hasOwn(toolActivities, name)) return
 	const view = toolActivities[name as keyof typeof toolActivities](details, {
 		chapter: (id) => chapterDisplayLabel(project, workId, id),
+		asset: (id) => workAssetLabel(project, workId, id),
 		candidate: (id) => getAssetCandidate(project, id),
 		image,
 	})

@@ -27,6 +27,8 @@
 	min-width: 0;
 }
 .paper {
+	/* 回到章首时保留面板的上内边距。 */
+	scroll-margin-top: var(--space-6);
 	display: grid;
 	grid-template-columns: max-content minmax(0, 1fr);
 	column-gap: var(--space-3);

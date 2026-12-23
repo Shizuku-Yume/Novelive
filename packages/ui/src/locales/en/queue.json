@@ -1,9 +1,6 @@
 {
 	"这条请求已不再待处理。": "This request is no longer pending.",
-	"请先核对服务商记录；确认重发可能重复计费。": "Check the provider history first. Confirming a resend may incur duplicate charges.",
 	"需要处理": "Needs attention",
-	"继续会保留已完成的工作，仅重发未交付的文字请求，可能产生额外用量。": "Completed work is kept. Only the undelivered text request is sent again, which may add usage.",
-	"继续文字请求": "Continue text request",
 	"{{published}} / {{total}} 章": "{{published}} / {{total}} chapters",
 	"书库": "Library",
 	"制作中": "In production",
@@ -36,18 +33,10 @@
 	"已让出制作槽，等待继续": "Slot released. Waiting to resume.",
 	"章节优先": "Chapter priority",
 	"优先顺序 {{order}}": "Priority {{order}}",
-	"第 {{number}} 次请求": "Request {{number}}",
-	"请求结果不明": "Request outcome unknown",
-	"核对并重试": "Check and retry",
-	"确认重试这次请求？": "Retry this request?",
-	"确认重试": "Confirm retry",
 	"中止当前制作，保留成果，原作品回到队列": "Stop the current work and return it to the queue, keeping completed results.",
-	"继续其他任务": "Resume other tasks",
 	"优先制作": "Prioritize",
 	"取消优先": "Remove priority",
-	"未找到原制作任务。确认后只解除这张图的重试限制，不会自动重发。再次绘制可能重复计费。": "The original production task was not found. Unlocking only allows a new attempt for this image. It will not be resent automatically. Generating it again may incur another charge.",
-	"核对并解锁": "Review and unlock",
-	"没有可查询的供应方凭据。重发请求可能重复计费。": "No provider receipt is available. Sending again may incur another charge.",
-	"确认解锁": "Unlock",
-	"确认解除这张图的重试限制？": "Allow another attempt for this image?"
+	"回复中断": "Reply interrupted",
+	"没有拿到结果": "No result received",
+	"继续这条回复": "Continue this reply"
 }

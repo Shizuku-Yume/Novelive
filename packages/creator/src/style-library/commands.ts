@@ -318,6 +318,8 @@ export function registerStyleLibraryCommands(
 						? { styleId, delivered, sample: true, confirmResend }
 						: undefined,
 				),
+			imageConcurrency: async () =>
+				(await config.resolveImageModel()).concurrency,
 			publish,
 			recordUsage,
 		}
@@ -439,11 +441,14 @@ export function registerStyleLibraryCommands(
 						code: 'invalid_state',
 						message: '分析还没有跑完，等三步全部完成后再确认入库',
 					}
-				if (blockers.includes('no_confirmed_sample'))
+				if (blockers.includes('no_sample'))
 					throw {
 						code: 'invalid_state',
-						message: '还没有确认任何样本，先在样本区挑出要保留的样本再确认入库',
+						message: '一张样本都没有留下，重新分析后再确认入库',
 					}
+				for (const reference of style.references)
+					if (reference.origin === 'sample')
+						reference.sampleStatus = 'confirmed'
 				if (input.generatedDescription !== undefined)
 					style.generatedDescription = input.generatedDescription
 				style.version += 1

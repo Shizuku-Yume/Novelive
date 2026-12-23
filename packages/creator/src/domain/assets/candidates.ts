@@ -364,6 +364,33 @@ export function rejectAssetCandidate(
 		.run(feedback, candidateId)
 }
 
+const FLAGGED = '监修未通过：'
+export function isFlagged({ inspectionSummary }: AssetCandidate) {
+	return inspectionSummary?.startsWith(FLAGGED) ?? false
+}
+
+/** 监修没有通过或没有给出结论的说明，创作者仍可选用。 */
+export const flaggedInspection = (reason: string) => FLAGGED + reason
+
+/** 监修退满次数后，把退回过的候选连同意见交给创作者选；创作者自己放弃的不再拿出来。 */
+export function offerRejectedCandidates(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+): boolean {
+	return (
+		project.database
+			.prepare(
+				`UPDATE asset_candidate AS c SET state = 'pending', inspection_summary = ? || inspection_summary
+		 WHERE work_id = ? AND asset_id = ? AND state = 'rejected'
+		 AND target_revision = (SELECT revision FROM asset WHERE work_id = c.work_id AND asset_id = c.asset_id)
+		 AND inspection_summary IS NOT NULL AND inspection_summary NOT LIKE '用户放弃%'
+		 AND EXISTS (SELECT 1 FROM asset_candidate_target t WHERE t.work_id = c.work_id AND t.group_id = c.group_id AND t.asset_id = c.asset_id AND t.decision = 'pending')`,
+			)
+			.run(FLAGGED, workId, assetId).changes > 0
+	)
+}
+
 // 用户放弃单张候选：只改这一张的状态和原因，文件、同组其他候选和目标决定都不动。
 export function rejectCandidateByUser(
 	project: DomainProject,

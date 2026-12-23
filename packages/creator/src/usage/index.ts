@@ -23,6 +23,7 @@ export { assetUsage, listUsage, workSpend } from './query.js'
 export {
 	beginCrewUsage,
 	clearUsageRecordedListener,
+	scopedUsage,
 	setUsageRecordedListener,
 } from './record.js'
 export type {

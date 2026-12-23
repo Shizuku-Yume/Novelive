@@ -267,6 +267,10 @@
 .sampleGroup {
 	min-width: 0;
 }
+.sample {
+	--tile-scene-w: min(100%, var(--reading-w-720));
+	--tile-scene-h: calc(var(--reading-w-720) * 9 / 16);
+}
 .samples {
 	gap: var(--space-4);
 	max-width: calc(var(--tile-scene-w) * 2 + var(--space-4));

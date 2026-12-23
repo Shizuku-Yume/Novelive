@@ -32,6 +32,7 @@ import {
 	useToast,
 	ZoomTile,
 } from '../../kit'
+import { refreshAssetCandidates } from '../candidates'
 import { Binding, configErrorLabel, RolePrompt } from '../settings'
 import { advanceActivity, type LiveActivity } from './activity-model'
 import { call, listen, openItems } from './api'
@@ -78,6 +79,12 @@ export function SessionsProvider({
 		},
 		[toast, go],
 	)
+	const { pathname } = useLocation()
+	useEffect(() => {
+		// 书库、设置这些页面不属于哪部作品，会话留着只会盖住右边的按钮。
+		if (/^\/(?:create|library|settings|styles|usage)?(?:\/|$)/.test(pathname))
+			setRequest(undefined)
+	}, [pathname])
 	const visible = request !== undefined
 	const { mounted } = usePresence(visible)
 	const shown = useRetained(request, visible)
@@ -263,15 +270,22 @@ function Panel({
 				if (status || done || entrySeq) refresh()
 			} else if (event.type === 'crew.queueChanged') refresh()
 			else if (
-				(event.type === 'crew.decisionChanged' ||
+				(event.type === 'asset.candidatesChanged' ||
+					event.type === 'crew.decisionChanged' ||
 					event.type === 'crew.itemsChanged' ||
 					event.type === 'workflow.assetChanged' ||
 					event.type === 'asset.changed' ||
 					event.type === 'crew.boardChanged' ||
 					event.type === 'crew.reworkChanged') &&
 				event.payload.workId === workId
-			)
+			) {
+				if (
+					event.type === 'asset.changed' ||
+					event.type === 'asset.candidatesChanged'
+				)
+					void refreshAssetCandidates(workId, event.payload.assetId)
 				refresh()
+			}
 		})
 		async function subscribe() {
 			// 相同目标重新打开时 Panel 不会重挂载，也要退出切换列表。

@@ -302,6 +302,7 @@ export async function sendAttempt(
 									cause: transportCause,
 								},
 								hasOutput,
+								aborted,
 							),
 						))
 					: undefined)

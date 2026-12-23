@@ -3,9 +3,11 @@ import { type ArtToolsContext, createArtTools } from './art'
 import { type BibleToolsContext, createBibleTools } from './bible'
 import { type CrewSyncToolsContext, createCrewSyncTools } from './crew-sync'
 import { createDelegateTool, type DelegateScope } from './delegate'
+import { createTextReplaceTool } from './replace'
 import { createReviewTools, type ReviewToolsContext } from './review'
 import { createRulesTools, type RulesToolsContext } from './rules'
 import { createScriptTools, type ScriptToolsContext } from './script'
+import { createScriptSearchTool } from './script-search'
 import { createShowCardTool } from './show-card'
 import { createSourceTools, type SourceToolsContext } from './source'
 import { createWorkflowTools, type WorkflowToolsContext } from './workflow'
@@ -16,15 +18,19 @@ export {
 	ASSET_STATUS_LABELS,
 	SCOPE_LEVEL_LABELS,
 } from './art/labels'
+export { chapterStagingReview } from './art/staging'
 export type { CrewStyleSummary } from './art/types'
 export * from './bible'
 export { COLLECTION_LABELS } from './bible/constants'
 export { entryDisplayLabel, entrySummaryText } from './bible/labels'
 export * from './crew-sync'
 export * from './delegate'
+export type { TextReplaceDetails } from './replace'
 export * from './review'
 export * from './rules'
 export * from './script'
+export { type SceneLineFix, saveLineFixes } from './script-edit'
+export type { ScriptSearchDetails } from './script-search'
 export * from './source'
 export * from './workflow'
 export { stepLabel, WORK_STATUS_LABELS } from './workflow/helpers'
@@ -60,10 +66,13 @@ export const ALL_CREW_TOOL_NAMES = [
 	'bible_resolve_conflict',
 	'script_read_chapter',
 	'script_read_context',
+	'script_search',
 	'edit_scene',
+	'text_replace',
 	'review_submit',
 	'review_return_to_writer',
 	'assets_read',
+	'assets_adopt',
 	'art_direct',
 	'art_paint',
 	'art_inspect',
@@ -90,6 +99,8 @@ export function createAllCrewTools(
 		...createSourceTools(ctx),
 		...createBibleTools(ctx),
 		...createScriptTools(ctx),
+		createScriptSearchTool(ctx),
+		createTextReplaceTool(ctx),
 		...createReviewTools(ctx),
 		...createArtTools(ctx),
 		...createWorkflowTools(ctx),

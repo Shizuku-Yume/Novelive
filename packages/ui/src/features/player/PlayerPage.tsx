@@ -29,6 +29,7 @@ import {
 	Hourglass,
 } from 'lucide-react'
 import {
+	type CSSProperties,
 	type RefObject,
 	useCallback,
 	useEffect,
@@ -39,7 +40,9 @@ import {
 	useState,
 } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { splitChapterTitle } from '../../format/chapter'
 import { useSessions } from '../sessions'
+import { ChapterTitle } from './ChapterTitle'
 import type { PlayerControlsController } from './controls/controller'
 import {
 	minimalControlsController,
@@ -152,6 +155,7 @@ function Playback({
 	const chapterOrder = useRef<string[]>([])
 	const sentenceOrder = useRef(new Map<string, number>())
 	const assetPaths = useRef(new Map<string, string>())
+	const assetStatures = useRef(new Map<string, number | undefined>())
 	const assetRevisions = useRef(new Map<string, number>())
 	const playerStage = useRef<{
 		key: string
@@ -182,8 +186,10 @@ function Playback({
 		mode: PlaybackMode
 		scenes: CompiledScene[]
 		paths: Map<string, string>
+		statures: Map<string, number | undefined>
 		speakerNames: Record<string, string>
 		customMarks: WorkSettings['customMarks']
+		accent?: string
 	}>()
 	const [workTitle, setWorkTitle] = useState<string>()
 
@@ -451,6 +457,7 @@ function Playback({
 					speakers,
 					speakerNames,
 					customMarks,
+					accent,
 					chapters,
 				} = loadedChapter
 				// 被超越的装载（更新的跳章已经开始）在编译前整体丢弃：
@@ -467,11 +474,15 @@ function Playback({
 					assets: registry.entries,
 					speakers,
 					customMarks: Object.keys(customMarks),
+					playback: true,
 				})
 				if (!result.ok) {
 					fail?.({
 						message: t('这部作品的内容有问题，无法播放。'),
-						detail: result.diagnostics.map((item) => item.message).join('\n'),
+						detail: result.diagnostics
+							.filter((item) => item.code.startsWith('E_'))
+							.map((item) => item.message)
+							.join('\n'),
 					})
 					return false
 				}
@@ -546,8 +557,12 @@ function Playback({
 					paths: new Map(
 						registry.entries.map((entry) => [entry.id, entry.path]),
 					),
+					statures: new Map(
+						registry.entries.map((entry) => [entry.id, entry.stature]),
+					),
 					speakerNames,
 					customMarks,
+					accent,
 				})
 				return true
 			} catch (cause) {
@@ -690,6 +705,7 @@ function Playback({
 			})
 		let restoring = !!loaded.restore
 		assetPaths.current = loaded.paths
+		assetStatures.current = loaded.statures
 		const surface = host.current
 		const key = progressId ?? ''
 		// 渲染舞台（DOM＋WebGL＋纹理缓存）每个 progressId 只创建一次；
@@ -707,6 +723,7 @@ function Playback({
 						if (revision === undefined) return base
 						return `${base}${base.includes('?') ? '&' : '?'}v=${revision}`
 					},
+					stature: (asset) => assetStatures.current.get(asset),
 				}),
 			}
 		const entry = playerStage.current
@@ -1122,6 +1139,11 @@ function Playback({
 		<main
 			className="nl-player play-root"
 			aria-label={t('播放器')}
+			style={
+				loaded?.accent
+					? ({ '--work-accent': loaded.accent } as CSSProperties)
+					: undefined
+			}
 			data-producer-open={producerOpen || undefined}
 			data-mode={loaded?.mode}
 			data-mainline={JSON.stringify(progress.current.data.mainline)}
@@ -1163,6 +1185,12 @@ function Playback({
 			/>
 			{loading && !loaded && (
 				<span className="play-enter-veil-loading">{t('正在载入章节…')}</span>
+			)}
+			{loaded && currentChapterTitle && !loaded.restore && !loaded.start && (
+				<ChapterTitle
+					key={`title:${loaded.chapterId}`}
+					{...splitChapterTitle(currentChapterTitle)}
+				/>
 			)}
 			{loaded?.mode === 'reread' && !overlayActive && (
 				<div className="play-reread-badge" aria-hidden="true">

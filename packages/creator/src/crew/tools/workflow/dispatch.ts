@@ -9,7 +9,7 @@ import {
 } from '../../../agent-runtime'
 import { proposalTargetDisplayLabel } from '../../../domain/assets'
 import type { ProposalTargetKind } from '../../../domain/project'
-import { freezeLegacy } from '../../../domain/rework'
+import { freezeLegacy, planDispatch } from '../../../domain/rework'
 import { DISPATCH_ACTION_LABELS, WORK_STATUS_LABELS } from './helpers'
 import { type WorkflowDispatchArgs, workflowDispatchSchema } from './params'
 import type {
@@ -27,11 +27,20 @@ export function createWorkflowDispatchTool(
 			name: 'workflow_dispatch',
 			label: '工作流任务调度',
 			description:
-				'调度重做章节、重整卷资料、批量重绘（生成持久化确认提案等待创作者批准），或直接执行封版收尾。',
+				'把重写、重排、重画、重整设定这类大活交给成员在后台做，或收尾封版。',
 			parameters: workflowDispatchSchema,
 			executionMode: 'sequential',
 			replay: 'never',
-			async execute(_toolCallId, params: WorkflowDispatchArgs, signal) {
+			async execute(_toolCallId, args: WorkflowDispatchArgs, signal) {
+				// 重画一个角色时范围是全书，除非点名了某一章。
+				const whole =
+					args.targetKind === 'work' ||
+					(args.actionKind === 'repaint' &&
+						args.characterId !== undefined &&
+						!ctx.project.store.getChapter(ctx.workId, args.targetId))
+				const params = whole
+					? { ...args, targetKind: 'work' as const, targetId: ctx.workId }
+					: args
 				const blocked = deps.producerGuard<WorkflowDispatchDetails>({
 					mode: 'executed',
 					actionKind: params.actionKind,
@@ -50,17 +59,31 @@ export function createWorkflowDispatchTool(
 					throw new Error('请填写创作者可读的任务概要。')
 				if (
 					params.actionKind === 'redo_chapter' ||
+					params.actionKind === 'restage_chapter' ||
 					params.actionKind === 'resynthesize_volume' ||
-					params.actionKind === 'batch_redraw'
+					params.actionKind === 'repaint'
 				) {
 					const actionLabel = DISPATCH_ACTION_LABELS[params.actionKind]
 					const targetKind: ProposalTargetKind =
 						params.targetKind ??
-						(params.actionKind === 'redo_chapter'
+						(params.actionKind === 'redo_chapter' ||
+						params.actionKind === 'restage_chapter' ||
+						params.actionKind === 'repaint'
 							? 'chapter'
 							: params.actionKind === 'resynthesize_volume'
 								? 'work'
 								: 'asset')
+					const characterIds = params.characterId
+						? [params.characterId]
+						: undefined
+					const plan = planDispatch(ctx.project, {
+						workId: ctx.workId,
+						actionKind: params.actionKind,
+						targetKind,
+						targetId: params.targetId,
+						reason,
+						payload: { characterIds, missingOnly: params.missingOnly },
+					})
 					const targetRevision =
 						ctx.project.store.getTargetRevision(
 							ctx.workId,
@@ -80,18 +103,28 @@ export function createWorkflowDispatchTool(
 								)
 					const summary = deps.resolveDisplayText(reason)
 					const fields: UiCardField[] = [
-						{ label: '调度动作', value: actionLabel },
 						{
 							label: '作用范围',
 							value: sanitizeCardText(targetLabel),
 						},
 					]
-					if (params.affectedCount !== undefined) {
+					if (params.actionKind === 'redo_chapter')
 						fields.push({
-							label: '预计影响数量',
-							value: `${params.affectedCount} 项`,
+							label: '同意之后',
+							value:
+								'编剧重写，接着审稿、排演出、配图，做好后自动替换。在那之前旧版照常可玩。',
 						})
-					}
+					if (params.actionKind === 'restage_chapter')
+						fields.push({
+							label: '同意之后',
+							value:
+								'台词不动。导演重排背景、站位和表情，画师补画新素材，做好后自动替换。在那之前旧版照常可玩。',
+						})
+					if (plan?.repaintIds)
+						fields.push({
+							label: '同意之后',
+							value: `剧本和演出不动。画师重画 ${plan.repaintIds.length} 张图，验收后自动换上。在那之前旧版照常可玩。`,
+						})
 
 					const proposalId = randomUUID()
 					const card: UiCard = {
@@ -145,13 +178,38 @@ export function createWorkflowDispatchTool(
 								targetKind,
 								targetId: params.targetId,
 								...(params.scopeLabel ? { scopeLabel: params.scopeLabel } : {}),
-								...(params.affectedCount !== undefined
-									? { affectedCount: params.affectedCount }
-									: {}),
+								...(characterIds ? { characterIds } : {}),
+								...(params.missingOnly ? { missingOnly: true } : {}),
 							},
 						},
 					})
 					freezeLegacy(ctx.project, proposal)
+					if (params.asked && ctx.controlHooks?.onAnswer) {
+						await ctx.controlHooks.onAnswer(ctx.workId, {
+							proposalId,
+							action: 'approve',
+							asked: true,
+						})
+						return {
+							content: [
+								{
+									type: 'text',
+									text: plan?.repaintIds
+										? `已开工，画师在后台重画 ${plan.repaintIds.length} 张图；画好一章换一章，之前的版本照常可玩。`
+										: '已开工，在后台做；做好后自动替换，之前的版本照常可玩。',
+								},
+							],
+							details: {
+								mode: 'executed',
+								actionKind: params.actionKind,
+								targetId: params.targetId,
+								proposalId: proposal.proposalId,
+								title: `${actionLabel}已开工`,
+								summary,
+								fields,
+							},
+						}
+					}
 					ctx.project.store.updateSessionStatus(
 						ctx.sessionId,
 						'waiting_confirm',

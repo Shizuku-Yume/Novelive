@@ -44,9 +44,12 @@ export type RunnerDeps = {
 		signal: AbortSignal,
 		receipt?: StyleRenderReceipt,
 	) => Promise<RenderImage | undefined>
+	imageConcurrency: () => Promise<number>
 	publish: (envelope: EventEnvelope) => void
 	recordUsage: UsageRecorder
 }
+
+type Receipt = { clear: () => Promise<void>; release: () => void }
 
 const stepOrder: readonly StyleStepName[] = ['classify', 'describe', 'samples']
 
@@ -144,30 +147,48 @@ async function runPipeline(
 		})
 		publishEvent(deps, styleId, step, 'running')
 		publishChanged(deps, styleId)
-		let clearDelivery: (() => Promise<void>) | undefined
-		let releaseDelivery: (() => void) | undefined
+		// 每张图各有一份付费凭据，几张同时画也不会互相覆盖。
+		const receipts = new Set<Receipt>()
+		let shown: number | undefined = 0
+		const delivered = new Map<Buffer, Receipt>()
 		const ctx: StepContext = {
 			styleId,
 			store,
 			signal,
 			vision: await deps.vision(),
-			render: await deps.render(signal, (clear, release) => {
-				clearDelivery = clear
-				releaseDelivery = release
-			}),
-			async commitImageDelivery() {
+			render:
+				(await deps.render(signal)) &&
+				(async (...input) => {
+					let receipt: Receipt | undefined
+					const draw = await deps.render(signal, (clear, release) => {
+						receipt = { clear, release }
+						receipts.add(receipt)
+					})
+					if (!draw) throw new Error('图片模型未配置')
+					const result = await draw(...input)
+					if (receipt && 'bytes' in result) delivered.set(result.bytes, receipt)
+					return result
+				}),
+			imageConcurrency: await deps.imageConcurrency(),
+			async commitImageDelivery(bytes) {
+				const receipt = delivered.get(bytes)
+				if (!receipt) return
 				try {
-					await clearDelivery?.()
+					await receipt.clear()
 				} catch (error) {
 					console.error('Could not clear a committed sample checkpoint', error)
 				} finally {
-					releaseDelivery?.()
-					clearDelivery = undefined
-					releaseDelivery = undefined
+					receipt.release()
+					receipts.delete(receipt)
+					delivered.delete(bytes)
 				}
 			},
-			progress: (update) =>
-				publishEvent(deps, styleId, step, 'running', update),
+			progress: (update) => {
+				publishEvent(deps, styleId, step, 'running', update)
+				// 分好一张、画好一张就让界面看到一张，不等整步做完。
+				if (update.imagesDone !== shown) publishChanged(deps, styleId)
+				shown = update.imagesDone
+			},
 			recordUsage: deps.recordUsage,
 		}
 		try {
@@ -202,7 +223,7 @@ async function runPipeline(
 			// 一步失败，后续步不跑；已完成的步保持 done。
 			return
 		} finally {
-			releaseDelivery?.()
+			for (const receipt of receipts) receipt.release()
 		}
 		if (owns()) run.activeStep = undefined
 		if (!owns()) return

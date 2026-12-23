@@ -97,6 +97,10 @@ export interface SaveSceneScriptInput {
 	relatedAssetIds?: readonly string[]
 	focus?: MessageFocus
 	signal?: AbortSignal
+	/** 正文删空、并进这一场的场次，从本章去掉。 */
+	removed?: readonly string[]
+	/** 新场次排在哪一场后面；不填放在章末。 */
+	after?: string
 	/** 自动为缺少行尾 #xxxx 锚点的台词/旁白行分配稳定 4 位十六进制编号（保留已有编号与旧版同位编号）。 */
 	assignLineIds?: boolean
 	/** The tool records its change card and proposal in this same synchronous transaction. */
@@ -309,7 +313,14 @@ export function saveSceneScript(
 				)
 			: source
 
-		const output = await saveDetached(project, ref, sceneId, persistedSource)
+		const removed = input.removed ?? []
+		const output = await saveDetached(
+			project,
+			ref,
+			sceneId,
+			persistedSource,
+			removed,
+		)
 		if (output)
 			return {
 				...output,
@@ -327,17 +338,26 @@ export function saveSceneScript(
 
 		const files = new Map([[scenePath, persistedSource]])
 		let sceneIndex = chapterDoc?.sceneIds.indexOf(sceneId) ?? -1
-		if (chapterDoc && sceneIndex < 0) {
+		if (chapterDoc && (sceneIndex < 0 || removed.length)) {
 			const file = projectFiles.chapter(ref)
-			sceneIndex = chapterDoc.sceneIds.length
-			const next = validateDomainDocument(file, {
-				...chapterDoc,
-				sceneIds: [...chapterDoc.sceneIds, sceneId],
-			})
+			const sceneIds = chapterDoc.sceneIds.filter((id) => !removed.includes(id))
+			if (sceneIndex < 0) {
+				const at = input.after ? sceneIds.indexOf(input.after) : -1
+				sceneIds.splice(at < 0 ? sceneIds.length : at + 1, 0, sceneId)
+			}
+			sceneIndex = sceneIds.indexOf(sceneId)
+			const next = validateDomainDocument(file, { ...chapterDoc, sceneIds })
 			files.set(file.path, `${JSON.stringify(next, null, '\t')}\n`)
 		}
 
-		const advance = chainDelivery(project, ref, sceneId, persistedSource, files)
+		const advance = chainDelivery(
+			project,
+			ref,
+			sceneId,
+			persistedSource,
+			files,
+			removed,
+		)
 		return commitDomainWrite(project, {
 			files,
 			record() {
@@ -365,6 +385,8 @@ export function saveSceneScript(
 					sceneId,
 					validation.scenes.flatMap((s) => sceneRefs(s, sceneId)),
 				)
+				for (const id of removed)
+					replaceSceneRefs(project.database, ref, revision, id, [])
 				const downstreamConflict = detectActiveDownstream(
 					project,
 					ref.workId,
@@ -390,7 +412,7 @@ export function saveSceneScript(
 					actor: input.actor ?? 'user',
 					summary,
 					focus: input.focus,
-					alsoNotifyProducer: true,
+					alsoNotifyProducer: downstreamConflict.requiresProducerDecision,
 				})
 
 				const result = {

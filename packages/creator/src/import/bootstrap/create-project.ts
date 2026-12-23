@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
@@ -22,6 +23,7 @@ import {
 	combineStructures,
 	fileStem,
 	folderName,
+	nameLoneParts,
 	parseOneSource,
 } from './sources'
 import {
@@ -46,12 +48,32 @@ export async function importFileProject(
 	return importProject(options, register)
 }
 
+/** 同名工程依次叫「书名」「书名 (2)」「书名 (3)」。 */
+function projectRoot({ folder, title }: ImportTarget, n: number) {
+	return join(folder, folderName(title) + (n > 1 ? ` (${n})` : ''))
+}
+
+type ImportTarget = Pick<
+	ImportProjectOptions,
+	'folder' | 'title' | 'seriesId' | 'join'
+>
+
 export async function recoverFileImport(
-	options: Pick<ImportProjectOptions, 'folder' | 'title' | 'seriesId' | 'join'>,
+	options: ImportTarget,
 	register?: RegisterImported,
 ) {
 	if (options.join || !options.seriesId) return
-	const root = join(options.folder, folderName(options.title))
+	for (let n = 1; existsSync(projectRoot(options, n)); n++) {
+		const found = await recoverAt(projectRoot(options, n), options, register)
+		if (found) return found
+	}
+}
+
+async function recoverAt(
+	root: string,
+	options: ImportTarget,
+	register?: RegisterImported,
+) {
 	let identity: { seriesId?: string }
 	try {
 		await assertContainedPath(options.folder, root)
@@ -130,6 +152,7 @@ async function importProject(
 	const primaryFormat = parsedSources[0].format
 	const { structure, volumeOffsets, chapterOffsets } =
 		combineStructures(parsedSources)
+	nameLoneParts(structure, (options.workTitle ?? options.title).trim())
 	const creation = creationPlan(options)
 	if (options.join) {
 		try {
@@ -182,7 +205,9 @@ async function importProject(
 	// 新建工程不会因为缺目录直接报 ENOENT。mkdir recursive 幂等，
 	// 已存在的目录不受影响。
 	await mkdir(options.folder, { recursive: true })
-	const root = join(options.folder, folderName(options.title))
+	let n = 1
+	while (existsSync(projectRoot(options, n))) n++
+	const root = projectRoot(options, n)
 	// F3b containment: the destination folder is user input, but any symlinked
 	// component in its chain — or a pre-planted symlink at the target — must
 	// not let the project land outside the canonical destination. The root
@@ -190,28 +215,12 @@ async function importProject(
 	// the nearest existing ancestor and treats the missing tail lexically.
 	await assertContainedPath(options.folder, root)
 
-	let project: Project
-	try {
-		project = await Project.create(root, {
-			formatVersion,
-			seriesId: options.seriesId ?? 'series',
-			title: options.title.trim(),
-			volumeIds: [],
-		})
-	} catch (error) {
-		if (isFsError(error, 'EEXIST'))
-			return (
-				(await recoverFileImport(options, register)) ??
-				importFailure(
-					primaryFormat,
-					new ImportFailureError(
-						'project_folder_exists',
-						`该位置已有同名文件夹：${root}`,
-					),
-				)
-			)
-		throw error
-	}
+	const project = await Project.create(root, {
+		formatVersion,
+		seriesId: options.seriesId ?? 'series',
+		title: options.title.trim(),
+		volumeIds: [],
+	})
 	try {
 		using opened = project
 		// 向导可恢复（IMP-1/IPC-11）：工程一旦落盘就标记「尚未核对」，

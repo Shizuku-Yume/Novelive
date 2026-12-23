@@ -1,5 +1,6 @@
 import type { ReworkPreview, ReworkTarget } from '../../../contract/rework'
 import {
+	chapterHeading,
 	createAssetCandidateGroup,
 	createAttempt,
 	duringAttempt,
@@ -14,6 +15,7 @@ import {
 	unverifiedImageRequests,
 } from '../../../domain/execution'
 import { outlineActions } from '../../../domain/impact'
+import type { DomainProject } from '../../../domain/project'
 import { currentPublicationId } from '../../../domain/publication'
 import {
 	controllers,
@@ -33,6 +35,7 @@ import {
 	publishStepExecutor,
 	type StepExecutionContext,
 } from '../steps'
+import { directPrompt } from '../steps/direct'
 
 async function redraw(
 	ctx: StepExecutionContext,
@@ -81,7 +84,7 @@ async function redraw(
 		while (outputs.length < plan.count) {
 			signal.throwIfAborted()
 			if (unverifiedImageRequests(p, workId).has(assetId))
-				invalid('画面请求尚未核实。')
+				invalid('这张图还有一次绘制没有结果，请先继续制作。')
 			const controller = new AbortController()
 			const attempt = createAttempt(p, {
 				workId,
@@ -106,6 +109,7 @@ async function redraw(
 				const next = await duringAttempt(p, painting, controller, () =>
 					defaultPaintAsset(ctx, workId, volumeId, {
 						task: { ...task, currentAttemptId: attempt.attemptId },
+						fresh: true,
 						attempt: outputs.length + 1,
 						maxAttempts: plan.count,
 						painterSession,
@@ -195,11 +199,19 @@ async function roleWork(
 		invalid('编剧未交付有效的本章剧本。')
 	}
 	const prompt =
-		role === 'director'
-			? '先读取本章现有分镜，再用 art_direct 调整调度。整场重排时传 replaceScene: true 和本场完整指令。'
-			: role === 'reviewer'
-				? '请用 review_submit 重新审校本章。'
-				: '请用 bible_write 只重新综合本卷大纲。'
+		role === 'director' && chapter
+			? {
+					text: await directPrompt(p, chapter, reason),
+					displaySummary: `重排${chapterHeading(chapter)}的演出：${reason}`,
+				}
+			: {
+					text:
+						(role === 'reviewer'
+							? '请用 review_submit 重新审校本章。'
+							: '请用 bible_write 只重新综合本卷大纲。') +
+						`\n目标：${t.targetId}\n返工要求：${reason}`,
+					displaySummary: `${role === 'reviewer' ? '重新审校本章' : '重新整理大纲'}：${reason}`,
+				}
 	await ctx.runRoleTurn({
 		project: p,
 		runtime,
@@ -207,7 +219,7 @@ async function roleWork(
 		volumeId,
 		chapterId,
 		session,
-		prompt: prompt + '\n目标：' + t.targetId + '\n返工要求：' + reason,
+		prompt,
 		signal,
 		inputRef: t.inputRef,
 	})
@@ -287,11 +299,34 @@ async function redoOutline(
 	return { output }
 }
 
+/** 新稿或新调度只是半成品：返回还要接着走的章节和已经做完的步骤。 */
+function followUp(p: DomainProject, plan: ReworkPreview, t: ReworkTarget) {
+	const { chapterId } = t.inputRef
+	if (!chapterId || t.kind === 'outline') return
+	// 审稿意见还没了结：先回到复审，不越过它发布。
+	const disputed = p.database
+		.prepare(
+			"SELECT 1 FROM crew_item WHERE work_id=? AND chapter_id=? AND source_kind='review_recovery' AND status='open'",
+		)
+		.get(plan.workId, chapterId)
+	if (disputed) return
+	if (plan.actionKind === 'redo_chapter')
+		return { chapterId, done: ['chapter_write'] }
+	if (plan.actionKind === 'restage_chapter' || plan.repaintIds)
+		return {
+			chapterId,
+			done: ['chapter_write', 'chapter_review', 'chapter_direct'],
+		}
+}
+
 export async function runRework(
 	ctx: StepExecutionContext,
 	d: ProductionDemand,
 	signal?: AbortSignal,
-): Promise<WorkRunOutcome | undefined> {
+): Promise<
+	| { outcome: WorkRunOutcome; next?: { chapterId: string; done: string[] } }
+	| undefined
+> {
 	const { project: p } = ctx
 	const { workId, taskId, executionId } = d
 	const row = p.database
@@ -303,6 +338,9 @@ export async function runRework(
 	const t =
 		plan.frozenTargets.find((x) => x.targetId === row.target_id) ??
 		invalid('冻结清单中找不到该返工目标。')
+	// 上次停在后续步骤里：成果已经有了，从后续接着走。
+	if (row.status === 'success')
+		return { outcome: { status: 'done' }, next: followUp(p, plan, t) }
 	const emit = () => ctx.options.onRework?.(readBatch(p, workId, batchId).batch)
 	const finish = p.database.prepare(
 		"UPDATE rework_target SET status=?,output_ref=?,error_ref=? WHERE task_id=? AND status='running'",
@@ -314,7 +352,7 @@ export async function runRework(
 			)
 			.run(executionId, taskId).changes
 	)
-		return { status: 'needs_attention', disposition: 'superseded' }
+		return { outcome: { status: 'needs_attention', disposition: 'superseded' } }
 	const controller = new AbortController()
 	controllers.set(taskId, controller)
 	const combined = signal
@@ -324,13 +362,20 @@ export async function runRework(
 		emit()
 		if (!stillCurrent(p, plan, t)) {
 			finish.run('stale', null, '依据已变更，请重新预览。', taskId)
-			return { status: 'needs_attention', disposition: 'superseded' }
+			return {
+				outcome: { status: 'needs_attention', disposition: 'superseded' },
+			}
 		}
 		if (t.kind === 'outline') {
 			const { output, halt } = await redoOutline(ctx, plan, t, combined)
 			combined.throwIfAborted()
 			finish.run('success', output, null, taskId)
-			return halt ?? { status: 'done' }
+			return { outcome: halt ?? { status: 'done' } }
+		}
+		// 图已经标成过期，剩下的交给配图步骤。
+		if (plan.repaintIds) {
+			finish.run('success', null, null, taskId)
+			return { outcome: { status: 'done' }, next: followUp(p, plan, t) }
 		}
 		if (t.inputRef.chapterId) {
 			const frozen = await freezeChain(p, {
@@ -345,14 +390,25 @@ export async function runRework(
 			: await roleWork(ctx, plan, t, combined)
 		combined.throwIfAborted()
 		finish.run('success', result, null, taskId)
-		return { status: 'done' }
+		return { outcome: { status: 'done' }, next: followUp(p, plan, t) }
 	} catch (e) {
 		const detail = e instanceof Error ? e.message : String(e)
-		finish.run(signal?.aborted ? 'queued' : 'failed', null, detail, taskId)
-		return {
-			status: signal?.aborted ? 'paused' : 'needs_attention',
+		// 剧本和演出断在半路，和普通制作一样留着任务，点继续就接着做；图片批次在对比页逐张重试。
+		const resumable =
+			!t.inputRef.assetId && !signal?.aborted && !controller.signal.aborted
+		finish.run(
+			signal?.aborted || resumable ? 'queued' : 'failed',
+			null,
 			detail,
-			disposition: 'superseded',
+			taskId,
+		)
+		if (resumable) return { outcome: { status: 'needs_attention', detail } }
+		return {
+			outcome: {
+				status: signal?.aborted ? 'paused' : 'needs_attention',
+				detail,
+				disposition: 'superseded',
+			},
 		}
 	} finally {
 		controllers.delete(taskId)

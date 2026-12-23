@@ -1,3 +1,4 @@
+import { lookName } from '@novelive/format/model'
 import { msg, scoped } from '../i18n'
 
 const t = scoped('format')
@@ -30,13 +31,13 @@ export interface AssetLabelBible {
 	characters?: readonly {
 		id: string
 		name?: string
-		costumes?: readonly { id: string; description?: string }[]
-		expressions?: readonly { id: string; description?: string }[]
+		costumes?: readonly { id: string; name?: string; description?: string }[]
+		expressions?: readonly { id: string; name?: string; description?: string }[]
 	}[]
 	locations?: readonly {
 		id: string
 		name?: string
-		variants?: readonly { id: string; description?: string }[]
+		variants?: readonly { id: string; name?: string; description?: string }[]
 	}[]
 }
 
@@ -52,17 +53,14 @@ export function assetLabelInfoFromBible(
 	for (const character of bible.characters ?? []) {
 		if (character.name) characters[character.id] = character.name
 		for (const costume of character.costumes ?? [])
-			if (costume.description)
-				costumes[`${character.id}/${costume.id}`] = costume.description
+			costumes[`${character.id}/${costume.id}`] = lookName(costume)
 		for (const expression of character.expressions ?? [])
-			if (expression.description)
-				expressions[`${character.id}/${expression.id}`] = expression.description
+			expressions[`${character.id}/${expression.id}`] = lookName(expression)
 	}
 	for (const location of bible.locations ?? []) {
 		if (location.name) locations[location.id] = location.name
 		for (const variant of location.variants ?? [])
-			if (variant.description)
-				variants[`${location.id}/${variant.id}`] = variant.description
+			variants[`${location.id}/${variant.id}`] = lookName(variant)
 	}
 	return { characters, costumes, expressions, locations, variants }
 }

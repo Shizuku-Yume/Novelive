@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto'
 import type {
 	Character,
 	ProjectScope,
@@ -10,13 +11,44 @@ import type {
 	GlossaryEntry,
 	ResolvedBible,
 } from '../../../domain/bible'
-import { COLLECTION_LABELS, STANDARD_COLLECTIONS } from './constants'
+import {
+	COLLECTION_LABELS,
+	ENTITY_ID_RE,
+	STANDARD_COLLECTIONS,
+} from './constants'
 import type { BibleToolsContext } from './types'
 
 export function isPlainRecord(
 	value: unknown,
 ): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+type Entry = BibleEntryByCollection[BibleCollectionName]
+
+/** 按编号找条目；模型给的是名字、别名或原文写法时也认。 */
+export function findEntry(entries: readonly Entry[], key: string) {
+	const id = entryId(key)
+	return (
+		entries.find((e) => e.id === key || e.id === id) ??
+		entries.find(
+			(e) =>
+				('name' in e && e.name === key) ||
+				('aliases' in e && e.aliases.includes(key)) ||
+				('original' in e && e.original === key),
+		)
+	)
+}
+
+/** 编号由程序换算，同一写法总得到同一编号，再次写入就是更新。 */
+export function entryId(key: string): string {
+	const id = key
+		.trim()
+		.toLowerCase()
+		.replace(/[\s.]+/g, '-')
+	return ENTITY_ID_RE.test(id)
+		? id
+		: `e-${hash('sha256', key.trim()).slice(0, 10)}`
 }
 
 export function clampLimit(
@@ -55,12 +87,12 @@ export function isOutlineReady(
 	)
 	return (
 		covered.size > 0 &&
-		ctx.project.store
-			.listChapters(ctx.workId)
-			.every(
-				({ volumeId, chapterId }) =>
-					volumeId !== ctx.volumeId || covered.has(chapterId),
+		ctx.project.database
+			.prepare(
+				'SELECT chapter_id FROM chapter WHERE work_id=? AND volume_id=? AND participates_in_adaptation=1',
 			)
+			.all(ctx.workId, ctx.volumeId)
+			.every(({ chapter_id }) => covered.has(String(chapter_id)))
 	)
 }
 
@@ -105,7 +137,7 @@ export function describeBibleWriteProgress(
 	const next =
 		missing.length > 0
 			? '初次导入时，只补本轮计划中尚未保存、原文有依据的必要条目；没有适用条目就如实汇报，不必凑齐类别。'
-			: '核心设定类别已齐，不要重写已保存的条目。初次导入的必要条目完成后，下一步是向制片汇报一次并结束本轮。'
+			: '核心设定类别已齐，不要重写已保存的条目。初次导入的必要条目完成后，用一两句话说明结果并结束本轮。'
 	return `已保存的核心设定：${saved.join('、') || '无'}。尚缺类别：${missing.join('、') || '无'}。${next}`
 }
 

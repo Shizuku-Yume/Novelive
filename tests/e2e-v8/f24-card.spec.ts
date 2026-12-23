@@ -2,6 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { buffer } from 'node:stream/consumers'
 import { expect, test } from '@playwright/test'
+import { isProducerUpdate } from '../fixtures/crew-decisions'
 import { kernelSse, textSse } from '../fixtures/kernel-sse'
 import { callCreator } from './support/project'
 import { configureCrew, localCrew, onStudio } from './support/studio'
@@ -36,8 +37,11 @@ test('F24 · 展示成果、查找并重显制片原卡，不重开制作', asyn
 			]
 			const requests: string[] = []
 			const server = createServer(async (req, res) => {
-				requests.push((await buffer(req)).toString())
-				const reply = replies.shift()
+				const body = (await buffer(req)).toString()
+				// 制片会在流程停下时自己说一句，和这里的对话无关。
+				const update = isProducerUpdate(body)
+				if (!update) requests.push(body)
+				const reply = update ? textSse('目录等你确认。') : replies.shift()
 				if (!reply) {
 					res.writeHead(500).end()
 					return

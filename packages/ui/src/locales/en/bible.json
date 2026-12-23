@@ -96,5 +96,6 @@
 	"成年": "Adult",
 	"老年": "Older adult",
 	"画风描述": "Style description",
-	"不想要的写法": "Avoid"
+	"不想要的写法": "Avoid",
+	"、": ", "
 }

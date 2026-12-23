@@ -17,6 +17,13 @@ export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
 	const active = queue?.entries.find(
 		({ workId }) => workId === queue.activeWorkId,
 	)
+	// 没有在做的，但有作品停在确认点：说清楚是在等人，不是没事做。
+	const asking =
+		active || queue?.slotState !== 'idle'
+			? undefined
+			: queue.entries.find(({ state }) => state === 'waiting_confirm')
+	const pending =
+		queue?.entries.filter(({ state }) => state !== 'done').length ?? 0
 	const state = {
 		idle: { label: t('空闲'), icon: Moon },
 		running: { label: t('制作中'), icon: Loader },
@@ -24,7 +31,7 @@ export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
 		waiting_confirm: { label: t('待确认'), icon: ListOrdered },
 	}
 	const status = queue
-		? state[queue.slotState]
+		? state[asking ? 'waiting_confirm' : queue.slotState]
 		: {
 				label: snapshot?.error ? t('无法读取制作槽') : t('正在连接创作端'),
 				icon: ListOrdered,
@@ -42,10 +49,10 @@ export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
 					<strong>{status.label}</strong>
 					{queue && (
 						<span className={styles.detail}>
-							{active?.title ??
-								(queue.entries.length
+							{(active ?? asking)?.title ??
+								(pending
 									? t('队列中有 {{count}} 部作品', {
-											count: queue.entries.length,
+											count: pending,
 										})
 									: t('没有排队的作品'))}
 						</span>

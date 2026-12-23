@@ -164,5 +164,13 @@
 	"地点参考": "Location reference",
 	"待核对": "Needs review",
 	"画风参考": "Style reference",
-	"角色参考": "Character reference"
+	"角色参考": "Character reference",
+	"画中人物": "Shown here",
+	"、": ", ",
+	"全部采用（{{count}}）": "Accept all ({{count}})",
+	"这套造型还没画出来。": "This look has not been drawn yet.",
+	"上次没有画出来，请重新画。": "The last attempt produced no picture. Please draw it again.",
+	"重新画": "Draw again",
+	"画师正在画，画好会出现在这里。": "The painter is working on it. The picture will appear here.",
+	"本章剧情": "What happens in this chapter"
 }

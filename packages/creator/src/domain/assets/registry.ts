@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import {
 	type AssetRegistry,
+	type Character,
 	formatVersion,
 	overlayEntries,
 	type ProjectDocument,
@@ -64,6 +65,35 @@ function scopeLevels(scope: ProjectScope): ProjectScope[] {
 		{ level: 'volume', volumeId: scope.volumeId },
 		scope,
 	]
+}
+
+/** 立绘带上角色的身高比例，播放器据此决定大小。 */
+export function withStature<T extends AssetRegistry['entries'][number]>(
+	entries: readonly T[],
+	characters: readonly Character[],
+): T[] {
+	const statures = new Map(characters.map((c) => [c.id, c.stature]))
+	return entries.map((entry) => {
+		const stature =
+			entry.type === 'character' || entry.type === 'expression'
+				? statures.get(entry.id.split('/')[0])
+				: undefined
+		return stature === undefined ? entry : { ...entry, stature }
+	})
+}
+
+/** 名牌跟着当前设定走；没有建设定的路人沿用发布时的名字。 */
+export function withNames(
+	published: Readonly<Record<string, string>>,
+	characters: readonly Character[],
+): Record<string, string> {
+	const current = new Map(characters.map((c) => [c.id, c.name]))
+	return Object.fromEntries(
+		Object.entries(published).map(([id, name]) => [
+			id,
+			current.get(id) ?? name,
+		]),
+	)
 }
 
 export async function resolveInheritedAssetRegistry(

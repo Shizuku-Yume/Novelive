@@ -205,7 +205,8 @@ test('R:597–598 C05–06 S09/S11/S12 · 五格式、图数、编码、顺序�
 				})
 			})
 			await button('开始制作').click()
-			await expect(page.getByTestId('library-page')).toBeVisible()
+			// 导入后直接进这部作品的制作台。
+			await expect(page).toHaveURL(/#\/studio$/)
 			expect(
 				await page.evaluate(() => sessionStorage.getItem('stages')),
 			).toContain('build')
@@ -226,6 +227,9 @@ test('R:597–598 C05–06 S09/S11/S12 · 五格式、图数、编码、顺序�
 			const initialSeries = await callCreator(page, 'crew.series', {
 				workId: book.workId,
 			})
+			await page.evaluate(() => {
+				location.hash = '#/'
+			})
 			await button('新建作品').click()
 			await choose(epub)
 			await expect(title).toHaveValue('海边')
@@ -236,7 +240,8 @@ test('R:597–598 C05–06 S09/S11/S12 · 五格式、图数、编码、顺序�
 			const order = page.getByRole('combobox', { name: '阅读顺序' })
 			await order.selectOption('2')
 			await button('开始制作').click()
-			await expect(page.getByTestId('library-page')).toBeVisible()
+			// 导入后直接进这部作品的制作台。
+			await expect(page).toHaveURL(/#\/studio$/)
 			const joined = await callCreator(page, 'crew.series', {
 				workId: book.workId,
 			})
@@ -261,7 +266,7 @@ test('C03/C04 S11 · 按卷、顺位、共用角色与工程定位', async () =>
 		await page.getByRole('button', { name: /系列总览 ·/ }).click()
 		await expect(page.getByText('共用角色', { exact: true })).toBeVisible()
 		expect(view.totals).toMatchObject({ works: 2, volumes: 2 })
-		await expect(page.getByText('暂无共用角色')).toBeVisible()
+		await expect(page.getByText('还没有角色设定')).toBeVisible()
 		let workOrder = 0
 		for (const volume of view.volumes) {
 			for (const work of volume.works) {
@@ -280,7 +285,7 @@ test('C03/C04 S11 · 按卷、顺位、共用角色与工程定位', async () =>
 		await page.getByText('加入已有系列', { exact: true }).click()
 		const dialog = page.getByRole('dialog')
 		await expect(dialog).toContainText('第二卷 海港灯影')
-		await expect(dialog).toContainText('暂无共用角色')
+		await expect(dialog).toContainText('还没有角色设定')
 		await expect(dialog.getByRole('button', { name: '搜索' })).toHaveCount(0)
 		await shot('import-series')
 		await pick([root], () => dialog.getByText('选择已有工程').click())
@@ -379,9 +384,7 @@ test('C04 · 只有真实出场的系列角色计入统计，两个视图显示�
 			)
 		}
 		const view = await callCreator(page, 'crew.series', { workId })
-		expect(view.sharedCharacters).toMatchObject([
-			{ name: '提灯人', workCount: 2 },
-		])
+		expect(view.characters).toMatchObject([{ name: '提灯人', workCount: 2 }])
 		await page.getByRole('button', { name: /系列总览 ·/ }).click()
 		await expect(page.getByText('提灯人', { exact: true })).toBeVisible()
 		await expect(page.getByText('出场 2 部')).toBeVisible()

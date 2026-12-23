@@ -39,7 +39,7 @@ export async function requestIdentity(
 	function sceneRefs(text: string) {
 		if (!scenes.length) return text
 		return text.replace(
-			/(--- 场景 |已完成场景「[^「」/]+\/|\\?"sceneId\\?"\s*:\s*\\?")([0-9a-f]{8})(?=：|」调度规划|\\?")/g,
+			/(场景 |\\?"sceneId\\?"\s*:\s*\\?")([0-9a-f]{8})(?=：| 已排好| 没有写入|\\?")/g,
 			(value, prefix, id) => {
 				const index = scenes.indexOf(id)
 				return index < 0 ? value : prefix + '[replay-scene-' + index + ']'

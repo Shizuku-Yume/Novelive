@@ -2,12 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { CommandOutput, ObjectRef } from '../../contract'
 import { stageKinds } from '../../contract'
 import { findOrCreateProducerSession, gateMatches } from '../../crew'
-import {
-	currentGate,
-	gateParts,
-	illustrationSources,
-	latestGates,
-} from '../../domain/gates'
+import { currentGate, gateParts, latestGates } from '../../domain/gates'
+import { illustrationSources } from '../../domain/illustrations'
 import { openItems } from '../../domain/items'
 import {
 	adaptationChapters,
@@ -39,7 +35,10 @@ function stages(
 	})
 	const published = chapters.filter((c) => c.published).map(chapterResult)
 	const hasImages = illustrationSources(project, workId).length > 0
-	const completed = all.filter((g) => g.status === 'completed')
+	const playtests = all.filter((g) => g.stepId === 'ch1_playtest')
+	const playtest =
+		playtests.find((g) => g.status === 'completed') ??
+		playtests.find((g) => g.scopeId === first?.chapterId)
 	const visual = currentGate(project, workId, 'first_chapter_visual')
 	const options = {
 		import: [],
@@ -100,20 +99,23 @@ function stages(
 			const done =
 				stepId === 'import' ||
 				(stepId === 'production'
-					? published.length === chapters.length && chapters.length > 0
+					? published.length === chapters.length &&
+						chapters.length > 0 &&
+						(!playtest || playtest.status === 'completed')
 					: stepId === 'first_chapter'
-						? completed.some(
-								(g) =>
-									g.stepId === 'ch1_playtest' && g.scopeId === first?.chapterId,
-							)
-						: matching.length > 0 &&
-							matching.every((p) => p.status === 'accepted'))
+						? playtest
+							? playtest.status === 'completed'
+							: Boolean(first?.published)
+						: // 造型确认过就往下走；后面新出场的人不把进度拉回来。
+							(stepId === 'characters' && visual?.status === 'completed') ||
+							(matching.length > 0 &&
+								matching.every((p) => p.status === 'accepted')))
 			const status = !applicable
 				? 'skipped'
 				: done
 					? 'completed'
-					: matching.some((p) => p.status === 'ready') ||
-							(!active && results.length > 0)
+					: // 前面都做完了，这一步就是现在的位置，哪怕还没有成果。
+						matching.some((p) => p.status === 'ready') || !active
 						? 'current'
 						: 'future'
 			if (status === 'current') active = true

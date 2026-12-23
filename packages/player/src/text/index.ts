@@ -11,6 +11,8 @@ export interface TextOptions {
 	millisecondsPerCharacter?: number
 	auto?: boolean
 	continueImmediately?: boolean
+	/** 至少留几行高；对白留三行，短句长句切换时名字不跳。 */
+	minimumLines?: number
 	autoSpeedMultiplier?: number
 	skip?: boolean
 }
@@ -272,7 +274,10 @@ export function mountText(
 		}
 		page = ends.findIndex((end) => end > anchor)
 		if (page === -1) page = ends.length - 1
-		minimumHeight = Math.min(lineHeight * 3, availableHeight)
+		minimumHeight = Math.min(
+			lineHeight * (options.minimumLines ?? 3),
+			availableHeight,
+		)
 		schedule()
 	}
 	const observer = new ResizeObserver(measure)

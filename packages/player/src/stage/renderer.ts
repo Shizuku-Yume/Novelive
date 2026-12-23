@@ -12,7 +12,7 @@ import {
 	Texture,
 } from 'pixi.js'
 import { AdjustmentFilter, GlitchFilter } from 'pixi-filters'
-import type { StageState } from '../contract/stage'
+import type { SpriteState, StageState } from '../contract/stage'
 import type { AssetWindow } from './assets'
 import { slotX } from './state'
 import { captureThumbnail } from './thumbnail'
@@ -31,6 +31,27 @@ function eased(progress: number, name: string) {
 	return progress * progress * (3 - 2 * progress)
 }
 
+/**
+ * 立绘都从膝上画满整幅，同台时靠身高比例分大小：成年人略小于满幅，给更高的人留出余地；
+ * 不到半人高的角色画的是全身，悬在画面中段，不沉到对话框后面。
+ */
+export function figure(stature: number | undefined) {
+	if (stature === undefined) return { scale: 1, lift: 0 }
+	const scale =
+		stature >= 1
+			? Math.min(1, 0.94 + (stature - 1) * 0.2)
+			: 0.94 * (0.35 + 0.65 * stature)
+	return { scale, lift: stature < 0.5 ? 150 : 0 }
+}
+
+function stand(sprite: Sprite, item: SpriteState, assets: AssetWindow) {
+	const { scale, lift } = figure(assets.stature(item.assetId))
+	sprite.position.set(0, 0 - lift)
+	sprite.scale.x *= item.transform.scaleX * scale
+	sprite.scale.y *= item.transform.scaleY * scale
+	sprite.rotation = item.transform.rotation
+}
+
 export class PixiStage {
 	readonly app = new Application()
 	private world = new Container()
@@ -46,6 +67,9 @@ export class PixiStage {
 	private time = 0
 	private observer: ResizeObserver | undefined
 	private canvasFilter = 'none'
+	private portraits = new Map<string, Container>()
+	/** 立绘随呼吸极轻地起伏。 */
+	breathing = false
 
 	async mount(host: HTMLElement) {
 		await this.app.init({
@@ -144,6 +168,7 @@ export class PixiStage {
 		const pictures = new Container()
 		this.world.addChildAt(pictures, this.world.getChildIndex(old) + 1)
 		this.pictures = pictures
+		this.portraits.clear()
 		const image = (id: string, layer: Container, portrait = false) => {
 			const sprite = new Sprite(assets.get(id))
 			sprite.anchor.set(0.5, portrait ? 1 : 0.5)
@@ -162,11 +187,9 @@ export class PixiStage {
 			const portrait = new Container()
 			pictures.addChild(portrait)
 			portrait.position.set(item.transform.x, item.transform.y)
+			this.portraits.set(item.assetId.split('/')[0], portrait)
 			const sprite = image(item.assetId, portrait, true)
-			sprite.position.set(0, 0)
-			sprite.scale.x *= item.transform.scaleX
-			sprite.scale.y *= item.transform.scaleY
-			sprite.rotation = item.transform.rotation
+			stand(sprite, item, assets)
 			const prior = previous?.sprites[slot as keyof typeof slotX]
 			const portraitChange = actions.find(
 				(action) =>
@@ -180,10 +203,7 @@ export class PixiStage {
 				!instant
 			) {
 				const outgoing = image(prior.assetId, portrait, true)
-				outgoing.position.set(0, 0)
-				outgoing.scale.x *= prior.transform.scaleX
-				outgoing.scale.y *= prior.transform.scaleY
-				outgoing.rotation = prior.transform.rotation
+				stand(outgoing, prior, assets)
 				portrait.setChildIndex(outgoing, portrait.getChildIndex(sprite))
 				this.animate(
 					Number(portraitChange.args.duration),
@@ -314,6 +334,26 @@ export class PixiStage {
 		)
 	}
 
+	/** 台上某个人的小动作：发抖、吓一跳、点头。 */
+	gesture(character: string, motion: 'shake' | 'jump' | 'nod') {
+		const portrait = this.portraits.get(character)
+		if (!portrait || portrait.destroyed) return
+		const { x, y } = portrait
+		this.animate(
+			motion === 'nod' ? 0.6 : 0.45,
+			(p) => {
+				if (portrait.destroyed) return
+				if (motion === 'shake') portrait.x = x + Math.sin(p * 25) * 7 * (1 - p)
+				else
+					portrait.y =
+						y + Math.sin(p * Math.PI) * (motion === 'jump' ? -16 : 13)
+			},
+			() => {
+				if (!portrait.destroyed) portrait.position.set(x, y)
+			},
+		)
+	}
+
 	private drawMask() {
 		this.masks.clear()
 		const mask = this.state?.mask
@@ -421,6 +461,10 @@ export class PixiStage {
 		if (this.state?.camera.motion === 'sway')
 			this.world.rotation = Math.sin(this.time * 1.5) * 0.008
 		else this.world.rotation = 0
+		if (this.breathing)
+			for (const portrait of this.portraits.values())
+				if (!portrait.destroyed)
+					portrait.scale.y = 1 + (1 + Math.sin(this.time * 1.25)) * 0.0018
 		for (const tween of [...this.tweens]) {
 			tween.elapsed += seconds
 			const p = Math.min(1, tween.elapsed / tween.duration)

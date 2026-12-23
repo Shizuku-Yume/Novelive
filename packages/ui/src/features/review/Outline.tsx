@@ -119,7 +119,10 @@ export function Outline({
 	const [cursor, more] = useState<string | null>(null)
 	const outline = draft.content?.outline ?? shape.draft ?? base
 	const chapters = ordered(shape, outline)
-	const chapter = chapters.find((c) => c.chapterId === active) ?? chapters[0]
+	const chapter =
+		chapters.find((c) => c.chapterId === active) ??
+		chapters.find((c) => c.participatesInAdaptation) ??
+		chapters[0]
 	const chapterId = chapter?.chapterId
 	const { fail } = draft
 	useEffect(() => {
@@ -783,6 +786,12 @@ export function Outline({
 										choice={impactChoice}
 										onChoiceChange={setImpactChoice}
 									/>
+								)}
+								{!source && !edit && chapter.summary && (
+									<div className={s.stack}>
+										<h3>{t('本章剧情')}</h3>
+										<p>{chapter.summary}</p>
+									</div>
 								)}
 								<div className={s.stack}>
 									<div className={s.head}>

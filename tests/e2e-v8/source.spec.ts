@@ -292,7 +292,7 @@ test('S14 / S15：六卷查找、引用、四种出处经拆合调序后回到�
 			await button('原文').click()
 			await expect(
 				reader.getByRole('button', { name: /旧校舍走廊/ }).first(),
-			).toHaveAccessibleName(/^02 第一章 旧校舍走廊/)
+			).toHaveAccessibleName(/^第一章 旧校舍走廊/)
 			await button('出处索引').click()
 			for (const label of ['设定依据 遥', '术语 石阶', '译名 Steps']) {
 				await reader.getByRole('button', { name: label, exact: true }).click()

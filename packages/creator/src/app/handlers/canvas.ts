@@ -1,18 +1,14 @@
 import type { CommandInput, CommandOutput } from '../../contract'
 import { listClearedGates } from '../../crew'
 import {
-	assetCardLabel,
 	type DomainProject,
 	DomainProjectError,
 	resolveInheritedBible,
+	workAssetLabel,
 } from '../../domain'
 import { getAssetCandidate } from '../../domain/assets'
-import {
-	currentGate,
-	gateParts,
-	illustrationFiles,
-	readGate,
-} from '../../domain/gates'
+import { currentGate, gateParts, readGate } from '../../domain/gates'
+import { illustrationFiles } from '../../domain/illustrations'
 import { readItem } from '../../domain/items'
 import { readOutline } from '../../domain/outline'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
@@ -78,7 +74,7 @@ async function buildCanvasSnapshot(
 					title:
 						typeof asset.metadata.label === 'string'
 							? asset.metadata.label
-							: assetCardLabel(asset.assetId),
+							: workAssetLabel(project, workId, asset.assetId),
 					status:
 						asset.status === 'drawn'
 							? ('approved' as const)
@@ -166,7 +162,7 @@ async function buildCanvasSnapshot(
 			return {
 				itemId: asset.assetId,
 				kind: asset.kind,
-				title: assetCardLabel(asset.assetId),
+				title: workAssetLabel(project, workId, asset.assetId),
 				status:
 					asset.status === 'drawn'
 						? ('approved' as const)
@@ -240,11 +236,12 @@ export const canvasHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 					for (const p of parts)
 						for (const candidate of p.candidates) {
 							const stored = getAssetCandidate(project, candidate.candidateId)
-							if (stored?.state === 'pending')
-								candidate.cachePath = await ctx.copyProjectImageToCache(
-									project,
-									stored.filePath,
-								)
+							if (stored?.state !== 'pending') continue
+							candidate.note = stored.inspectionSummary ?? undefined
+							candidate.cachePath = await ctx.copyProjectImageToCache(
+								project,
+								stored.filePath,
+							)
 						}
 					return {
 						...base,

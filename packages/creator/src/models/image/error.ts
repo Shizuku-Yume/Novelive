@@ -1,6 +1,7 @@
 import OpenAI from 'openai'
 import type { MaskedConfig } from '../../config'
 import type { CommandError } from '../../contract'
+import { NO_CHANNEL } from '../no-channel'
 
 export type ImageConfig = Omit<
 	MaskedConfig['models']['image'],
@@ -35,6 +36,10 @@ export function safeImageRequestNumber(value: string | null | undefined) {
 		? value
 		: undefined
 }
+
+// 限流与 503 都是服务当场回绝，没有受理，也不会计费。
+export const refusedImageStatus = (status?: number) =>
+	status === 429 || status === 503
 
 export function temporaryImageFailure(error: unknown) {
 	if (error instanceof OpenAI.APIConnectionTimeoutError) return true
@@ -128,6 +133,17 @@ export function imageError(
 			}
 		if (error.status === 429 || /rate.?limit/i.test(detail))
 			return { code: 'network', message: '图片服务限流，未受理本次绘制。' }
+		if (error.status === 503 && NO_CHANNEL.test(detail))
+			return {
+				code: 'network',
+				message:
+					'供应商那边，这个图片模型没有可用的账号或渠道，多半是额度用完了或暂时停用。换一个图片模型，或等额度恢复后再继续。',
+			}
+		if (error.status === 503)
+			return {
+				code: 'network',
+				message: '图片服务暂时不可用，未受理本次绘制。',
+			}
 		if (
 			error instanceof OpenAI.APIConnectionTimeoutError ||
 			error.status === 408 ||

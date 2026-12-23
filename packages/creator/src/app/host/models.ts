@@ -48,9 +48,13 @@ export function registerModelCommands(
 				throw { code: 'invalid_config', message: '请先填写接口地址。' }
 			}
 			const isAnthropic = provider.format === 'anthropic-messages'
-			const url = isAnthropic
-				? `${base.endsWith('/v1') ? base : `${base}/v1`}/models`
-				: `${base}/models`
+			const versioned = /\/v\d+\w*$/.test(base)
+			// 少写 /v1 很常见：照填写的地址要不到列表，就在后面补上再试。
+			const bases = isAnthropic
+				? [versioned ? base : `${base}/v1`]
+				: versioned
+					? [base]
+					: [base, `${base}/v1`]
 			const headers: Record<string, string> = { Accept: 'application/json' }
 			if (provider.apiKey) {
 				if (isAnthropic) {
@@ -60,35 +64,43 @@ export function registerModelCommands(
 					headers.Authorization = `Bearer ${provider.apiKey}`
 				}
 			}
-			let response: Response
-			try {
-				response = await fetch(url, { headers, signal })
-			} catch (error) {
-				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
-				throw {
-					code: 'network',
-					message:
-						error instanceof Error ? error.message : '无法连接到供应商接口',
-				}
-			}
-			if (response.status === 401 || response.status === 403) {
-				throw { code: 'auth', message: `HTTP ${response.status}` }
-			}
-			if (response.status === 404) {
-				throw { code: 'not_found', message: `HTTP 404 (${url})` }
-			}
-			if (!response.ok) {
-				throw { code: 'network', message: `HTTP ${response.status}` }
-			}
 			let payload: unknown
-			try {
-				payload = await response.json()
-			} catch (error) {
-				if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
-				if (error instanceof SyntaxError)
-					throw { code: 'network', message: '模型列表响应不是有效的 JSON' }
-				throw error
+			let found: string | undefined
+			for (const candidate of bases) {
+				let response: Response
+				try {
+					response = await fetch(`${candidate}/models`, { headers, signal })
+				} catch (error) {
+					if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+					throw {
+						code: 'network',
+						message:
+							error instanceof Error ? error.message : '无法连接到供应商接口',
+					}
+				}
+				if (response.status === 401 || response.status === 403) {
+					throw { code: 'auth', message: `HTTP ${response.status}` }
+				}
+				if (response.status === 404 || response.status === 405) continue
+				if (!response.ok) {
+					throw { code: 'network', message: `HTTP ${response.status}` }
+				}
+				try {
+					payload = await response.json()
+				} catch (error) {
+					if (signal.aborted) throw { code: 'cancelled', message: '已取消。' }
+					// 网关首页会对任何路径都回一张网页。
+					if (error instanceof SyntaxError) continue
+					throw error
+				}
+				found = candidate
+				break
 			}
+			if (!found)
+				throw {
+					code: 'model_list_missing',
+					message: `${bases.join('、')} 没有返回模型列表`,
+				}
 			const rawList = Array.isArray(payload)
 				? payload
 				: payload &&
@@ -118,7 +130,10 @@ export function registerModelCommands(
 				})
 			}
 			models.sort((a, b) => a.id.localeCompare(b.id))
-			return { models }
+			return {
+				models,
+				...(found !== base && !isAnthropic ? { baseUrl: found } : {}),
+			}
 		},
 	)
 	registry.register(

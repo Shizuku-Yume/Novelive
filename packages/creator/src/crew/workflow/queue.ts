@@ -1,6 +1,6 @@
 import { sanitizeUserFacingError } from '../../agent-runtime'
 import type { CrewQueueSnapshotDto } from '../../contract/queue'
-import { assetCardLabel, supersedeAssetTask } from '../../domain/assets'
+import { supersedeAssetTask, workAssetLabel } from '../../domain/assets'
 import {
 	assessTasks,
 	duringProduction,
@@ -16,11 +16,10 @@ import {
 	resumePoints,
 	startTask,
 	stopIntent,
-	unverifiedImageRequests,
 } from '../../domain/execution'
 import { type DomainProject, DomainProjectError } from '../../domain/project'
 import { duringChain } from '../../domain/script'
-import { indexInterruptions } from './recovery/requests'
+import { indexInterruptions, requestExplicitRetry } from './recovery/requests'
 import {
 	carryAppliedReview,
 	openReviewRecovery,
@@ -65,8 +64,6 @@ type Waiter = { workId?: string; resolve: () => void }
 
 export class ProductionSlotQueue {
 	private readonly works = new Set<string>()
-	// 没有排队意图的作品也可能在手动画图后出现孤立请求；观察不等于排队。
-	private readonly unqueued = new Set<string>()
 	private readonly listeners = new Set<
 		(snapshot: ProductionQueueSnapshot) => void
 	>()
@@ -91,16 +88,12 @@ export class ProductionSlotQueue {
 			!s.productionRequested &&
 			!s.manualStop &&
 			!s.resumeRequired
-		) {
-			this.unqueued.add(workId)
+		)
 			return
-		}
-		this.unqueued.delete(workId)
 		this.works.add(workId)
 		this.sequence = Math.max(this.sequence, s.order ?? 0)
 	}
 	private bind(workId: string) {
-		this.unqueued.delete(workId)
 		this.works.add(workId)
 		const p = this.project(workId)
 		const s = intent(p, workId)
@@ -142,7 +135,9 @@ export class ProductionSlotQueue {
 	}
 	private projectStatus(id: string) {
 		const p = this.project(id)
-		const entry = queueEntry(p, id, this.isActive(id), assetCardLabel)
+		const entry = queueEntry(p, id, this.isActive(id), (assetId) =>
+			workAssetLabel(p, id, assetId),
+		)
 		if (p.store.getWork(id)?.status !== entry.state)
 			p.store.updateWorkStatus(id, entry.state)
 		return entry
@@ -250,22 +245,19 @@ export class ProductionSlotQueue {
 	async resume(workId: string, chapterId?: string, signal?: AbortSignal) {
 		signal?.throwIfAborted()
 		const p = this.project(workId)
-		const pending = pendingRequests(p, workId)
-		const blocking = new Set(
-			pending
-				.filter(({ owner, ref }) => owner || ref.requestKind !== 'text')
-				.map(({ row }) => row.requestKey),
-		)
-		const requests = resumePoints(p, workId, pending).filter(
-			(ref) =>
-				ref.resultUnknown && ref.requestKey && blocking.has(ref.requestKey),
-		)
-		if (
-			requests.length &&
-			(!assessTasks(p, workId).resumable ||
-				(chapterId && requests.some((ref) => ref.chapterId === chapterId)))
-		)
-			return false
+		// 点继续就是同意把没拿到结果的请求重发一次。
+		for (const { row, owner, retryable, ref } of pendingRequests(p, workId))
+			if (
+				retryable &&
+				row.state === 'unknown' &&
+				(owner || ref.requestKind !== 'text')
+			)
+				await requestExplicitRetry(p, {
+					workId,
+					requestKey: row.requestKey,
+					executionId: row.executionId,
+				})
+		signal?.throwIfAborted()
 		this.bind(workId)
 		const review = openReviewRecovery(p, workId, chapterId)
 		if (review) {
@@ -303,7 +295,6 @@ export class ProductionSlotQueue {
 	async remove(workId: string) {
 		if (this.active?.workId === workId)
 			await this.hardStop(workId, '作品工程已释放')
-		this.unqueued.delete(workId)
 		const removed = this.works.delete(workId)
 		this.publish()
 		return removed
@@ -330,21 +321,14 @@ export class ProductionSlotQueue {
 			: undefined
 	}
 	getEntry(workId: string) {
-		const queued = this.works.has(workId)
-		if (!queued && !this.unqueued.has(workId)) return
+		if (!this.works.has(workId)) return
 		const project = this.project(workId)
-		if (!queued && !unverifiedImageRequests(project, workId).size) return
-		const entry = queueEntry(
-			project,
-			workId,
-			this.isActive(workId),
-			assetCardLabel,
+		return queueEntry(project, workId, this.isActive(workId), (assetId) =>
+			workAssetLabel(project, workId, assetId),
 		)
-		if (queued || entry.resumeRefs.some((ref) => ref.resultUnknown))
-			return entry
 	}
 	getSnapshot(): ProductionQueueSnapshot {
-		const entries = [...this.works, ...this.unqueued]
+		const entries = [...this.works]
 			.flatMap((id) => this.getEntry(id) ?? [])
 			.sort(
 				(a, b) =>
@@ -419,6 +403,8 @@ export class ProductionSlotQueue {
 			const demand = assessTasks(project, workId).runnable[0]
 			if (!demand) break
 			const task = startTask(project, demand)
+			// 接上了，上次留下的中断提示就该消失。
+			indexInterruptions(project, workId)
 			project.store.updateWorkStatus(workId, 'running')
 			this.publish()
 			let result: WorkRunOutcome

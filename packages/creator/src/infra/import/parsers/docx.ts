@@ -2,7 +2,7 @@ import { posix } from 'node:path'
 import { TextWriter, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { SaxesParser } from 'saxes'
 import { assertSafeZipEntries } from './paths'
-import { MAX_CHAPTER_CHARS, noteLine } from './txt'
+import { MAX_CHAPTER_CHARS, noteLine, textSize } from './txt'
 import type { ExtractedBook, ImportExtraction } from './types'
 
 const wordNamespaces = new Set([
@@ -363,7 +363,7 @@ export async function extractDocx(
 					.split('\n')
 					.map((text) => text.trim())
 					.filter(Boolean)) {
-					if (size && size + 2 + bodyLine.length > MAX_CHAPTER_CHARS) {
+					if (size && size + 2 + textSize(bodyLine) > MAX_CHAPTER_CHARS) {
 						chunks.push([])
 						size = 0
 					}
@@ -376,7 +376,7 @@ export async function extractDocx(
 							})
 					first = false
 					chunks[chunks.length - 1].push(bodyLine)
-					size += bodyLine.length + (size ? 2 : 0)
+					size += textSize(bodyLine) + (size ? 2 : 0)
 				}
 			}
 			pendingNotes.push(...notes, ...archived)

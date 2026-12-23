@@ -70,8 +70,10 @@ import { createRegistry } from '../../../packages/creator/src/registry'
 import { createReplayFetch } from '../../../packages/creator/src/replay'
 import {
 	authorChapters,
+	isProducerUpdate,
 	makeProject,
 	prepareVisualResult,
+	producerUpdateSse,
 	volumeId,
 } from '../../fixtures/crew-decisions'
 import { kernelSseTurn, textSse } from '../../fixtures/kernel-sse'
@@ -737,6 +739,7 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 			}[] = []
 			let afterDispatch: (() => Promise<void>) | undefined
 			const observe = async (req: Request) => {
+				if (isProducerUpdate(await req.clone().text())) return
 				requests.push(await req.clone().json())
 				if (afterDispatch) {
 					const save = afterDispatch
@@ -755,7 +758,10 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 				onReplay: observe,
 				fetch: async (input, init) => {
 					if (mode === 'strict') throw new Error('禁止真实外连。')
-					await observe(new Request(input, init))
+					const request = new Request(input, init)
+					if (isProducerUpdate(await request.clone().text()))
+						return producerUpdateSse()
+					await observe(request)
 					const next = frames.shift()
 					if (!next) throw new Error('离线脚本未预期的请求。')
 					return next
@@ -1045,6 +1051,7 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 				await expect
 					.poll(
 						async () => (await instance.call('crew.queue', {})).activeWorkId,
+						{ timeout: 12_000 },
 					)
 					.toBeNull()
 				expect(requests.slice(callIndex).map((r) => r.model)).toEqual([

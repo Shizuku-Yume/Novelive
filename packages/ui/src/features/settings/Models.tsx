@@ -133,7 +133,9 @@ function list(config: MaskedConfig): ModelOption[] {
 			provider: p,
 			model,
 			group: p.name,
-			label: p.name + ' · ' + modelDisplayName(model),
+			label:
+				(config.providers.length > 1 ? p.name + ' · ' : '') +
+				modelDisplayName(model),
 		})),
 	)
 }
@@ -491,7 +493,11 @@ function Connection({
 		<div className={s.connectionForm}>
 			<div className={s.connectionFields}>
 				<Field label={t('供应商名称')}>
-					<TextInput value={v.name} onChange={(name) => edit({ name })} />
+					<TextInput
+						value={v.name}
+						placeholder={validUrl ? new URL(v.baseUrl).hostname : undefined}
+						onChange={(name) => edit({ name })}
+					/>
 				</Field>
 				<Field label={t('接入点格式')}>
 					<Select
@@ -536,9 +542,10 @@ function Connection({
 						onClick={() =>
 							void run(async () => {
 								mark(false)
-								await call('model.fetchProviderModels', {
+								const { baseUrl } = await call('model.fetchProviderModels', {
 									providerId: provider.id,
 								})
+								if (baseUrl) await save({ ...provider, baseUrl })
 								mark(true)
 							})
 						}
@@ -548,10 +555,14 @@ function Connection({
 				)}
 				<Save
 					dirty={dirty}
-					valid={!!v.name.trim() && validUrl}
+					valid={validUrl}
 					reset={() => set(undefined)}
 					save={async () => {
-						await save({ ...v, name: v.name.trim(), baseUrl: v.baseUrl.trim() })
+						await save({
+							...v,
+							name: v.name.trim() || new URL(v.baseUrl).hostname,
+							baseUrl: v.baseUrl.trim(),
+						})
 						set(undefined)
 						mark(false)
 						close?.()
@@ -619,8 +630,9 @@ function Fetch({
 							disabled={!ids.length}
 							onClick={() =>
 								void run(async () => {
-									const next = available
-										.filter((m) => ids.includes(m.id))
+									// 按勾选的先后：先选的先派上用场。
+									const next = ids
+										.flatMap((id) => available.filter((m) => m.id === id))
 										.map((entry) =>
 											modelEntry({
 												...entry,
@@ -825,8 +837,13 @@ function ProviderDetails({
 	p,
 	save,
 	remove,
+	fresh,
+	onFetched,
 }: {
 	config: MaskedConfig
+	/** 刚添加的供应商：直接去拿它的模型列表。 */
+	fresh: boolean
+	onFetched: () => void
 	onAssign: () => void
 	p: MaskedModelProvider
 	save: PreferencesProps['save']
@@ -876,8 +893,46 @@ function ProviderDetails({
 	}
 	async function add(models: ProviderModel[]) {
 		const additions = await enrich(models)
-		await update({ ...provider, models: [...provider.models, ...additions] })
+		// 还空着的位置直接用上新加的模型；已经分配过的不动。
+		const pick = (fits: (m: ProviderModel) => boolean) => {
+			const model = additions.find(fits)
+			return model && { providerId: p.id, modelId: model.id }
+		}
+		const text = pick((m) => m.kind === 'text')
+		const fits: Record<ModelSlot, ModelRef | undefined> = {
+			fast: text,
+			main: text,
+			writing: text,
+			visual: pick((m) => m.kind === 'text' && !!m.vision),
+			image: pick((m) => m.kind === 'image'),
+		}
+		const assignments = Object.fromEntries(
+			Object.entries(fits).filter(
+				([slot, ref]) => ref && !config.assignments[slot as ModelSlot],
+			),
+		)
+		await save({
+			providers: toUpdateProviders(config.providers, {
+				id: p.id,
+				provider: { ...provider, models: [...provider.models, ...additions] },
+			}),
+			assignments,
+		})
 	}
+	const openList = () =>
+		run(async () => {
+			const { models, baseUrl } = await call('model.fetchProviderModels', {
+				providerId: p.id,
+			})
+			if (baseUrl) await update({ ...provider, baseUrl })
+			show(models)
+		})
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 只在刚添加时自动拿一次
+	useEffect(() => {
+		if (!fresh) return
+		onFetched()
+		void openList()
+	}, [fresh])
 	return (
 		<div className={s.formContent}>
 			<section className={s.fields}>
@@ -912,17 +967,8 @@ function ProviderDetails({
 						<Button
 							icon={Download}
 							disabled={busy}
-							onClick={() =>
-								void run(async () =>
-									show(
-										(
-											await call('model.fetchProviderModels', {
-												providerId: p.id,
-											})
-										).models,
-									),
-								)
-							}
+							loading={busy}
+							onClick={() => void openList()}
 						>
 							{t('从接口获取')}
 						</Button>
@@ -1081,6 +1127,7 @@ export function Models({
 		return matches.length === 1 ? matches[0]?.id : undefined
 	})
 	const [remove, ask] = useState(false)
+	const [added, setAdded] = useState<string>()
 	const { run, busy } = useOperation()
 	const active =
 		config.providers.find((p) => p.id === selected) ?? config.providers[0]
@@ -1151,6 +1198,8 @@ export function Models({
 							<ProviderDetails
 								config={config}
 								p={active}
+								fresh={added === active.id}
+								onFetched={() => setAdded(undefined)}
 								save={save}
 								remove={() => ask(true)}
 								onAssign={() => onTabChange('slots')}
@@ -1192,6 +1241,7 @@ export function Models({
 								providers: [...toUpdateProviders(config.providers), p],
 							})
 							select(p.id)
+							setAdded(p.id)
 						}}
 					/>
 				</Modal>

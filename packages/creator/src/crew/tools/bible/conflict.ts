@@ -18,11 +18,7 @@ import {
 	isPlainRecord,
 	normalizeBibleEntryPayload,
 } from './helpers'
-import {
-	entryDisplayLabel,
-	entryLabelResolvers,
-	entrySummaryText,
-} from './labels'
+import { entryChange, entryDisplayLabel, entryLabelResolvers } from './labels'
 import type {
 	BibleResolveConflictDetails,
 	BibleToolDeps,
@@ -182,26 +178,15 @@ export function createBibleResolveConflictTool(
 					targetRevision: editResult.workRevision,
 					title: '裁决设定冲突',
 					summary: summaryText,
-					change: {
-						kind: 'text',
-						before: editResult.previousEntry
-							? entryDisplayLabel(
-									params.collection,
-									editResult.previousEntry,
-									entryLabelResolvers(ctx, resolved),
-								) +
-								'：' +
-								entrySummaryText(params.collection, editResult.previousEntry)
-							: '',
-						after:
-							entryDisplayLabel(
-								params.collection,
-								editResult.entry,
-								entryLabelResolvers(ctx, resolved),
-							) +
-							'：' +
-							entrySummaryText(params.collection, editResult.entry),
-					},
+					change: entryChange(
+						entryDisplayLabel(
+							params.collection,
+							editResult.entry,
+							entryLabelResolvers(ctx, resolved),
+						),
+						editResult.previousEntry,
+						editResult.entry,
+					),
 				})
 
 				return {

@@ -329,6 +329,41 @@ export class SourceIndex {
 			) as unknown as IndexedParagraph[]
 	}
 
+	/**
+	 * 每组名字第一次出现在哪一段；全书没出现的不返回。
+	 * `fromSeq` 之前没有改编的章节（简介、人物介绍等）读者看不到，不算。
+	 */
+	firstMentions(
+		workId: string,
+		names: ReadonlyMap<string, readonly string[]>,
+		fromSeq: number,
+	): Map<string, { chapterId: string; paragraphId: string }> {
+		const pending = new Map(names)
+		const found = new Map<string, { chapterId: string; paragraphId: string }>()
+		const rows = this.database
+			.prepare(
+				`SELECT s.chapter_id AS chapterId, s.paragraph_id AS paragraphId, s.text
+				FROM source_paragraph s JOIN chapter c
+					ON c.work_id = s.work_id AND c.chapter_id = s.chapter_id
+				WHERE s.work_id = ? AND (c.participates_in_adaptation = 1 OR c.seq >= ?)
+				ORDER BY c.seq, s.rowid`,
+			)
+			.iterate(workId, fromSeq) as Iterable<{
+			chapterId: string
+			paragraphId: string
+			text: string
+		}>
+		for (const { chapterId, paragraphId, text } of rows) {
+			for (const [id, terms] of pending) {
+				if (!terms.some((term) => text.includes(term))) continue
+				found.set(id, { chapterId, paragraphId })
+				pending.delete(id)
+			}
+			if (!pending.size) break
+		}
+		return found
+	}
+
 	/** Every paragraph of the given chapters, with its rowid. */
 	paragraphs(
 		workId: string,

@@ -520,11 +520,5 @@ export const editorHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 			// 任务按新设置执行（PRD-7，后台刷新，见 refreshProductionSettings）。
 			return saved
 		})
-		registry.register('work.restoreDerivedAccent', async (input) => {
-			const { project, volumeId } = await sessions.editorWork(input.workId)
-			const { restoreDerivedAccent } = await loadEditor()
-			const saved = await restoreDerivedAccent(project, volumeId, input)
-			return saved
-		})
 	},
 }

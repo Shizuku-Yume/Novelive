@@ -98,6 +98,12 @@ export function activityCompanions(entries: SessionEntryDto[]) {
 				)
 			)
 				hidden.add(entryId)
+			// 图已经摆在卡片里，不再补一行“画好了”。
+			if (
+				activity.cardKind === 'asset_preview' &&
+				batch.some((e) => e.card?.candidateIds?.length)
+			)
+				hidden.add(entryId)
 			if (
 				activity.cardKind === 'review' &&
 				batch.some((e) => e.card?.kind === 'review' && !e.card.error)

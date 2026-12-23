@@ -11,13 +11,14 @@ import {
 	type ProductionDemand,
 	stopIntent,
 } from '../../domain/execution'
-import { retireStartedProposals } from '../../domain/gates'
+import { currentGate, retireStartedProposals } from '../../domain/gates'
 import {
 	type ChapterRecord,
 	type DomainProject,
 	DomainProjectError,
 } from '../../domain/project'
 import { currentPublicationId } from '../../domain/publication'
+import { besideChain } from '../../domain/script'
 import { titleForAnchor } from '../../domain/session-title'
 import { effectiveWork, preferences } from '../../domain/settings'
 import {
@@ -28,7 +29,7 @@ import {
 	isAnchorAllowedForRole,
 	RoleBoundaryError,
 } from '../roles'
-import type { WorkflowControlHooks } from '../tools'
+import { chapterStagingReview, type WorkflowControlHooks } from '../tools'
 import { ConcurrentAssetPool } from './asset-pool'
 import { continuationFor, retainedDirectReceipt } from './continue-turn'
 import { childHandoff, workflowHandoffs } from './handoff'
@@ -38,6 +39,7 @@ import {
 	gateDisplayLabel,
 	groupChaptersByVolume,
 	listClearedGates,
+	shouldPauseAfterStep,
 } from './plan'
 import {
 	dispatchRole,
@@ -45,7 +47,7 @@ import {
 	requireCapability,
 	verifyDirect,
 } from './plan/dispatch'
-import { beforeSourceEdit } from './plan/review'
+import { beforeSourceEdit, reviewGate } from './plan/review'
 import { executeProjected } from './projection'
 import {
 	type ProductionQueueSnapshot,
@@ -103,6 +105,27 @@ export {
 	findOrCreateAnchoredSession,
 	gateDisplayLabel,
 	listClearedGates,
+}
+
+type WriteAhead = Promise<
+	{ ok: true; outcome?: WorkRunOutcome } | { ok: false; error: unknown }
+>
+
+// 本章做完要等创作者看的，不抢跑下一章。
+function pausesBeforeNext(
+	project: DomainProject,
+	workId: string,
+	chapter: ChapterRecord,
+) {
+	const plan = evaluateWorkflowPlan(project, {
+		workId,
+		volumeId: chapter.volumeId,
+		chapterId: chapter.chapterId,
+	})
+	return [
+		...phaseSteps(plan, 'visual').map((s) => s.stepId),
+		'chapter_publish',
+	].some((stepId) => shouldPauseAfterStep(plan, stepId))
 }
 
 export class CrewWorkflowScheduler {
@@ -344,6 +367,7 @@ export class CrewWorkflowScheduler {
 
 		project.store.updateWorkStatus(workId, 'running')
 		let anyNeedsAttention = false
+		const problems: string[] = []
 		const stepCtx = this.createStepContext(project, runtime, task)
 		stepCtx.executionId = task?.executionId
 		stepCtx.productionTaskId = task?.taskId
@@ -367,7 +391,53 @@ export class CrewWorkflowScheduler {
 			}
 			if (task?.kind === 'batch') {
 				const run = await runRework(stepCtx, task, signal)
-				if (run) return run
+				const next = run?.next
+				const chapter = next && project.store.getChapter(workId, next.chapterId)
+				if (run && !chapter) {
+					// 停在画风或造型确认时重画的候选，直接补进待确认的那张卡。
+					if (
+						currentGate(project, workId, 'first_chapter_visual')?.status ===
+						'waiting'
+					)
+						reviewGate(
+							stepCtx,
+							workId,
+							evaluateWorkflowPlan(project, {
+								workId,
+								volumeId: work.volumeId,
+							}),
+							'first_chapter_visual',
+							'first_chapter_visual',
+						)
+					const { status, detail } = run.outcome
+					if (status === 'needs_attention' && detail)
+						this.emit({ type: 'work_needs_attention', workId, detail })
+					return run.outcome
+				}
+				if (next && chapter) {
+					const { haltOutcome } = await this.runChapterPhase(
+						stepCtx,
+						workId,
+						chapter,
+						'write',
+						signal,
+						next.done,
+					)
+					if (haltOutcome) return haltOutcome
+					const visual = await this.runChapterDirectPaintAndPublish(
+						stepCtx,
+						workId,
+						chapter,
+						signal,
+						next.done,
+					)
+					return (
+						visual.haltOutcome ?? {
+							status: visual.needsAttention ? 'needs_attention' : 'done',
+							detail: visual.detail,
+						}
+					)
+				}
 			}
 			if (task?.kind === 'asset')
 				return await runSingleAsset(
@@ -499,36 +569,82 @@ export class CrewWorkflowScheduler {
 					}
 				}
 			} else {
-				for (const chapter of chapters) {
-					if (signal?.aborted) {
-						return { status: 'paused', detail: '制作流程已中止。' }
+				// 上一章画图时先写下一章，最多领先一章。
+				let ahead: { chapterId: string; done: WriteAhead } | undefined
+				const stop = new AbortController()
+				const aheadSignal = signal
+					? AbortSignal.any([signal, stop.signal])
+					: stop.signal
+				try {
+					for (const [index, chapter] of chapters.entries()) {
+						if (signal?.aborted) {
+							return { status: 'paused', detail: '制作流程已中止。' }
+						}
+						if (
+							await isChapterAlreadyPublishedAndSettled(
+								stepCtx,
+								workId,
+								chapter,
+							)
+						) {
+							continue
+						}
+						if (ahead?.chapterId !== chapter.chapterId) {
+							const outcome = await this.runChapterWriteAndReview(
+								stepCtx,
+								workId,
+								chapter,
+								signal,
+							)
+							if (outcome) return outcome
+						} else {
+							const written = await ahead.done
+							if (!written.ok) throw written.error
+							if (written.outcome) return written.outcome
+						}
+						const next = chapters[index + 1]
+						ahead =
+							next &&
+							next.volumeId === chapter.volumeId &&
+							!stepCtx.appliedReview &&
+							!pausesBeforeNext(project, workId, chapter) &&
+							!(await isChapterAlreadyPublishedAndSettled(
+								stepCtx,
+								workId,
+								next,
+							))
+								? {
+										chapterId: next.chapterId,
+										done: besideChain(() =>
+											this.runChapterWriteAndReview(
+												stepCtx,
+												workId,
+												next,
+												aheadSignal,
+											),
+										).then(
+											(outcome) => ({ ok: true as const, outcome }),
+											(error: unknown) => ({ ok: false as const, error }),
+										),
+									}
+								: undefined
+						const paintOutcome = await this.runChapterDirectPaintAndPublish(
+							stepCtx,
+							workId,
+							chapter,
+							signal,
+						)
+						if (paintOutcome.haltOutcome) {
+							return paintOutcome.haltOutcome
+						}
+						if (paintOutcome.needsAttention) {
+							anyNeedsAttention = true
+							if (paintOutcome.detail) problems.push(paintOutcome.detail)
+						}
 					}
-					if (
-						await isChapterAlreadyPublishedAndSettled(stepCtx, workId, chapter)
-					) {
-						continue
-					}
-					const writeOutcome = await this.runChapterWriteAndReview(
-						stepCtx,
-						workId,
-						chapter,
-						signal,
-					)
-					if (writeOutcome) {
-						return writeOutcome
-					}
-					const paintOutcome = await this.runChapterDirectPaintAndPublish(
-						stepCtx,
-						workId,
-						chapter,
-						signal,
-					)
-					if (paintOutcome.haltOutcome) {
-						return paintOutcome.haltOutcome
-					}
-					if (paintOutcome.needsAttention) {
-						anyNeedsAttention = true
-					}
+				} finally {
+					stop.abort()
+					await ahead?.done
 				}
 			}
 
@@ -537,7 +653,8 @@ export class CrewWorkflowScheduler {
 			project.store.updateWorkStatus(workId, finalStatus)
 			if (anyNeedsAttention) {
 				const detail =
-					'所有章节已处理完毕，但存在待处理的占位美术资产或需人工确认项。'
+					problems.join('') ||
+					'章节已做完并可以试玩，还有几张图暂用占位图，等你处理。'
 				this.emit({ type: 'work_needs_attention', workId, detail })
 				return {
 					status: 'needs_attention',
@@ -646,9 +763,10 @@ export class CrewWorkflowScheduler {
 		chapter: ChapterRecord,
 		phase: 'write' | 'visual',
 		signal?: AbortSignal,
+		finished: readonly string[] = [],
 	) {
 		const { volumeId, chapterId } = chapter
-		const done = new Set<string>()
+		const done = new Set(finished)
 		let writerSession: StepExecutionInput['writerSession']
 		let paintStepRan = false
 		let needsAttention = false
@@ -711,10 +829,19 @@ export class CrewWorkflowScheduler {
 		workId: string,
 		chapter: ChapterRecord,
 		signal?: AbortSignal,
-	): Promise<{ haltOutcome?: WorkRunOutcome; needsAttention: boolean }> {
+		finished?: readonly string[],
+	): Promise<{
+		haltOutcome?: WorkRunOutcome
+		needsAttention: boolean
+		detail?: string
+	}> {
 		let chapterNeedsAttention = false
 
-		if (currentPublicationId(ctx.project, workId, chapter.chapterId)) {
+		// 重画时剧本没变、发布也还在，仍要接着配图。
+		if (
+			!finished &&
+			currentPublicationId(ctx.project, workId, chapter.chapterId)
+		) {
 			const plan = evaluateWorkflowPlan(ctx.project, {
 				workId,
 				volumeId: chapter.volumeId,
@@ -746,6 +873,7 @@ export class CrewWorkflowScheduler {
 			chapter,
 			'visual',
 			signal,
+			finished,
 		)
 		if (visual.haltOutcome) return visual
 		chapterNeedsAttention = visual.needsAttention
@@ -780,7 +908,10 @@ export class CrewWorkflowScheduler {
 			}
 		}
 
-		return { needsAttention: chapterNeedsAttention }
+		return {
+			needsAttention: chapterNeedsAttention,
+			detail: publishResult.detail,
+		}
 	}
 
 	private async runRoleTurn(
@@ -817,13 +948,14 @@ export class CrewWorkflowScheduler {
 					})
 				: { project, workId, volumeId }
 
-			const targetLanguage = workDoc
-				? effectiveWork(
-						workDoc,
-						preferences(project, workId),
-						baseToolCtx.creationDefaults,
-					).language
-				: 'zh-CN'
+			const work =
+				workDoc &&
+				effectiveWork(
+					workDoc,
+					preferences(project, workId),
+					baseToolCtx.creationDefaults,
+				)
+			const targetLanguage = work?.language ?? 'zh-CN'
 			const mergedControlHooks: WorkflowControlHooks = {
 				...baseToolCtx.controlHooks,
 				onPause: async (targetWorkId, reason) => {
@@ -864,6 +996,7 @@ export class CrewWorkflowScheduler {
 				anchorId: session.anchorId,
 				context: {
 					...baseToolCtx,
+					paintAssetId: input.paintAssetId,
 					// 只给直调的主视觉领槽。无章节的批内造型也会推断出定调步骤，但已由 runBatch 持槽。
 					manualImagePool:
 						input.stepId === 'first_chapter_visual'
@@ -879,6 +1012,9 @@ export class CrewWorkflowScheduler {
 					targetLanguage,
 					...input.promptVars,
 				},
+				// 编剧的创作参数里已经带着这份要求。
+				requirements:
+					session.role === 'writer' ? undefined : work?.settings.requirements,
 				focus: input.focus,
 				isPainterVariant,
 			})
@@ -939,6 +1075,7 @@ export class CrewWorkflowScheduler {
 							workflowRecoveryKey: recoveryKey,
 						}
 			// 口头宣布完成不算交付。先在原会话补交，不重新派发整章。
+			const { deliverWith } = input
 			let finishTurn = input.finishTurn
 			const chapterId = input.chapterId
 			if (
@@ -948,7 +1085,8 @@ export class CrewWorkflowScheduler {
 				const directing = stepId === 'chapter_direct'
 				const tool = directing ? 'art_direct' : 'review_submit'
 				let reminded = false
-				finishTurn = ({ message, toolResults, newMessages }) => {
+				let reviewed = false
+				finishTurn = async ({ message, toolResults, newMessages }) => {
 					if (reminded || message.stopReason !== 'stop' || toolResults.length)
 						return
 					const submitted = (messages: typeof newMessages) =>
@@ -967,8 +1105,23 @@ export class CrewWorkflowScheduler {
 					if (
 						submitted(newMessages) ||
 						(continuation && submitted(continuation.messages))
-					)
-						return
+					) {
+						// 各场是并行提交的，排完整章才看得出谁不该在台上；只请导演回看一次。
+						if (!directing || reviewed) return
+						reviewed = true
+						const doubts = await chapterStagingReview(project, {
+							volumeId: input.volumeId,
+							workId,
+							chapterId,
+						})
+						if (!doubts.length) return
+						runtime.registry.steer(session.sessionId, {
+							role: 'user',
+							content: `整章排完了，再看一眼这几处。该改的场次用一次 art_direct（各场 replaceScene: true）重排，没问题的不用动，不用逐条解释：\n${doubts.join('\n')}`,
+							timestamp: Date.now(),
+						})
+						return { action: 'continue' }
+					}
 					if (
 						message.content.some(
 							(part) =>
@@ -983,6 +1136,40 @@ export class CrewWorkflowScheduler {
 						timestamp: Date.now(),
 					})
 					return { action: 'continue' }
+				}
+			}
+			if (deliverWith) {
+				const next = finishTurn
+				let reminded = false
+				finishTurn = (turn, turnSignal) => {
+					// 交付时创作者正好插话，就再走一轮把话接住。
+					if (
+						turn.toolResults.some(
+							(r) =>
+								deliverWith.includes(r.toolName) &&
+								// 图已经画出来但没过技术检查，由流程决定重画，不在本轮重发。
+								(!r.isError ||
+									(isPlainRecord(r.details) && r.details.issue !== undefined)),
+						) &&
+						!runtime.registry.get(session.sessionId)?.agent.hasQueuedMessages()
+					)
+						return { action: 'end' }
+					if (
+						!reminded &&
+						deliverWith.includes('art_inspect') &&
+						turn.message.stopReason === 'stop' &&
+						!turn.toolResults.length
+					) {
+						reminded = true
+						runtime.registry.steer(session.sessionId, {
+							role: 'user',
+							content:
+								'还没收到验收结论。请按消息里给出的资产编号和候选编号调用 art_inspect 提交。',
+							timestamp: Date.now(),
+						})
+						return { action: 'continue' }
+					}
+					return next?.(turn, turnSignal)
 				}
 			}
 			const result = await runtime.runSession({

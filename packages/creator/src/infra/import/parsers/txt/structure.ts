@@ -1,6 +1,12 @@
 import { headingNumber, headingOrdinal } from '@novelive/format/model'
 
 export const MAX_CHAPTER_CHARS = 20000
+
+/** 篇幅按汉字折算：拉丁字母约四个抵一个汉字，英文章节不会因字母多被拆开。 */
+export function textSize(text: string) {
+	const latin = text.match(/[ -\u024f]/g)?.length ?? 0
+	return text.length - Math.floor((latin * 3) / 4)
+}
 export interface HeadingRule {
 	name: string
 	pattern: RegExp
@@ -9,6 +15,8 @@ export interface HeadingRule {
 	enable: boolean
 	auxiliary?: boolean
 	minimumHits?: number
+	/** 容易和正文里的列举混淆：没有别的章节标题时才用。 */
+	fallback?: boolean
 }
 export const headingRules: HeadingRule[] = [
 	{
@@ -48,6 +56,25 @@ export const headingRules: HeadingRule[] = [
 		example: '1 门',
 		enable: true,
 		minimumHits: 3,
+	},
+	{
+		name: 'sections',
+		pattern:
+			/^[一二三四五六七八九十百]{1,5}(?:[、.．:：\s]\s*[^。！？!?，,]{1,30})?$/,
+		kind: 'chapter',
+		example: '一',
+		enable: true,
+		minimumHits: 2,
+		fallback: true,
+	},
+	{
+		name: 'roman',
+		pattern: /^[IVXL]{1,7}(?:\.(?:\s+\S.{0,60})?)?$/,
+		kind: 'chapter',
+		example: 'II.',
+		enable: true,
+		minimumHits: 2,
+		fallback: true,
 	},
 	{
 		name: 'auxiliary',
@@ -132,7 +159,11 @@ export function parseTxt(
 		.filter((rule) => rule.kind === 'chapter' && !rule.auxiliary)
 		.map((rule) => ({ rule, hits: hits(rule) }))
 		.filter(({ rule, hits }) => hits.length >= (rule.minimumHits ?? 1))
-		.sort((a, b) => b.hits.length - a.hits.length)
+		.sort(
+			(a, b) =>
+				Number(a.rule.fallback ?? false) - Number(b.rule.fallback ?? false) ||
+				b.hits.length - a.hits.length,
+		)
 	const main = ranked[0]
 	const chapterLines = new Set(main?.hits ?? [])
 	for (const rule of rules.filter((rule) => rule.auxiliary))
@@ -204,13 +235,13 @@ export function parseTxt(
 		const chunks: string[][] = [[]]
 		let size = 0
 		for (const paragraph of paragraphs) {
-			if (size && size + 2 + paragraph.length > MAX_CHAPTER_CHARS) {
+			if (size && size + 2 + textSize(paragraph) > MAX_CHAPTER_CHARS) {
 				chunks.push([])
 				size = 0
 			}
 			chunks[chunks.length - 1].push(paragraph)
-			size += paragraph.length + (size ? 2 : 0)
-			if (paragraph.length > MAX_CHAPTER_CHARS)
+			size += textSize(paragraph) + (size ? 2 : 0)
+			if (textSize(paragraph) > MAX_CHAPTER_CHARS)
 				finding(
 					'oversized-paragraph',
 					current.line - 1,
@@ -284,7 +315,14 @@ export function parseTxt(
 			if (seenChapters.has(title))
 				finding('duplicate-chapter', i, '本卷重复章标题')
 			seenChapters.add(title)
-			current = { title, line: i + 1, body: [] }
+			current = {
+				// 光一个“一”当章名，在界面和对话里都认不出是章。
+				title: /^[一二三四五六七八九十百]+$/.test(title)
+					? `第${title}章`
+					: title,
+				line: i + 1,
+				body: [],
+			}
 			explicitChapter = true
 		} else current.body.push(lines[i])
 	}

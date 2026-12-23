@@ -9,7 +9,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
-import { chapterNumberLabel, formatChapterNumeral } from '../../format/chapter'
+import { chapterPrefix, formatChapterNumeral } from '../../format/chapter'
 import { scoped } from '../../i18n'
 import { StatusWord, type StatusWordTone } from '../content/StatusWord'
 import { Checkbox } from '../controls/Checkbox'
@@ -39,7 +39,7 @@ export interface ChapterNavScene {
 
 export interface ChapterNavChapter {
 	readonly chapterId: string
-	/** 权威章序号（如 "01"），传入时原样展示、绝不重算 */
+	/** 章序号（如 "01"）；目录里有标题自带章号时整列不显示 */
 	readonly numberLabel?: string
 	readonly title: string
 	readonly status?: string
@@ -189,6 +189,15 @@ export function ChapterNav({
 }: ChapterNavProps) {
 	const totalChapters = useMemo(
 		() => volumes.reduce((sum, vol) => sum + vol.chapters.length, 0),
+		[volumes],
+	)
+
+	// 原书标题自带章号时不再叠一列序号：封面、序章会让两套数字错开。
+	const numbered = useMemo(
+		() =>
+			!volumes.some((vol) =>
+				vol.chapters.some((ch) => chapterPrefix.test(ch.title)),
+			),
 		[volumes],
 	)
 
@@ -597,10 +606,8 @@ export function ChapterNav({
 		const isActiveChapter = chapter.chapterId === activeChapterId
 		const isExpanded = isChapterExpanded(chapter.chapterId)
 		const isSelected = selectedChapterIds?.has(chapter.chapterId) ?? false
-		const numText = chapterNumberLabel(
-			chapter.title,
-			chapter.numberLabel ?? formatChapterNumeral(indexInVolume),
-		)
+		const numText =
+			numbered && (chapter.numberLabel ?? formatChapterNumeral(indexInVolume))
 		const statusLabel =
 			chapter.status ?? (chapter.excluded ? t('仅参考') : undefined)
 		const statusTone: StatusWordTone = chapter.excluded

@@ -46,6 +46,8 @@ export interface BibleWriteOptions {
 	emitSync?: boolean
 	signal?: AbortSignal
 	skipUnchanged?: boolean
+	/** 只换了称呼，长相没变：已有的图照用。 */
+	keepArt?: boolean
 	fileWriter?: Pick<DomainProject, 'write'>
 }
 
@@ -294,7 +296,9 @@ export async function applyManualBibleEdit<C extends BibleCollectionName>(
 					}
 				}
 				let staleAssetIds: string[] = []
-				if (input.collection === 'character') {
+				if (input.keepArt) {
+					// 图照用，不标过期。
+				} else if (input.collection === 'character') {
 					const beforeSnapshot: VisualBibleSnapshot = {
 						character: previousEntry ? [previousEntry as Character] : [],
 						location: [],
@@ -348,7 +352,6 @@ export async function applyManualBibleEdit<C extends BibleCollectionName>(
 									staleAssetIds,
 								},
 								focus: input.focus,
-								alsoNotifyProducer: true,
 							})
 
 				return {

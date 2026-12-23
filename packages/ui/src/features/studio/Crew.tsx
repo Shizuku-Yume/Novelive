@@ -2,8 +2,7 @@ import { ChevronDown, ChevronRight, Clapperboard } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { display } from '../../format/display'
-import { msg, scoped } from '../../i18n'
+import { actionLabel } from '../../format/action'
 import {
 	Button,
 	CREW_ROLE_META,
@@ -14,30 +13,6 @@ import {
 import { useSessions } from '../sessions'
 import styles from './Crew.module.css'
 import { useCrewRoles } from './useCrewRoles'
-
-// 只翻译内置制作动作，用户命名的检查步骤按原名展示。
-const presetActions = new Set([
-	msg('卷大纲与资料整理'),
-	msg('首章视觉与画风定调'),
-	msg('第一章试玩验收'),
-	msg('第 2 章起自动编剧'),
-	msg('章节自动编剧'),
-	msg('忠实度自动审校'),
-	msg('舞台分镜调度'),
-	msg('后续章节自动出图'),
-	msg('章节自动出图'),
-	msg('美术视觉验收'),
-	msg('发布本章'),
-	msg('章末复核'),
-	msg('绘制素材'),
-	msg('检查画面'),
-])
-const translateAction = scoped('studio')
-
-export function actionLabel(action?: string) {
-	const text = display(action)
-	return presetActions.has(text) ? translateAction(text) : text
-}
 
 export function Crew({ workId }: { workId: string }) {
 	const { t } = useTranslation('studio')

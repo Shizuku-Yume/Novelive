@@ -53,7 +53,14 @@ export function direct(state: StageState, action: CompiledAction): StageState {
 			next.foreground = asset
 			break
 		case 'show':
-			if (asset)
+			if (asset) {
+				// 同一个人只站一处：换位置登场时，原来的位置空出来。
+				for (const [key, sprite] of Object.entries(next.sprites))
+					if (
+						key !== slot &&
+						sprite.assetId.split('/')[0] === asset.split('/')[0]
+					)
+						delete next.sprites[key as StageSlot]
 				next.sprites[slot] =
 					next.sprites[slot]?.assetId.split('/')[0] === asset.split('/')[0]
 						? { ...next.sprites[slot], assetId: asset }
@@ -69,6 +76,7 @@ export function direct(state: StageState, action: CompiledAction): StageState {
 								},
 								layer: Object.keys(slotX).indexOf(slot),
 							}
+			}
 			break
 		case 'face':
 		case 'costume':

@@ -8,6 +8,7 @@ import {
 	resolveWorkImageStyle,
 } from '../assets'
 import { resolveInheritedBible } from '../bible'
+import { readOriginal } from '../illustrations'
 import { type DomainProject, DomainProjectError } from '../project'
 
 type Snapshot = {
@@ -57,6 +58,17 @@ export async function duringChain<T>(
 	}
 }
 
+/** 与当前章并行的下一章：沿用同一次执行，但不共用已冻结的本章输入。 */
+export function besideChain<T>(run: () => Promise<T>) {
+	const current = active.getStore()
+	return current
+		? active.run(
+				{ ...current, input: { upstreamResultRefs: [] }, snapshot: undefined },
+				run,
+			)
+		: run()
+}
+
 export function chainInput(
 	p: DomainProject,
 	ref: { workId: string; chapterId?: string },
@@ -79,19 +91,16 @@ export function chainInput(
 			: {}),
 	}
 }
+const isDetached = ({ p, executionId }: Active) =>
+	!!p.database
+		.prepare('SELECT 1 FROM detached_execution WHERE execution_id=?')
+		.get(executionId)
 export function detached(
 	p: DomainProject,
 	ref: { workId: string; chapterId?: string },
 ) {
 	const current = active.getStore()
-	if (!current || !chainInput(p, ref)) return
-	if (
-		!p.database
-			.prepare('SELECT 1 FROM detached_execution WHERE execution_id=?')
-			.get(current.executionId)
-	)
-		return
-	return current
+	if (current && chainInput(p, ref) && isDetached(current)) return current
 }
 export function frozenScene(p: DomainProject, ref: ChapterRef, id: string) {
 	const chain = detached(p, ref)
@@ -106,6 +115,7 @@ export async function saveDetached(
 	ref: ChapterRef,
 	id: string,
 	text: string,
+	removed: readonly string[] = [],
 ) {
 	const chain = detached(p, ref)
 	if (!chain?.snapshot) return
@@ -122,6 +132,12 @@ export async function saveDetached(
 	const previousSource = frozenScene(p, ref, id)
 	await p.writeFile(path, text)
 	chain.snapshot.scripts[id] = text
+	const { chapter } = chain.snapshot
+	if (removed.length)
+		chain.snapshot.chapter = {
+			...chapter,
+			sceneIds: chapter.sceneIds.filter((row) => !removed.includes(row)),
+		}
 	return {
 		path,
 		previousSource,
@@ -133,9 +149,17 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 	const chain = active.getStore()
 	if (!chain || chain.p !== p || chain.workId !== ref.workId) return
 	const { workId, volumeId, chapterId } = ref
-	if (chain.input.chapterId === chapterId && chain.input.chapterSnapshotRef) {
-		if (chain.snapshot) return chain.input
-		const frozen = chain.input.chapterSnapshotRef
+	const initial = p.store.getChapter(workId, chapterId)?.revision
+	const frozen =
+		chain.input.chapterId === chapterId
+			? chain.input.chapterSnapshotRef
+			: undefined
+	if (frozen && chain.snapshot) return chain.input
+	// 停下来的时候可能换过立绘或画风：剧本没动就按现在的重新取一份，免得画完也用不上。
+	if (
+		frozen &&
+		(chain.input.inputChapterRevision !== initial || isDetached(chain))
+	) {
 		const bytes = await p.readFile(frozen.path)
 		if (contentRefForBytes(frozen.path, bytes).contentId !== frozen.contentId)
 			throw new DomainProjectError(
@@ -147,7 +171,6 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 	}
 	const chapter = await p.readOptional(projectFiles.chapter(ref))
 	if (!chapter?.sceneIds.length) return
-	const initial = p.store.getChapter(workId, chapterId)?.revision
 	const prefix = 'volumes/' + volumeId + '/works/' + workId + '/inputs'
 	async function keep(dir: string, bytes: Buffer, ext = 'json') {
 		const value = contentRefForBytes(prefix, bytes)
@@ -164,7 +187,12 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 	const assets = p.store.listAssets(workId)
 	const bases: Snapshot['bases'] = {}
 	for (const a of assets) {
-		if (!a.currentContent || !['character', 'location'].includes(a.kind))
+		// 过期的基准会在这条链里先重画，差分要照新的画。
+		if (
+			!a.currentContent ||
+			a.status === 'stale' ||
+			!['character', 'location'].includes(a.kind)
+		)
 			continue
 		const bytes = await p.readFile(a.currentContent.path)
 		const copy = await keep('image-base', bytes, 'webp')
@@ -180,7 +208,11 @@ export async function freezeChain(p: DomainProject, ref: ChapterRef) {
 		if (await p.exists(ref.path))
 			references.push({
 				source: ref.path,
-				data: (await p.readFile(ref.path)).toString('base64'),
+				data: (
+					await (style?.source?.kind === 'illustration'
+						? readOriginal(p, ref.path)
+						: p.readFile(ref.path))
+				).toString('base64'),
 			})
 		else if (style?.source?.kind === 'library')
 			throw new DomainProjectError(
@@ -237,6 +269,7 @@ export function chainDelivery(
 	id: string,
 	nvs: string,
 	files: Map<string, string>,
+	removed: readonly string[] = [],
 ) {
 	const chain = active.getStore()
 	if (!chain?.snapshot || !chainInput(p, ref)) return
@@ -244,11 +277,11 @@ export function chainDelivery(
 		...chain.snapshot,
 		scripts: { ...chain.snapshot.scripts, [id]: nvs },
 	}
-	if (!snapshot.chapter.sceneIds.includes(id))
-		snapshot.chapter = {
-			...snapshot.chapter,
-			sceneIds: [...snapshot.chapter.sceneIds, id],
-		}
+	const sceneIds = snapshot.chapter.sceneIds.filter(
+		(row) => !removed.includes(row),
+	)
+	if (!sceneIds.includes(id)) sceneIds.push(id)
+	snapshot.chapter = { ...snapshot.chapter, sceneIds }
 	const data = JSON.stringify(snapshot)
 	const chapterSnapshotRef = contentRefForBytes('', Buffer.from(data))
 	chapterSnapshotRef.path = `volumes/${ref.volumeId}/works/${ref.workId}/inputs/chapter/${chapterSnapshotRef.contentId}.json`

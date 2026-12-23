@@ -161,7 +161,8 @@ function Contents({
 	open?: (id: string) => void
 }) {
 	const { t } = useTranslation('series')
-	const { totals, sharedCharacters } = view
+	const { totals } = view
+	const sharedCharacters = view.characters.filter((c) => c.workCount > 1)
 	const flatWorks = view.volumes.flatMap((volume) =>
 		volume.works.map((work) => ({ volume, work })),
 	)
@@ -292,7 +293,7 @@ function Contents({
 						</div>
 					</Card>
 				) : (
-					<EmptyState icon={Users} text={t('暂无共用角色')} />
+					<EmptyState icon={Users} text={t('还没有角色设定')} />
 				)}
 			</section>
 		</div>
@@ -301,7 +302,7 @@ function Contents({
 
 function PickerPreview({ view }: { view: View }) {
 	const { t } = useTranslation('series')
-	const { totals, sharedCharacters } = view
+	const { totals, characters } = view
 	const flatWorks = view.volumes.flatMap((volume) =>
 		volume.works.map((work) => ({ volume, work })),
 	)
@@ -344,9 +345,9 @@ function PickerPreview({ view }: { view: View }) {
 			</div>
 			<div className={s.previewCharacters}>
 				<h3>{t('共用角色')}</h3>
-				{sharedCharacters.length ? (
+				{characters.length ? (
 					<div className={s.previewCharGrid}>
-						{sharedCharacters.map((c) => (
+						{characters.map((c) => (
 							<div key={c.characterId} className={s.previewChar}>
 								<span className={s.charAvatar} aria-hidden="true">
 									{[...c.name][0] ?? '?'}
@@ -357,7 +358,7 @@ function PickerPreview({ view }: { view: View }) {
 						))}
 					</div>
 				) : (
-					<EmptyState text={t('暂无共用角色')} />
+					<EmptyState text={t('还没有角色设定')} />
 				)}
 			</div>
 		</div>

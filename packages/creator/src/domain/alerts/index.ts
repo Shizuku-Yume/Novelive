@@ -6,6 +6,7 @@ import type {
 } from '../../contract/alerts'
 import type { CrewItem } from '../../contract/items'
 import type { Route } from '../../contract/routes'
+import { chapterHeading } from '../assets'
 import { decisionRefFor, openItemIds, readItem } from '../items'
 import { type DomainProject, DomainProjectError } from '../project'
 import { currentPublicationId } from '../publication'
@@ -324,7 +325,7 @@ function projectAlert(project: DomainProject, row: Delivery): AlertEntry {
 		: undefined
 	const summary =
 		kind === 'chapter_ready'
-			? `第 ${chapter?.seq ?? ''} 章「${chapter?.title ?? ''}」已发布，可以前往游玩。`
+			? `${chapter ? chapterHeading(chapter) : '新章节'}已发布，可以前往游玩。`
 			: kind === 'work_done'
 				? '全部章节制作完成。'
 				: String(

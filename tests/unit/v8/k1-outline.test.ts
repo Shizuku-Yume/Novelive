@@ -15,7 +15,7 @@ import type {
 	CommandOutput,
 	OutlineSelection,
 } from '../../../packages/creator/src/contract'
-import { illustrationSources } from '../../../packages/creator/src/domain/gates'
+import { illustrationSources } from '../../../packages/creator/src/domain/illustrations'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
 import {
 	authorChapters,

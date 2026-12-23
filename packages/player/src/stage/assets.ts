@@ -165,6 +165,10 @@ export class AssetWindow {
 		this.reported.clear()
 	}
 
+	stature(id: string) {
+		return this.resources.stature?.(id)
+	}
+
 	get(id: string) {
 		const entry = this.entries.get(id)
 		if (!entry) throw new Error(`素材未预载：${id}`)

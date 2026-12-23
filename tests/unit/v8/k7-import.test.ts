@@ -58,7 +58,14 @@ function setup(root: string) {
 
 import { fileURLToPath } from 'node:url'
 import { formatVersion, projectFiles } from '@novelive/format/model'
+import { replaceAssetWithLocalUpload } from '../../../packages/creator/src/domain/assets'
+import { resolveInheritedBible } from '../../../packages/creator/src/domain/bible'
+import { initialOutfits } from '../../../packages/creator/src/domain/gates'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
+import {
+	carryEarlierVolumes,
+	earlierDigests,
+} from '../../../packages/creator/src/domain/series'
 import { createStyleLibraryStore } from '../../../packages/creator/src/style-library'
 import { crewHarness, readyOutline } from '../../fixtures/crew-decisions'
 import {
@@ -403,7 +410,7 @@ it('C03 / C04 / B03 领域改名校验修订并广播，跨作角色按实际登
 		expect(final.title).toBe(initial.title)
 		expect(final.volumes[0].title).toBe(initial.volumes[0].title)
 		expect(final.volumes[0].works[0].title).toBe('上卷')
-		expect(final.sharedCharacters).toEqual([
+		expect(final.characters).toEqual([
 			{
 				characterId: 'alice',
 				name: '灯',
@@ -436,7 +443,7 @@ it('S11 导入后真实 Creator 注册表启动目录门禁，离线录制再严
 		}
 	}))
 
-it('reopens the same completed import after reconnect without rereading the source or replacing a same-name project', () =>
+it('reopens the same completed import after reconnect; another same-name import gets a numbered folder', () =>
 	hostTest(async ({ root, call, host }) => {
 		const sourcePath = join(root, 'recover-source.txt')
 		await writeFile(sourcePath, body)
@@ -466,12 +473,15 @@ it('reopens the same completed import after reconnect without rereading the sour
 					...payload,
 					seriesId: '6d53ae10-bbfa-429a-9fbd-17f17fd5561d',
 				}),
-			).toMatchObject({ status: 'error', code: 'project_folder_exists' })
+			).toMatchObject({
+				status: 'ready',
+				projectDir: `${first.projectDir} (2)`,
+			})
 			expect(
 				(await reopened.call('library.list', {})).works.map(
 					(work) => work.workId,
 				),
-			).toEqual(first.workIds)
+			).toEqual(expect.arrayContaining(first.workIds))
 		} finally {
 			await reopened.host.shutdown()
 		}
@@ -495,4 +505,94 @@ it('returns the same joined volume if an acknowledged join reply is requested ag
 		expect(first.status).toBe('joined')
 		expect(await call('import.file', payload)).toEqual(first)
 		expect((await call('library.list', {})).works).toHaveLength(2)
+	}))
+it('续作带上前一卷的人物、译名和正在用的立绘，之后两边各改各的；已有设定时不再带', () =>
+	hostTest(async ({ root, call, create }) => {
+		const { projectDir, workId } = await create()
+		const target = await call('import.target', { projectDir })
+		const joined = await call('import.file', {
+			sourcePath: join(root, '庭院.txt'),
+			encoding: 'utf-8',
+			title: '下卷',
+			folder: root,
+			join: { projectDir: target.projectDir, seriesId: target.seriesId },
+		})
+		if (joined.status !== 'joined') throw new Error(JSON.stringify(joined))
+		using project = await DomainProject.open(projectDir)
+		const refOf = (id: string) => ({
+			workId: id,
+			volumeId: project.store.getWork(id)?.volumeId ?? '',
+		})
+		const first = refOf(workId)
+		const next = refOf(joined.workId)
+		const alice = projectFiles.character({ level: 'work', ...first }, 'alice')
+		await project.write(alice, {
+			formatVersion,
+			entries: [
+				{
+					id: 'alice',
+					name: '灯',
+					status: 'confirmed',
+					aliases: [],
+					major: true,
+					firstSeenChapter: 'ch0001',
+					costumes: [
+						{ id: 'coat', description: '灰外套', fromChapter: 'ch0001' },
+					],
+				},
+			],
+		})
+		await project.write(projectFiles.digest(first.volumeId), {
+			formatVersion,
+			volumeId: first.volumeId,
+			summary: '灯找到了钥匙。',
+		})
+		await replaceAssetWithLocalUpload(project, {
+			...first,
+			assetId: 'alice/coat/neutral',
+			kind: 'character',
+			imageData: await picture('#598db7'),
+			targetRevision: 0,
+			metadata: { characterId: 'alice', outfitId: 'coat' },
+		})
+
+		expect(await carryEarlierVolumes(project, next)).toBe(true)
+		const { character } = await resolveInheritedBible(project, {
+			level: 'work',
+			...next,
+		})
+		expect(character).toMatchObject([{ id: 'alice', name: '灯' }])
+		// 前一卷的章节号在这里没有意义，留着会让她永远「还没登场」。
+		expect(JSON.stringify(character)).not.toContain('ch0001')
+		expect(await earlierDigests(project, next)).toContain('灯找到了钥匙')
+		const portrait = project.store.getAsset(next.workId, 'alice/coat/neutral')
+		expect(portrait).toMatchObject({ status: 'drawn' })
+		// 带来的造型已经定过：首章造型不重审，造型编号改了也不重画。
+		const settled = { outfits: [], missing: [] }
+		expect(initialOutfits(project, next.workId)).toEqual(settled)
+		await project.write(
+			projectFiles.character({ level: 'work', ...next }, 'alice'),
+			{
+				formatVersion,
+				entries: [
+					{
+						...character[0],
+						costumes: [{ id: 'grey_coat', description: '灰外套' }],
+					},
+				],
+			},
+		)
+		expect(initialOutfits(project, next.workId)).toEqual(settled)
+		const own = portrait?.currentContent?.path ?? ''
+		expect(own).toContain(next.workId)
+		await project.writeFile(own, Buffer.from('重画'))
+		expect(
+			(
+				await project.readFile(
+					project.store.getAsset(first.workId, 'alice/coat/neutral')
+						?.currentContent?.path ?? '',
+				)
+			).toString(),
+		).not.toBe('重画')
+		expect(await carryEarlierVolumes(project, next)).toBe(false)
 	}))

@@ -34,7 +34,12 @@ import {
 } from '../../domain/project'
 import { sourceImportId } from '../../domain/source'
 import { seedImportedWorkInDomainDb } from '../../project'
-import { detectSourceFormat, fileStem, folderName } from './sources'
+import {
+	detectSourceFormat,
+	fileStem,
+	folderName,
+	volumeTitleOr,
+} from './sources'
 
 const SUPPORTED_FORMATS: readonly SourceFormat[] = [
 	'txt',
@@ -455,7 +460,7 @@ export async function bootstrapCrewProject(
 			await project.write(projectFiles.volume(volume.volumeId), {
 				formatVersion,
 				volumeId: volume.volumeId,
-				title: volume.title || title,
+				title: volumeTitleOr(volume, volumes.length, title),
 				workIds: [owner],
 			})
 			if (owner !== workId)

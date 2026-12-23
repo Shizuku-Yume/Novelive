@@ -27,7 +27,6 @@ export function registerReferenceCommands(
 				if (draft.steps[name].state !== 'running')
 					draft.steps[name] = { state: 'pending' }
 			}
-			draft.droppedSampleSlots = []
 			draft.conversionPending = []
 			if (draft.status === 'ready') draft.status = 'analyzing'
 			draft.status = deriveStyleStatus(draft)
@@ -113,7 +112,6 @@ export function registerReferenceCommands(
 			if (!hasRemainingSamples) {
 				clearedAll = true
 				draft.steps.samples = { state: 'pending' }
-				draft.droppedSampleSlots = []
 				draft.conversionPending = []
 				if (draft.status === 'ready') draft.status = 'analyzing'
 			}

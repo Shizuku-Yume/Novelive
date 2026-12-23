@@ -38,7 +38,7 @@ test('M5 share surfaces confirm overwrite after adding the package extension', a
 				[stem, stem, destination, join(profile, '新作品')],
 			)
 			const pick = () =>
-				page.evaluate(() => window.novelive.pickPackageDestination?.())
+				page.evaluate(() => window.novelive.pickPackageDestination?.('作品'))
 			expect(await pick()).toBeNull()
 			expect(await pick()).toBe(destination)
 			expect(await pick()).toBe(destination)

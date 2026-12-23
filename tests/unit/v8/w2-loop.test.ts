@@ -39,8 +39,10 @@ import { visionFor } from '../../fixtures/cassettes/style-library/provider'
 import {
 	bindDecision,
 	type Harness,
+	isProducerUpdate,
 	makeProject,
 	prepareVisualResult,
+	producerUpdateSse,
 	replayScenario,
 } from '../../fixtures/crew-decisions'
 import { kernelSse, textSse } from '../../fixtures/kernel-sse'
@@ -88,6 +90,7 @@ async function offlineReply(
 	sent: Sent[],
 	upstream: typeof fetch,
 ) {
+	if (isProducerUpdate(await request.clone().text())) return producerUpdateSse()
 	const wire = await capture(request)
 	sent.push(wire)
 	if (wire.kind === 'text') {
@@ -304,10 +307,7 @@ it('W2 回放：两个场景跨脚本、导演参数与回执双向关联，不�
 						},
 						{
 							role: 'tool',
-							content:
-								'已完成场景「ch0001/' +
-								chosen +
-								'」调度规划：已写入 2 条舞台指令；',
+							content: `场景 ${chosen} 已排好：已写入 2 条舞台指令；`,
 						},
 					],
 				}),
@@ -1509,11 +1509,22 @@ it('S36 / finish_old：演出期间连续两次正式应用，以冻结的原章
 					)
 						return kernelSse('art_direct', {
 							chapterId,
-							sceneId,
-							directives: [
-								{ afterLineId: 'aaaa', op: 'cg', asset: 'cg-stage' },
+							scenes: [
+								{
+									sceneId,
+									directives: [
+										{ atLineId: 'aaaa', op: 'cg', asset: 'cg-stage' },
+									],
+									newAssets: [
+										{
+											id: 'cg-stage',
+											kind: 'cg',
+											name: '夜色',
+											description: '夜色',
+										},
+									],
+								},
 							],
-							newAssets: [{ id: 'cg-stage', kind: 'cg', description: '夜色' }],
 						})
 					return assistant(n, raw)
 				},
@@ -2047,9 +2058,9 @@ it('G3 / 20：调序只列实际使用旧前章的衔接，已发布剧本及章
 			})
 			const queue = await start(h)
 			expect(queue.entries.find((e) => e.workId === workId)?.state).toBe('done')
-			expect(
-				h.requests.some((raw) => raw.includes('上一章（ch-1）末尾衔接')),
-			).toBe(true)
+			expect(h.requests.some((raw) => raw.includes('上一章（ch-1）末尾'))).toBe(
+				true,
+			)
 			const old = await h.call('workflow.outline.get', { workId })
 			const order = [chapterId, 'ch-2']
 			const snapshots = () =>

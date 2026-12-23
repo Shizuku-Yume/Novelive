@@ -39,14 +39,7 @@ export function renderRolePrompt(
 	vars?: Record<string, string | undefined>,
 	systemPrompt?: string,
 ): string {
-	let template = systemPrompt || loadRolePromptTemplate(role)
-	// 自动整章返修共用语法和改编纪律，但不用普通会话的改场、同步等工具指令。
-	if (role === 'writer') {
-		template = template.replace(
-			/<!-- writer:standard -->\r?\n([\s\S]*?)<!-- \/writer:standard -->\r?\n/g,
-			vars?.writerMode === 'revision' ? '' : '$1',
-		)
-	}
+	const template = systemPrompt || loadRolePromptTemplate(role)
 	if (!vars) {
 		return template
 	}
@@ -64,6 +57,13 @@ export function listRolePromptTemplates(): Record<CrewRole, string> {
 		(role) => [role, loadRolePromptTemplate(role)] as const,
 	)
 	return Object.fromEntries(entries) as Record<CrewRole, string>
+}
+
+/** 设定、剧本、演出和画面都要照同一份改编要求来，只告诉编剧会让画面停在原作里。 */
+export function requirementsPrompt(requirements?: string) {
+	const text = requirements?.trim()
+	if (!text) return ''
+	return `\n\n## 创作者对本作的改编要求\n\n${text}\n\n你负责的部分按这份要求来做；它改动了原文的时代、地点、身份或外形时，以它为准，没提到的照原文。整理设定时直接写改编后的样子，后面的画面和剧本都以设定为准。`
 }
 
 export function showCardPrompt(tools: readonly { name: string }[]) {
@@ -86,7 +86,7 @@ export function delegationPrompt(
 	if (role === 'writer')
 		return (
 			general +
-			'\n备料时分别委派原文、设定与前文核对，合并为有段落出处的笔记；子助手不得落笔。'
+			'\n备料时原文、设定与上一章结尾已经附好，不要委派重读；只有要核对其他多个章节时才委派。子助手不得落笔。'
 		)
 	return general
 }

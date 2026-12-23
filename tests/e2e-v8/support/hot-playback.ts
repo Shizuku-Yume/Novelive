@@ -133,7 +133,7 @@ export async function hotPlayback(
 									chapterId: at.chapterId,
 									sceneId: request.sceneId,
 									mode: 'replace_scene',
-									source: request.source,
+									script: request.source,
 								}),
 							},
 						},
@@ -198,7 +198,7 @@ export async function hotPlayback(
 		const bounds = await stage.boundingBox()
 		await expect
 			.poll(async () => (await player()).script)
-			.toContain(`alice: “${editedText}” #0002`)
+			.toContain(`alice: ${editedText} #0002`)
 		await expect(dialogue).toContainText(editedText)
 		await expect(page.getByText('已更新', { exact: true })).toBeVisible()
 		const updated = await player()

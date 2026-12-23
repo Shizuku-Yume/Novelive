@@ -164,6 +164,17 @@ a {
 	text-decoration: none;
 }
 
+/* 图片解码完再淡入 */
+.fade-image {
+	transition:
+		opacity var(--dur-slow) var(--ease-out),
+		transform var(--dur-slow) var(--ease-out);
+}
+.fade-image[data-arriving] {
+	opacity: 0;
+	transition: none;
+}
+
 @keyframes skeleton-wave {
 	0% {
 		background-position: 200% 0;

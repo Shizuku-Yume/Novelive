@@ -412,6 +412,7 @@ export function Reader({
 						volumes={volumes}
 						activeChapterId={at && chapterKey(at)}
 						collapsibleVolumes={volumes.length > 1}
+						emptyText={series ? undefined : ''}
 						onSelectChapter={(id) => {
 							const c = chapters.find((row) => row.chapterId === id)
 							if (c) {

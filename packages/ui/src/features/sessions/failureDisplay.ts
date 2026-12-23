@@ -14,7 +14,7 @@ const modelDiagnostics = new Set([
 	msg('请在模型设置中提高输出上限，或缩短单次生成的内容。'),
 	msg('模型回复中途停止'),
 	msg('只收到部分正文，未作为完整结果保存。'),
-	msg('请先核对服务商记录和用量，再决定是否重新生成。'),
+	msg('可以直接继续；重新生成会多用一次额度。'),
 ])
 const diagnostic = (text: string) =>
 	modelIdleMessage(text) ?? (modelDiagnostics.has(text) ? t(text) : text)
@@ -23,7 +23,7 @@ export function failureDisplay(entry: SessionEntryDto) {
 	const { card } = entry
 	const error = card?.error
 	const summary = display(card?.summary)
-	// 请求编号在制作队列核对，不让它触发整条消息的内部标识过滤。
+	// 请求编号只供排查，不让它触发整条消息的内部标识过滤。
 	const message = display(error?.message?.replace(/请求编号：[\w-]+。/u, ''))
 	// 旧工具卡的业务原因保存在摘要，通用的异常分类不能替换它或引导去改模型。
 	const business =

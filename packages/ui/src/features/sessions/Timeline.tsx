@@ -6,6 +6,7 @@ import type {
 	SessionCitation,
 	SessionEntryDto,
 } from '@novelive/creator/contract'
+import { ArrowDown, ArrowUpRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -19,27 +20,65 @@ import {
 	DecisionCard,
 	Details,
 	ErrorNotice,
+	IconButton,
+	KvRow,
 	MessageList,
 	Textarea,
 	ZoomTile,
 } from '../../kit'
 import { offerQuote } from '../../TextMenu'
-import { Activity, type ActivityPart, cardActivity } from './Activity'
+import {
+	Activity,
+	type ActivityPart,
+	cardActivity,
+	syncActivity,
+} from './Activity'
 import { activityCompanions, type LiveActivity } from './activity-model'
 import { attachmentUrl, call, imageUrl } from './api'
 import { type Approval, readApproval } from './approval'
 import { DecisionHistory } from './DecisionHistory'
-import { EntryResults, hasEntryResults } from './EntryResults'
+import {
+	CandidatePicks,
+	CurrentPicture,
+	EntryResults,
+	hasEntryResults,
+} from './EntryResults'
 import { failureDisplay } from './failureDisplay'
 import { Handoff } from './Handoff'
 import type { Decisions, Target } from './host'
 import { useSessions } from './host'
 import { ItemCard, itemEntry, itemProposal, ReviewNotes } from './ItemCard'
 import { MemberCard } from './MemberCard'
+import { OutlineBrief } from './OutlineBrief'
 import s from './Sessions.module.css'
+import { Waiting } from './Waiting'
 
 type Run = (action: () => Promise<void>, conflictHint?: string) => void
 type Receipt = CommandOutput<'crew.decision'>
+
+type Picture = { id: string; src: string; label: string }
+
+function Pictures({ title, items }: { title: string; items: Picture[] }) {
+	return (
+		<ActionCard
+			title={items.length > 1 ? `${title} · ${items.length}` : title}
+			summary={
+				<div className={s.pictures}>
+					{items.map((item) => (
+						<ZoomTile
+							key={item.id}
+							variant="expression"
+							fit="contain"
+							src={item.src}
+							caption={item.label}
+							ariaLabel={item.label}
+						/>
+					))}
+				</div>
+			}
+		/>
+	)
+}
 
 function DecisionResult({
 	result,
@@ -51,77 +90,17 @@ function DecisionResult({
 	const { t } = useTranslation('sessions')
 	const go = useNavigate()
 	const { closeWork } = useSessions()
-	const { workId, decisionId, writes, queue, resultRoute } = result
+	const { workId, decisionId, queue, resultRoute } = result
 	const entry = queue.entries.find((row) => row.workId === workId)
-	// order is a persistent tie-breaker, not the current position after priority changes.
-	const waiting = queue.entries.filter(
-		(row) =>
-			row.state === 'queued' &&
-			row.eligible &&
-			row.workId !== queue.activeWorkId,
-	)
-	const position = waiting.findIndex((row) => row.workId === workId) + 1
-	const states = {
-		queued: position ? t('队列第 {{n}} 位', { n: position }) : t('等待调度'),
-		running: t('制作中'),
-		paused: t('已暂停'),
-		waiting_confirm: t('待确认'),
-		needs_attention: t('需要处理'),
-		done: t('制作完成'),
-	}
 	const held =
 		result.status === 'held' ||
 		(result.decision === 'approve' &&
 			result.status !== 'executed' &&
 			entry?.manualStop)
-	const kinds: Record<string, string> = {
-		gate_part: t('审阅决定'),
-		asset: t('素材'),
-		outline: t('目录'),
-		illustrations: t('插图取舍'),
-		work: t('作品'),
-		chapter: t('章节'),
-	}
-	const labels = Array.from(
-		new Set(writes.map((w) => kinds[w.kind]).filter(Boolean)),
-	)
 	return (
 		<div data-testid="receipt">
 			<DecisionHistory result={result} proposal={proposal} />
-			{held ? t('继续制作后执行') : display(result.summary, t('已处理'))} ·{' '}
-			{t('写入 {{count}} 项，待处理 {{left}} 项', {
-				count: writes.length,
-				left: result.remainingItemIds.length,
-			})}
-			{labels.length > 0 && ` · ${labels.join(' / ')}`}
-			{entry && (
-				<div>
-					{t('制作队列')} ·{' '}
-					{entry.manualStop ? t('已停止') : states[entry.state]}
-				</div>
-			)}
-			{result.status === 'unknown' && (
-				<Button
-					onClick={() => {
-						const unknown = entry?.resumeRefs.filter(
-							(ref) =>
-								ref.resultUnknown &&
-								result.executionIds.includes(ref.executionId),
-						)
-						const requestKey =
-							unknown?.length === 1 ? unknown[0].requestKey : undefined
-						closeWork(workId)
-						go(
-							'/queue?' +
-								new URLSearchParams(
-									requestKey ? { workId, requestKey } : { workId },
-								),
-						)
-					}}
-				>
-					{t('去制作队列', { ns: 'studio' })}
-				</Button>
-			)}
+			{held && <div>{t('继续制作后执行')}</div>}
 			<Button
 				variant="ghost"
 				onClick={() => {
@@ -367,9 +346,20 @@ function Proposal({
 			? 'warning'
 			: proposal.status === 'approved' || proposal.status === 'executed'
 				? 'success'
-				: proposal.status === 'conflict' || proposal.status === 'expired'
-					? 'error'
-					: 'neutral'
+				: 'neutral'
+	if (
+		!result &&
+		(proposal.status === 'expired' || proposal.status === 'conflict')
+	)
+		return (
+			<p
+				className={s.expired}
+				data-testid="decision"
+				data-proposal-id={proposalId}
+			>
+				{display(proposal.title, t('提案'))} · {statuses[proposal.status]}
+			</p>
+		)
 	return (
 		<DecisionCard
 			testId="decision"
@@ -378,10 +368,26 @@ function Proposal({
 					{display(proposal.title, t('提案'))}
 				</span>
 			}
-			detail={display(proposal.summary)}
+			detail={
+				<>
+					{display(proposal.summary)}
+					{!result &&
+						proposal.status === 'pending' &&
+						proposal.fields?.map(({ label, value }) => (
+							<KvRow key={label} label={display(label)}>
+								{display(value)}
+							</KvRow>
+						))}
+					{!result &&
+						proposal.status === 'pending' &&
+						decision?.decisionKind === 'outline' && (
+							<OutlineBrief workId={workId} />
+						)}
+				</>
+			}
 			status={
 				result?.status === 'unknown'
-					? [choice, t('结果不明')].filter(Boolean).join(' · ')
+					? [choice, t('没拿到结果')].filter(Boolean).join(' · ')
 					: (choice ?? statuses[proposal.status])
 			}
 			statusTone={statusTone}
@@ -409,29 +415,16 @@ function Proposal({
 								})}
 							</div>
 						)}
+						{/^accept_(style|outfit)$/.test(decision.decisionKind) && (
+							<CurrentPicture workId={workId} assetId={decision.target.id} />
+						)}
 						{part && (
-							<div className={s.actions}>
-								{part.candidates.map((candidate, i) => {
-									const label = t('候选 {{n}}', { n: i + 1 })
-									return (
-										<ZoomTile
-											variant="thumb"
-											key={candidate.candidateId}
-											src={
-												candidate.cachePath
-													? imageUrl(candidate.cachePath)
-													: undefined
-											}
-											caption={label}
-											ariaLabel={label}
-											selected={candidate.candidateId === candidateId}
-											onClick={
-												busy ? undefined : () => pick(candidate.candidateId)
-											}
-										/>
-									)
-								})}
-							</div>
+							<CandidatePicks
+								candidates={part.candidates}
+								cast={part.kind === 'outfit'}
+								value={candidateId}
+								pick={busy ? undefined : pick}
+							/>
 						)}
 						<Textarea
 							rows={1}
@@ -442,24 +435,30 @@ function Proposal({
 						/>
 						<div className={s.actions}>
 							{view}
-							{decision.allowedActions.map((action) => (
-								<Button
-									key={action}
-									variant={action === 'approve' ? 'primary' : 'secondary'}
-									disabled={
-										busy ||
-										(action === 'return' && !reason.trim()) ||
-										(action === 'approve' &&
-											(batch || needsChoice) &&
-											!selection)
-									}
-									onClick={() => resolve(action)}
-								>
-									{batch && action === 'approve'
-										? t('同意执行这批返工')
-										: actions[action]}
-								</Button>
-							))}
+							{decision.allowedActions
+								// 「放弃核对」连带丢掉草稿，只放在目录页里。
+								.filter(
+									(action) =>
+										action !== 'reject' || decision.decisionKind !== 'outline',
+								)
+								.map((action) => (
+									<Button
+										key={action}
+										variant={action === 'approve' ? 'primary' : 'secondary'}
+										disabled={
+											busy ||
+											(action === 'return' && !reason.trim()) ||
+											(action === 'approve' &&
+												(batch || needsChoice) &&
+												!selection)
+										}
+										onClick={() => resolve(action)}
+									>
+										{batch && action === 'approve'
+											? t('同意执行这批返工')
+											: actions[action]}
+									</Button>
+								))}
 						</div>
 					</div>
 				) : (
@@ -535,6 +534,20 @@ export function Timeline({
 				(e.card?.error?.execution?.executionId ?? e.executionId) ===
 					currentExecution,
 		)
+	const resumeProduction = async (chapterId?: string) => {
+		const result = await call('crew.resume', { workId, chapterId })
+		if (!result.resumed) {
+			const reason = result.queue.entries.find(
+				(row) => row.workId === workId,
+			)?.reason
+			throw {
+				code: 'invalid_config',
+				message: reason
+					? display(reason)
+					: t('未能继续制作，请检查此步骤的待办或当前状态。'),
+			}
+		}
+	}
 	const retrySession = () =>
 		run(async () => {
 			if (tailEntryId)
@@ -629,6 +642,7 @@ export function Timeline({
 			live,
 		})
 	}
+	let strip: Picture[] | undefined
 	const changes = new Map<string, SessionEntryDto[]>()
 	let latestReview: SessionEntryDto | undefined
 	if (role === 'reviewer' && session.anchorKind === 'chapter') {
@@ -698,33 +712,57 @@ export function Timeline({
 		if (thinkingSummary || thinkingDurationMs !== undefined)
 			thought(entryId, thinkingDurationMs, thinkingSummary)
 		if (entry.activity && !hasResults) {
-			const { proposalId } = entry.activity
+			const { proposalId, position } = entry.activity
 			const diff = proposalId ? companions.changes.get(proposalId) : undefined
 			if (diff && proposalId) seen.add(proposalId)
 			const change = diff?.change
+			const result = diff && change && (
+				<ActionCard
+					title={display(diff.title)}
+					link={
+						position && (
+							<Button
+								variant="ghost"
+								icon={ArrowUpRight}
+								onClick={() => {
+									closeWork(workId)
+									go('/script', { state: { position } })
+								}}
+							>
+								{t('去剧本')}
+							</Button>
+						)
+					}
+					summary={display(diff.summary)}
+					beforeText={
+						change.kind === 'text' ? (change.before ?? '') : undefined
+					}
+					afterText={change.kind === 'text' ? change.after : undefined}
+					beforeImage={
+						change.kind === 'image' && change.before
+							? imageUrl(change.before)
+							: undefined
+					}
+					afterImage={
+						change.kind === 'image' ? imageUrl(change.after) : undefined
+					}
+				/>
+			)
+			// 创作者当面交代的改动直接摆出来；流程里的留在折叠记录中。
+			const shown = origin === 'user' && result
 			parts.push({
 				...entry.activity,
 				id: entryId,
-				extra:
-					diff && change ? (
-						<ActionCard
-							title={display(diff.title)}
-							summary={display(diff.summary)}
-							beforeText={
-								change.kind === 'text' ? (change.before ?? '') : undefined
-							}
-							afterText={change.kind === 'text' ? change.after : undefined}
-							beforeImage={
-								change.kind === 'image' && change.before
-									? imageUrl(change.before)
-									: undefined
-							}
-							afterImage={
-								change.kind === 'image' ? imageUrl(change.after) : undefined
-							}
-						/>
-					) : undefined,
+				extra: shown ? undefined : result,
 			})
+			if (shown) {
+				flush()
+				messages.push({
+					id: `${entryId}:change`,
+					sender: 'system',
+					slot: result,
+				})
+			}
 			continue
 		}
 		if (
@@ -742,22 +780,9 @@ export function Timeline({
 			parts.push(cardActivity(entryId, card))
 			continue
 		}
-		if (
-			!hasResults &&
-			entry.kind === 'sync' &&
-			!card &&
-			!entry.isError &&
-			entry.syncSummary &&
-			!/^同步更新$/u.test(entry.syncSummary.trim()) &&
-			entry.syncKind === 'crew_sync_report'
-		) {
-			parts.push({
-				id: entryId,
-				kind: 'sync',
-				layout: 'fields',
-				title: entry.syncTitle || t('同步进展'),
-				rows: [{ label: entry.syncSummary }],
-			})
+		const synced = !hasResults && !card && syncActivity(entry, t('同步进展'))
+		if (synced) {
+			parts.push(synced)
 			continue
 		}
 		const originLabel =
@@ -768,6 +793,33 @@ export function Timeline({
 					: undefined
 		const proposal = proposals.find((p) => p.entryId === entryId)
 		const change = card?.change
+		// 连续写入的素材并成一排小图，不逐张占满一屏。
+		if (
+			card &&
+			change?.kind === 'image' &&
+			!change.before &&
+			card.status === 'success' &&
+			!proposal &&
+			!hasResults &&
+			!current.some((item) => linked.get(item) === entry)
+		) {
+			flush()
+			const picture = {
+				id: entryId,
+				src: imageUrl(change.after),
+				label: display(card.summary),
+			}
+			if (strip && messages.at(-1)?.id === strip[0].id) strip.push(picture)
+			else strip = [picture]
+			const last = messages.at(-1)
+			if (last?.id === strip[0].id) messages.pop()
+			messages.push({
+				id: strip[0].id,
+				sender: 'system',
+				slot: <Pictures title={display(card.title)} items={strip} />,
+			})
+			continue
+		}
 		const err = card?.error
 		const failure =
 			card?.status === 'error' || err || entry.isError
@@ -784,29 +836,25 @@ export function Timeline({
 						item.sourceKind === 'interruption' || item.sourceKind === 'request',
 				))
 		const requestKeys = attached.flatMap((item) =>
-			item.sourceKind === 'request'
-				? [item.sourceId]
-				: item.ownerRoute.requestKey
-					? [item.ownerRoute.requestKey]
-					: [],
+			item.sourceKind === 'request' ? [item.sourceId] : [],
 		)
 		const queueRef =
 			queueEntry?.resumeRefs.find(
 				(ref) =>
 					ref.requestKey !== undefined && requestKeys.includes(ref.requestKey),
 			) ?? queueEntry?.resumeRefs.find((ref) => ref.executionId === executionId)
-		const blocked = Boolean(
-			queueRef?.resultUnknown || err?.actions.includes('verify_delivery'),
-		)
 		const textRequest =
-			blocked && queueRef?.requestKind === 'text' && queueRef.requestKey
+			queueRef?.resultUnknown &&
+			queueRef.requestKind === 'text' &&
+			queueRef.requestKey
 				? { requestKey: queueRef.requestKey, executionId: queueRef.executionId }
 				: undefined
 		const production =
-			attached.some((item) => item.sourceKind === 'interruption') ||
-			(Boolean(queueRef) &&
-				!queueRef?.requestKey &&
-				queueEntry?.productionRequested === true)
+			attached.some(
+				(item) =>
+					item.sourceKind === 'interruption' || item.sourceKind === 'request',
+			) ||
+			(Boolean(queueRef) && queueEntry?.productionRequested === true)
 		const resumeChapter =
 			queueRef?.chapterId ??
 			attached.find((item) => item.chapterId)?.chapterId ??
@@ -819,36 +867,13 @@ export function Timeline({
 						await call('crew.request.retry', { workId, ...textRequest })
 					})
 			: production
-				? () =>
-						run(async () => {
-							const result = await call('crew.resume', {
-								workId,
-								chapterId: resumeChapter,
-							})
-							if (!result.resumed) {
-								const reason = result.queue.entries.find(
-									(row) => row.workId === workId,
-								)?.reason
-								throw {
-									code: 'invalid_config',
-									message: reason
-										? display(reason)
-										: t('未能继续制作，请检查此步骤的待办或当前状态。'),
-								}
-							}
-						})
+				? () => run(() => resumeProduction(resumeChapter))
 				: canRetry
 					? retrySession
 					: undefined
 		const canContinue =
-			live &&
-			continueWork &&
-			(!blocked || textRequest) &&
-			(production || textRequest || failure?.retry)
+			live && continueWork && (production || textRequest || failure?.retry)
 
-		const failedInput = err?.execution?.taskId
-			? entries.find((e) => e.entryId === err.execution?.taskId)
-			: undefined
 		// Filter bare internal sync entries without user-facing cards or proposals.
 		if (
 			entry.kind === 'sync' &&
@@ -944,11 +969,7 @@ export function Timeline({
 							<div>{display(attached.find((item) => item.impact)?.impact)}</div>
 						)}
 						{textRequest && (
-							<div>
-								{t(
-									'只继续未交付的文字请求，已完成内容会保留。重发可能产生额外用量。',
-								)}
-							</div>
+							<div>{t('只补中断的回复，已完成的内容会保留。')}</div>
 						)}
 						{failure.details && (
 							<Details summary={t('恢复详情')} size="compact">
@@ -1012,14 +1033,6 @@ export function Timeline({
 							</Details>
 						)}
 
-						{blocked && !textRequest && (
-							<Details summary={t('核对本次请求')} size="compact">
-								<div data-execution-id={executionId}>
-									{display(failedInput?.displaySummary ?? failedInput?.text)}
-								</div>
-								{t('交付情况未核实，请先核对服务商记录，避免重复发送。')}
-							</Details>
-						)}
 						<div className={s.actions}>
 							{canContinue && (
 								<Button
@@ -1031,7 +1044,6 @@ export function Timeline({
 								</Button>
 							)}
 							{failure.settings &&
-								(!blocked || textRequest || err?.code === 'auth_failed') &&
 								(err?.actions.includes('switch_model') &&
 								err.code !== 'auth_failed' &&
 								continueWork ? (
@@ -1153,7 +1165,6 @@ export function Timeline({
 							key={item.itemId}
 							item={item}
 							attached={Boolean(content)}
-							verifiedDetails={err?.actions.includes('verify_delivery')}
 						/>
 					))}
 			</div>
@@ -1278,6 +1289,11 @@ export function Timeline({
 										})
 								: undefined
 						}
+						resumeWork={
+							item.sourceKind === 'request' && !pendingText
+								? () => run(() => resumeProduction(item.chapterId))
+								: undefined
+						}
 						busy={busy}
 					/>
 				</div>
@@ -1312,8 +1328,14 @@ export function Timeline({
 			id: 'stream',
 			sender: 'assistant',
 			role,
-			streaming: true,
+			streaming: !!delta,
 			text: displayReply(delta),
+			slot: !delta && (
+				<Waiting
+					{...{ workId, sessionId }}
+					since={Math.max(entries.at(-1)?.createdAt ?? 0, session.updatedAt)}
+				/>
+			),
 		})
 	if (canRetry && !tailFailure)
 		messages.push({
@@ -1327,7 +1349,12 @@ export function Timeline({
 			onRetry: retrySession,
 		})
 	const lastId = entries.at(-1)?.entryId
+	const ownId = entries.findLast(
+		(e) => e.messageRole === 'user' && e.origin !== 'pipeline',
+	)?.entryId
 	const pinned = useRef(true)
+	const follow = useRef<() => void>(undefined)
+	const [away, setAway] = useState(false)
 	const focusItem = need?.itemId
 	useLayoutEffect(() => {
 		const viewport = document.querySelector<HTMLElement>(
@@ -1364,22 +1391,39 @@ export function Timeline({
 		}
 		let width = viewport.clientWidth
 		let height = viewport.clientHeight
+		let content = viewport.scrollHeight
 		const track = () => {
-			if (width !== viewport.clientWidth || height !== viewport.clientHeight)
+			// 图片加载等撑开内容时也会触发 scroll，不是用户往上翻。
+			if (
+				width !== viewport.clientWidth ||
+				height !== viewport.clientHeight ||
+				content !== viewport.scrollHeight
+			)
 				return
 			if (anchor) return
-			const bottom = viewport.scrollHeight - viewport.scrollTop - height <= 1
+			const left = viewport.scrollHeight - viewport.scrollTop - height
+			const bottom = left <= 1
 			if (bottom && restore !== undefined && viewport.scrollTop < restore)
 				return
 			restore = undefined
 			pinned.current = bottom
+			setAway(left > height / 2)
 			// 卸载时输入区可能已移除，浏览器会先把靠近底部的位置截短。
 			if (bottom) positions.delete(key)
 			else positions.set(key, viewport.scrollTop)
 		}
+		follow.current = () => {
+			release()
+			restore = undefined
+			pinned.current = true
+			positions.delete(key)
+			setAway(false)
+			viewport.scrollTop = viewport.scrollHeight
+		}
 		const observer = new ResizeObserver(() => {
 			width = viewport.clientWidth
 			height = viewport.clientHeight
+			content = viewport.scrollHeight
 			// 输入区和候选图分批布局。只响应卡片自身及之前的尺寸变化，
 			// 不随尾部新消息重定位；用户翻阅后归还滚动控制。
 			if (anchor && height) {
@@ -1416,6 +1460,14 @@ export function Timeline({
 			trackHost?.removeEventListener('pointerdown', onPointer)
 		}
 	}, [target, focusItem, positions, workId, sessionId])
+	// 自己刚发出的话总要看得见回复，不管之前翻到哪里或停在哪张卡片上。
+	const sent = useRef({ sessionId, ownId })
+	useEffect(() => {
+		const before = sent.current
+		sent.current = { sessionId, ownId }
+		if (before.sessionId === sessionId && ownId && before.ownId !== ownId)
+			follow.current?.()
+	}, [sessionId, ownId])
 	useEffect(() => {
 		const viewport = document.querySelector('[data-testid="message-scroll"]')
 		if (viewport && pinned.current && (lastId || delta))
@@ -1426,6 +1478,16 @@ export function Timeline({
 			testId="timeline"
 			messages={messages}
 			viewportTestId="message-scroll"
+			footer={
+				away && (
+					<IconButton
+						icon={ArrowDown}
+						variant="secondary"
+						label={t('回到最新')}
+						onClick={() => follow.current?.()}
+					/>
+				)
+			}
 			empty={
 				<p className={s.greeting}>
 					{role === 'producer'

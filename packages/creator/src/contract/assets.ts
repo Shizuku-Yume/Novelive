@@ -130,6 +130,8 @@ const assetReferenceSchema = obj({
 export const bibleAssetSchema = obj({
 	pendingCount: opt(int()),
 	exception: opt(str()),
+	/** 登记素材时起的短名，如「王都巷弄·白日」。 */
+	name: opt(str()),
 	assetId: nonEmptyId,
 	workId,
 	kind: oneOf([
@@ -282,8 +284,8 @@ export const assetChangedEvent = compile(assetChangedEventSchema)
 
 export const assetEventSchemas = {
 	'asset.changed': assetChangedEventSchema,
-	'asset.candidateCreated': obj({
-		type: lit('asset.candidateCreated'),
+	'asset.candidatesChanged': obj({
+		type: lit('asset.candidatesChanged'),
 		payload: obj({
 			workId,
 			assetId: nonEmptyId,

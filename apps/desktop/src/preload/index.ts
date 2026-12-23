@@ -214,8 +214,8 @@ const api: Novelive = {
 	},
 	pickFolder: () => ipcRenderer.invoke('novelive:pick-folder'),
 	pickFiles: (kind) => ipcRenderer.invoke('novelive:pick-files', kind),
-	pickPackageDestination: () =>
-		ipcRenderer.invoke('novelive:pick-package-destination'),
+	pickPackageDestination: (title) =>
+		ipcRenderer.invoke('novelive:pick-package-destination', title),
 	host: {
 		share: {
 			async call<Request extends DesktopShareInput>(request: Request) {

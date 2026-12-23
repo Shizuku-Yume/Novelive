@@ -6,7 +6,9 @@ import type { CrewQueueSnapshotDto } from '../../contract/queue'
 import type { DecisionRef } from '../../contract/refs'
 import { gateMatches } from '../../crew'
 import {
+	answeredDecision,
 	assetClaimReceipt,
+	type CardAnswer,
 	claimDecision,
 	conflict,
 	type Decision,
@@ -20,6 +22,7 @@ import {
 	saveReceipt,
 	scheduleDecision,
 	validateDecision,
+	visualSelection,
 	writeDecision,
 } from '../../domain/decisions'
 import { retireStartedProposals } from '../../domain/gates'
@@ -270,14 +273,54 @@ export async function tryOralDecision(
 	}
 }
 
+/** 制片照创作者刚说的话点卡；这句话之后才发出的卡，对方还没看过。 */
+export async function answerCard(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	workId: string,
+	sessionId: string,
+	answer: CardAnswer,
+) {
+	const said = project.store
+		.listSessionEntries(sessionId)
+		.findLast(
+			(e) => e.kind === 'message' && e.actor === 'user' && e.origin === 'user',
+		)
+	const card = project.store.getProposal(answer.proposalId)
+	if (!said || !card || (!answer.asked && card.createdAt > said.createdAt))
+		conflict('这张卡创作者还没看过，等对方表态后再点。')
+	const command = answeredDecision(project, workId, answer)
+	if (!command)
+		conflict(
+			'没能替创作者点这张卡：可能已经处理过，或者选图没说第几张、退回没写意见。',
+		)
+	await resolve(
+		ctx,
+		project,
+		{ ...command, sourceEntryId: said.entryId },
+		{ recordSource: () => {} },
+	)
+}
+
 export const decisionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 	{
 		capability: 'decisions',
 		register(registry, ctx) {
 			registry.register('session.proposal.resolve', async (input) =>
-				ctx.runWrapped(async () =>
-					resolve(ctx, await ctx.openProjectForWork(input.workId), input),
-				),
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(input.workId)
+					const proposal = project.store.getProposal(input.proposalId)
+					return resolve(
+						ctx,
+						project,
+						input.decision === 'approve' &&
+							!input.selection &&
+							proposal?.workId === input.workId &&
+							proposal.actionKind === 'art.desensitize'
+							? { ...input, selection: visualSelection(proposal) }
+							: input,
+					)
+				}),
 			)
 			registry.register('crew.decisions', async ({ workId, proposalIds }) =>
 				ctx.runWrapped(async () => {

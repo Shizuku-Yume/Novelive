@@ -103,9 +103,19 @@
 	flex-direction: column;
 	gap: var(--space-1);
 	min-width: 0;
+	color: var(--color-on-surface);
 	padding: var(--space-2) var(--space-3);
 	border-radius: var(--radius-inset);
 	background: var(--color-surface-container-low);
+}
+
+/* 旧的退后、新的托起，不靠标题也分得清 */
+.pane[data-side="before"] {
+	color: var(--color-on-surface-variant);
+}
+
+.pane[data-side="after"] {
+	background: var(--color-surface-container-high);
 }
 
 .paneLabel {
@@ -119,9 +129,13 @@
 	margin: 0;
 	font-size: var(--text-14);
 	line-height: 1.75;
-	color: var(--color-on-surface);
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
+}
+
+.pane[data-side="before"] .paneText {
+	text-decoration: line-through;
+	text-decoration-color: var(--color-outline);
 }
 
 .summary {

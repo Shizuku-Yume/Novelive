@@ -98,7 +98,10 @@ export function renderAudit(page: Page, info: TestInfo) {
 				return copy.join('\n')
 			})
 			expect(text.trim().length, screen).toBeGreaterThan(0)
-			const findings = scanRenderedCopy(text)
+			// 工程位置本就要显示；测试目录的随机后缀碰巧全小写时会被当成素材键。
+			const findings = scanRenderedCopy(
+				text.replaceAll(/\S*\/v8-library-\w{6}/g, ''),
+			)
 			captures.push({ locale, screen, characters: text.length, findings })
 			expect.soft(findings, `${locale} / ${screen}`).toEqual([])
 		},

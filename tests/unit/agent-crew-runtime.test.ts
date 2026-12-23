@@ -455,6 +455,27 @@ describe('agent-crew runtime layer', () => {
 	})
 
 	describe('2. structured submit_* output with pi-schema validation', () => {
+		it('stops when the model keeps calling a tool that does not exist', async () => {
+			let turns = 0
+			await expect(
+				runStructuredOutput({
+					model: makeModel(),
+					systemPrompt: '结构化测试',
+					userMessage: '提交方案',
+					toolName: 'submit_plan',
+					toolDescription: '提交方案',
+					outputSchema: planSchema,
+					streamFn: (m) => {
+						turns += 1
+						if (turns > 20) throw new Error('never stopped')
+						return emitToolCallTurn(m as Model<'openai-completions'>, [
+							{ id: 'call_0', name: 'made_up_tool', arguments: { title: 'x' } },
+						])
+					},
+				}),
+			).rejects.toMatchObject({ code: 'tool_loop_stall' })
+		})
+
 		const planSchema = obj({
 			title: str({ minLength: 2 }),
 			count: int({ minimum: 1 }),
@@ -553,7 +574,7 @@ describe('agent-crew runtime layer', () => {
 
 			expect(turn).toBe(3)
 			expect(seenToolErrors).toHaveLength(2)
-			expect(seenToolErrors[1]).toBe('标题不能是占位词「待定标题」')
+			expect(seenToolErrors[1]).toContain('标题不能是占位词「待定标题」')
 			expect(result.status).toBe('ok')
 			if (result.status === 'ok') {
 				expect(result.value).toEqual({ title: '最终确认方案', count: 2 })
@@ -1675,6 +1696,18 @@ describe('agent-crew runtime layer', () => {
 			).rejects.toMatchObject({ code: 'auth_failed' })
 			const second = new ExecutionStore(project).interruptedTurn(sessionId)
 			expect(second).toBeDefined()
+			// 停下以后制片主动通报了一句，照样能接着原来那一轮。
+			await persistAgentMessage(
+				project,
+				sessionId,
+				{
+					...makePendingMessage(makeModel(), [
+						{ type: 'text', text: '资料还没核对完。' },
+					]),
+					stopReason: 'stop',
+				},
+				{ actor: 'assistant' },
+			)
 			const reopened = await reopenProject(root)
 			await expect(
 				new RoleSessionRuntime({ project: reopened }).runSession({
@@ -2999,6 +3032,7 @@ describe('agent-crew runtime layer', () => {
 				status: 'writing',
 			})
 			const producerSession = createSession(project, 'producer')
+			let producerInput = ''
 			let producerSystemPrompt = ''
 			await runtime.runSession({
 				sessionId: producerSession.sessionId,
@@ -3008,13 +3042,15 @@ describe('agent-crew runtime layer', () => {
 				prompt: '汇报作品状态。',
 				streamFn: (m, context) => {
 					producerSystemPrompt = getSystemPromptText(context.messages)
+					producerInput = JSON.stringify(context.messages.at(-1))
 					return emitTextTurn(m as Model<'openai-completions'>, '状态正常。')
 				},
 			})
 
-			expect(producerSystemPrompt).toContain('<current-state>')
-			expect(producerSystemPrompt).toContain('测试作品')
-			expect(producerSystemPrompt).toContain('1 章')
+			expect(producerSystemPrompt).not.toContain('<current-state>')
+			expect(producerInput).toContain('<current-state>')
+			expect(producerInput).toContain('测试作品')
+			expect(producerInput).toContain('编剧中 1 章')
 		})
 
 		it('performs Tier 1 soft stubbing and Tier 2 compaction without splitting toolCall/toolResult pairs', async () => {

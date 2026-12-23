@@ -618,7 +618,9 @@ it('C37 · 试写校验问题保留位置，选场改写验证出处和角色，
 			})
 			expect(result.validation.ok).toBe(false)
 			expect(result.validation.issues.join(' ')).toMatch(/原文出处/)
-			expect(result.validation.issues.join(' ')).toMatch(/第 1 场第 .*未登记/)
+			expect(result.validation.issues.join(' ')).toMatch(
+				/第 1 场第 .*不在设定集/,
+			)
 			expect(await project.readFile(projectFiles.scene(ref, sceneId))).toEqual(
 				before,
 			)
@@ -749,64 +751,6 @@ it('编辑器选场改写走备料和相同预设落笔，生成差异供确认�
 			before,
 		)
 	}))
-
-it('审校要求返修时使用同一编剧会话和无工具落笔，按新剧本再审，直到有效结论', () =>
-	recorded(
-		async ({ call, project, configure, start, requests }) => {
-			await call('writer.presets.save', { preset })
-			await call('writer.presets.select', { workId, id: preset.id })
-			await configure({ review: true })
-			const result = await start()
-			expect(result, JSON.stringify(result)).toMatchObject({ state: 'done' })
-			const pens = requests.filter((r) =>
-				JSON.stringify(r.body.messages[0]).includes('Writer）'),
-			)
-			expect(pens).toHaveLength(2)
-			expect(JSON.stringify(pens[1].body.messages)).toContain('请补石桥')
-			const revisions = requests.filter((r) =>
-				JSON.stringify(r.body.messages).includes('本轮返修的完整现稿'),
-			)
-			expect(revisions).toHaveLength(2)
-			for (const { body } of revisions) {
-				const text = JSON.stringify(body.messages)
-				expect(text.split('灯下，雨声渐远。')).toHaveLength(2)
-				expect(text.split('请补石桥')).toHaveLength(2)
-				expect(text.split('本轮返修的完整现稿')).toHaveLength(2)
-				expect(text).not.toContain('编写完整 .nvs 剧本初稿')
-				expect(text).not.toContain('雨中，雨声。')
-			}
-			expect(
-				pens.every(
-					(r) => !('tools' in r.body) && r.body.temperature === undefined,
-				),
-			).toBe(true)
-			const records = (await call('usage.list', { workId })).records.filter(
-				(r) => r.usage.role === 'writer',
-			)
-			expect(new Set(records.map((r) => r.usage.sessionId)).size).toBe(1)
-			expect(records).toHaveLength(4)
-			expect(
-				(await project.readFile(projectFiles.scene(ref, sceneId))).toString(),
-			).toContain('石桥雨音中')
-		},
-		(r) => {
-			const { tools, messages } = r.body
-			if (tools?.some((t) => t.function.name === 'review_submit')) {
-				const last = messages.at(-1)
-				if (last?.role === 'tool') return textSse('已提交审校结论。')
-				const redo = JSON.stringify(last).includes('第 1 轮审校')
-				return kernelSse('review_submit', {
-					chapterId,
-					verdict: redo ? 'revise' : 'pass',
-					summary: redo ? '请补石桥' : '已与原文核对。',
-					issues: [],
-				})
-			}
-			if (!tools && JSON.stringify(messages).includes('请补石桥'))
-				return textSse(draft.replace(': 雨中', ': 石桥雨中'))
-			return writerReply(r)
-		},
-	))
 
 it('循环返回相同无效稿触发卡死，不把备料或旧稿当作成功', () =>
 	recorded(

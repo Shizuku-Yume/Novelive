@@ -70,6 +70,8 @@ export function Preview({
 					if (!entry) throw new Error('Missing asset')
 					return assetUrl(entry.path)
 				},
+				stature: (id) =>
+					editor.registry.entries.find((a) => a.id === id)?.stature,
 			})
 			if (!live) {
 				await stage.destroy()

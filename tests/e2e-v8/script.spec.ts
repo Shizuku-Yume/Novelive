@@ -93,8 +93,8 @@ test('C16 / B10 / R617：文档编辑、独立字段合并、应用与可玩发�
 		await saved()
 		await concurrent(
 			'0002',
-			'alice: “你终于来了。”',
-			'alice: “你终于来了。”她轻声说。',
+			'alice: 你终于来了。',
+			'alice: 你终于来了。她轻声说。',
 		)
 		await button('应用修改').click()
 		await button('确认应用').click()
@@ -294,7 +294,7 @@ test('C16 / B10 / R617：文档编辑、独立字段合并、应用与可玩发�
 			(await callCreator(page, 'editor.snapshot', at)).chapter.scenes[0].nvs,
 		).toContain('这把钥匙归你。')
 		expect(await draft()).toBeNull()
-		expect((await player()).script).toBe(ready.script)
+		expect((await player()).script).toContain('这把钥匙归你。')
 	})
 })
 
@@ -334,7 +334,7 @@ test('B10：两行独立表情异步交错，分别先提交另一稿和当前�
 			const { sceneId, nvs } = await snapshot()
 			// Both expressions are real W4 assets, in the same slot, on two
 			// different stable sentences. Compare the entire scene (including IDs).
-			const initial = '“你终于来了。”'
+			const initial = '你终于来了。'
 			const scene = (first: string, second: string, text = initial) =>
 				nvs
 					.replace(`@show ${smile} center\n: `, `@show ${first} center\n: `)
@@ -388,7 +388,7 @@ test('B10：两行独立表情异步交错，分别先提交另一稿和当前�
 				await chooseFirst(secondBefore)
 				// In reverse order the local author also edits line 2's independent
 				// text field. The delayed expression must not restore the old words.
-				const text = otherFirst ? initial : '“你也听见雨声了吗？”'
+				const text = otherFirst ? initial : '你也听见雨声了吗？'
 				if (!otherFirst) {
 					await ui
 						.getByRole('textbox', { name: '第 2 行', exact: true })

@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { scoped } from '../../i18n'
 import { Card } from '../content/Card'
+import { FadeImage } from '../media/FadeImage'
 import { ImageLightbox } from '../media/ZoomImage'
 import styles from './ActionCard.module.css'
 
@@ -23,7 +24,7 @@ function CardImage({
 				className={styles.imageBox}
 				onClick={() => setOpen(true)}
 			>
-				<img src={src} alt={alt} decoding="async" />
+				<FadeImage src={src} alt={alt} />
 			</button>
 			{label && <figcaption className={styles.caption}>{label}</figcaption>}
 			<ImageLightbox
@@ -40,6 +41,8 @@ export interface ActionCardProps {
 	title: ReactNode
 	/** 诚实来源标注，如「流程派发」「制片介入」 */
 	originLabel?: string
+	/** 标题右侧的去向按钮，如「去剧本」 */
+	link?: ReactNode
 	summary?: ReactNode
 	/** 文字交付：改前 / 改后两栏 */
 	beforeText?: string
@@ -58,6 +61,7 @@ export interface ActionCardProps {
 export function ActionCard({
 	title,
 	originLabel,
+	link,
 	summary,
 	beforeText,
 	afterText,
@@ -81,6 +85,7 @@ export function ActionCard({
 				{originLabel ? (
 					<span className={styles.origin}>{originLabel}</span>
 				) : null}
+				{link}
 			</div>
 			{hasImages ? (
 				<div

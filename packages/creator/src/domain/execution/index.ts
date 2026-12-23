@@ -1,6 +1,6 @@
 export { ExecutionStore, type TaskExecution } from './executions'
 export * from './production'
-export { terminalPaintInputs } from './recovery'
+export { releaseStrayImages, terminalPaintInputs } from './recovery'
 export {
 	type ActiveModelRequest,
 	currentProductionExecutionId,

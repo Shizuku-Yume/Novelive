@@ -41,6 +41,20 @@ export async function readArchive(scope: Scope) {
 	return { ...data, revision }
 }
 
+export type Original = NonNullable<
+	CommandOutput<'canvas.get'>['illustrations']
+>[number]
+/** 保留下来的原书插图；看得出画的是谁的排前面。 */
+export async function readOriginals(workId: string): Promise<Original[]> {
+	const { illustrations = [] } = await call('canvas.get', {
+		workId,
+		kind: 'illustrations',
+	})
+	return illustrations
+		.filter((x) => x.keep && x.cachePath)
+		.sort((a, b) => Number(!!b.subjects?.length) - Number(!!a.subjects?.length))
+}
+
 export async function readArt(scope: Scope, asset: Art) {
 	const assetId = asset.assetId
 	const result = await call('bibleAssets.get', {

@@ -12,6 +12,7 @@ import {
 	DomainProjectError,
 	detectActiveDownstream,
 } from '../../domain'
+import { chapterHeading } from '../../domain/assets'
 import { publishChapter } from '../../domain/publication'
 import { defaultSessionTitle } from '../../domain/session-title'
 import { refreshAssetPublications } from './assets'
@@ -117,7 +118,7 @@ export async function recordManualChapterSave(
 			.reviewPublication(input.workId, input.chapterId)
 	const chapterLabel = chapter
 		? chapter.seq > 0
-			? `第 ${chapter.seq} 章「${chapter.title}」`
+			? chapterHeading(chapter)
 			: chapter.title
 		: chapterDisplayLabel(project, input.workId, input.chapterId)
 
@@ -173,7 +174,6 @@ export async function recordManualChapterSave(
 			revision: chapterRevision,
 			message: summaryText,
 		},
-		alsoNotifyProducer: true,
 	})
 
 	const runtime = ctx.getRoleRuntime(input.workId, project)

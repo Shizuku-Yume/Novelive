@@ -108,7 +108,7 @@ export async function shareBook(book: LibraryWork) {
 		includeSource: false,
 	})
 	if (!preview.ok) throw new Error(preview.error.code)
-	const destination = await window.novelive.pickPackageDestination()
+	const destination = await window.novelive.pickPackageDestination(book.title)
 	if (!destination) return false
 	const saved = await host.call({
 		operation: 'export',

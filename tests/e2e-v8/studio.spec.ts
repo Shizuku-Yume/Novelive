@@ -73,7 +73,7 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 		await board.getByRole('button', { name: /雨中的提灯/ }).click()
 		await expect(page.getByTestId('chapter-chain')).toContainText('已跳过')
 		await shot('studio-skip', page.getByText('已跳过', { exact: true }).first())
-		await ui.getByText('第一卷', { exact: true }).first().click()
+		await ui.getByText('雾港夜色', { exact: true }).first().click()
 		await expect(page.getByTestId('shell-current-work')).toContainText(
 			'雾港夜色',
 		)

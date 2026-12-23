@@ -47,6 +47,30 @@ export function cardActivity(id: string, card: Card): ActivityPart {
 	}
 }
 
+/** 成员之间的进展和审稿退回：收成一行，点开看全文。 */
+export function syncActivity(
+	{ entryId, isError, syncKind, syncTitle, syncSummary }: SessionEntryDto,
+	fallback: string,
+): ActivityPart | undefined {
+	if (
+		isError ||
+		!syncSummary ||
+		/^同步更新$/u.test(syncSummary.trim()) ||
+		(syncKind !== 'crew_sync_report' && syncKind !== 'review_return_to_writer')
+	)
+		return
+	return {
+		id: entryId,
+		kind: 'sync',
+		layout: 'fields',
+		title: syncTitle || fallback,
+		rows: syncSummary
+			.split('\n')
+			.filter((line) => line.trim())
+			.map((label) => ({ label })),
+	}
+}
+
 const icons = {
 	read: BookOpen,
 	write: PenLine,

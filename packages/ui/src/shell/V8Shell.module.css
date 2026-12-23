@@ -208,6 +208,15 @@
 	}
 }
 
+/* 再矮就把作品子入口排成两列，给制作台和成员留出位置。 */
+@media (max-height: 760px) {
+	.currentWork > [data-work-links] {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--space-1);
+	}
+}
+
 @media (max-height: 600px) {
 	.sidebar {
 		--shell-nav-row: var(--control-h-sm);
@@ -215,8 +224,7 @@
 		padding: var(--space-2);
 	}
 
-	.navList,
-	.currentWork > [data-work-links] {
+	.navList {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: var(--space-1);

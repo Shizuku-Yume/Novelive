@@ -10,6 +10,8 @@ import {
 } from '../project'
 import { readChapterScripts } from '../script'
 
+export { carryEarlierVolumes, earlierDigests } from './carry'
+
 export async function renameWork(
 	project: DomainProject,
 	workId: string,
@@ -52,7 +54,7 @@ export async function readSeries(
 		title: series.title,
 		cover: null,
 		volumes: [],
-		sharedCharacters: [],
+		characters: [],
 		totals: {
 			volumes: 0,
 			works: 0,
@@ -158,13 +160,12 @@ export async function readSeries(
 	if (!works.has(owner))
 		throw new DomainProjectError('not_found', '此作品不属于当前工程。')
 	for (const [characterId, entry] of roles)
-		if (entry.works.size > 1)
-			result.sharedCharacters.push({
-				characterId,
-				name: entry.name,
-				workIds: [...entry.works],
-				workCount: entry.works.size,
-			})
+		result.characters.push({
+			characterId,
+			name: entry.name,
+			workIds: [...entry.works],
+			workCount: entry.works.size,
+		})
 	Object.assign(result.totals, {
 		volumes: result.volumes.length,
 		works: works.size,

@@ -19,8 +19,6 @@ import {
 import type { ContentRef } from '../../../contract/refs'
 import {
 	assetCandidateDisplayLabel,
-	assetCardLabel,
-	assetCardLabelNamesFromBible,
 	contentRefForBytes,
 	currentAttempt,
 	type FrozenInput,
@@ -32,6 +30,7 @@ import {
 	rejectAssetCandidate,
 	resolveWorkImageStyle,
 	trackImageRequest,
+	workAssetLabel,
 	workVisualIdea,
 } from '../../../domain/assets'
 import { resolveInheritedBible } from '../../../domain/bible'
@@ -39,13 +38,21 @@ import {
 	approvedPaint,
 	imageDeliveryCheckpoint,
 	pendingStyleImageDeliveryKey,
+	releaseStrayImages,
 	startModelRequest,
 	unverifiedImageRequests,
 } from '../../../domain/execution'
-import { type AssetKind, DomainProjectError } from '../../../domain/project'
+import { readOriginal } from '../../../domain/illustrations'
+import {
+	type AssetKind,
+	DomainProjectError,
+	readAttachment,
+} from '../../../domain/project'
+import { prepareLlmImage } from '../../../models'
 import { roleDisplayName } from '../crew-sync'
 import { assetPrefixOf, validatePaintAssetId } from './directives'
 import { artError } from './errors'
+import { depictedCharacters, designReference } from './figures'
 import {
 	defaultAssetFilePath,
 	manualPaintBase,
@@ -66,12 +73,22 @@ import type {
 	ArtPromptInput,
 	ArtToolsContext,
 } from './types'
+import { usageNote } from './usage-note'
 
 const DEFAULT_PORTRAIT_DIMENSIONS = { width: 1024, height: 1536 } as const
 const DEFAULT_LANDSCAPE_DIMENSIONS = { width: 1920, height: 1080 } as const
 
 const artPaintSchema = obj({
-	assetId: str({ minLength: 1 }),
+	assetId: str({
+		minLength: 1,
+		description:
+			'素材编号：立绘「角色/造型/表情」，地点「地点/变体」，事件图「cg-名字」。重画已有编号，采用后所有用到它的场次一起换；只想给某一场换图时另起变体编号（如 loot_house/gloomy），采用后再用 edit_scene 在那一场写 @bg loot_house/gloomy。',
+	}),
+	name: opt(
+		str({
+			description: '新编号必填：给创作者看的中文短名，如「赃物库·杀机」。',
+		}),
+	),
 	kind: oneOf([
 		'character',
 		'expression',
@@ -94,6 +111,19 @@ const artPaintSchema = obj({
 	chapterId: opt(str({ minLength: 1 })),
 	keep: opt(arr(str())),
 	retryNote: opt(str()),
+	attachedAs: opt(
+		oneOf(['look', 'composition', 'style'] as const, {
+			description:
+				'创作者在对话里附了图、要照着画时必填，附的图会一起交给绘图模型：look 照图里人物或景物的样子；composition 只照构图和姿势；style 照画法和配色。',
+		}),
+	),
+	change: opt(
+		str({
+			minLength: 1,
+			description:
+				'只改正在用的这张图的某一处、其余照旧时必填（换衣服颜色、去掉或加上饰品、改发色、调天色等）：写清改什么、改成什么样。工具会拿现在这张图做底图。要整张重新构思时不填；画表情差分不用填，它照基准图画。',
+		}),
+	),
 	quality: opt(oneOf(['standard', 'hd'] as const)),
 })
 
@@ -115,6 +145,8 @@ interface ArtPaintDetails {
 	issue?: string
 	droppedReferences?: string[]
 	referenceCount: number
+	/** 正在用这张图的章节；采用新图后一起换。 */
+	usedIn?: string[]
 	errorMessage?: string
 }
 
@@ -123,10 +155,12 @@ function selectStyleRefsForKind(
 	kind: ArtPromptInput['kind'],
 	limit: number,
 ): ArtPaintReference[] {
-	const refs = style?.references ?? []
-	if (refs.length === 0) {
-		return []
-	}
+	const isMain = (ref: { description: string }) =>
+		ref.description.includes('主视觉')
+	// 重画主视觉不拿旧主视觉当画风，否则越改越像原来那张。
+	const refs = (style?.references ?? []).filter(
+		(ref) => kind !== 'main-visual' || !isMain(ref),
+	)
 	const wantedAssetType =
 		kind === 'character' || kind === 'expression'
 			? 'sprite'
@@ -143,13 +177,7 @@ function selectStyleRefsForKind(
 		matching.length || style?.source?.kind === 'library' ? matching : refs
 
 	// 主视觉优先作为第一张风格参考，其余补充风格参考紧随其后（默认最多 3 张：主视觉 + 2 张补充参考）
-	const sorted = [...pool].sort((a, b) => {
-		const aIsMain =
-			a.path.includes('main-visual') || a.description.includes('主视觉')
-		const bIsMain =
-			b.path.includes('main-visual') || b.description.includes('主视觉')
-		return Number(bIsMain) - Number(aIsMain)
-	})
+	const sorted = [...pool].sort((a, b) => Number(isMain(b)) - Number(isMain(a)))
 
 	return sorted.slice(0, limit).map((ref) => ({
 		path: ref.path,
@@ -211,19 +239,63 @@ async function saveStyleSnapshot(
 	return ref
 }
 
+const ATTACHED: Record<
+	NonNullable<ArtPaintArgs['attachedAs']>,
+	Pick<ArtPaintReference, 'role' | 'label'>
+> = {
+	look: {
+		role: 'identity',
+		label:
+			'design reference supplied by the creator: follow the look of its subject closely; take the drawing style only from the style references',
+	},
+	composition: {
+		role: 'location',
+		label:
+			'layout reference supplied by the creator: take only the composition, camera angle and pose from it, never its people, colors or drawing style',
+	},
+	style: { role: 'style', label: '创作者给的画风参考' },
+}
+
+/** 创作者最近一次附在这个对话里的图。 */
+async function attachedReferences(
+	ctx: ArtToolsContext,
+	as: NonNullable<ArtPaintArgs['attachedAs']>,
+): Promise<ArtPaintReference[]> {
+	for (const entry of ctx.project.store
+		.listSessionEntries(ctx.sessionId)
+		.toReversed()) {
+		const context = entry.content.context as
+			| { attachmentPaths?: string[] }
+			| undefined
+		if (!context?.attachmentPaths?.length) continue
+		return Promise.all(
+			context.attachmentPaths.map(async (path) => ({
+				...ATTACHED[as],
+				path,
+				bytes: await readAttachment(ctx.project, path),
+			})),
+		)
+	}
+	return []
+}
+
 export function createArtPaintTool(ctx: ArtToolsContext) {
+	let vision = false
 	const artPaint = defineCrewTool<typeof artPaintSchema, ArtPaintDetails>({
 		name: 'art_paint',
 		label: '绘制美术候选图',
 		description:
-			'仅限原画师调用：单次全流程执行参考图组装、设定色锁拼装、调用生图引擎、技术合规校验并写入候选版本。',
+			'画一张候选图，不覆盖正在使用的图。工具自动完成参考图组装、设定色锁拼装、调用生图引擎、技术合规校验并写入候选版本。',
 		parameters: artPaintSchema,
 		executionMode: 'sequential',
 		replay: 'never',
+		onModelInput(supportsImages) {
+			vision = supportsImages
+		},
 		async execute(_toolCallId, params: ArtPaintArgs, signal) {
-			if (ctx.role !== 'painter') {
+			if (ctx.role !== 'painter' && ctx.role !== 'producer') {
 				return artError<ArtPaintDetails>(
-					`权限不足：美术出图仅限原画师执行，当前角色为「${roleDisplayName(ctx.role)}」。`,
+					`权限不足：出图仅限画师和制片执行，当前角色为「${roleDisplayName(ctx.role)}」。`,
 					{
 						assetId: params.assetId,
 						checkPassed: false,
@@ -232,6 +304,15 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				)
 			}
 
+			if (ctx.paintAssetId && params.assetId !== ctx.paintAssetId) {
+				params = {
+					...params,
+					assetId: ctx.paintAssetId,
+					characterId: undefined,
+					outfitId: undefined,
+					locationId: undefined,
+				}
+			}
 			if (!ctx.imageEngine) {
 				return artError<ArtPaintDetails>(
 					'当前会话未挂载出图引擎，无法生成美术资产。',
@@ -276,10 +357,28 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				mood: strippedSlots[4].text,
 				expressionCue: strippedSlots[5].text || undefined,
 			}
+			// 漏写表情的立绘编号指的就是常态，不另画一张没人用的。
+			const plain = `${params.assetId}/neutral`
+			if (
+				params.assetId.split('/').length === 2 &&
+				(params.kind === 'character' || params.kind === 'expression') &&
+				!ctx.project.store.getAsset(ctx.workId, params.assetId) &&
+				ctx.project.store.getAsset(ctx.workId, plain)
+			)
+				params = { ...params, assetId: plain }
 			const existingAsset = ctx.project.store.getAsset(
 				ctx.workId,
 				params.assetId,
 			)
+			// 编号本身已说明画的是什么，类型填错时按编号来。
+			const [, second, third] = params.assetId.split('/')
+			if (third && params.kind !== 'character' && params.kind !== 'expression')
+				params = {
+					...params,
+					kind: third === 'neutral' ? 'character' : 'expression',
+				}
+			else if (second && !third && params.kind === 'cg')
+				params = { ...params, kind: 'location' }
 			const session = ctx.project.store.getSession(ctx.sessionId)
 			const attempt = currentAttempt(ctx.project, ctx.workId, params.assetId)
 			// 同一制作尝试只发一张。显式重试会带入它获准接续的原请求键。
@@ -312,6 +411,14 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			) {
 				if (params.kind !== existingAsset.kind)
 					params = { ...params, kind: existingAsset.kind }
+			} else if (
+				existingAsset?.kind === 'location' &&
+				params.kind === 'variant' &&
+				(ctx.paintAssetId || !resolvedBaseAssetId)
+			) {
+				// 计划里它自己就是基准；当成变体去等另一张，两张会互相空等。
+				params = { ...params, kind: 'location' }
+				resolvedBaseAssetId = undefined
 			} else if (params.kind === 'location' && resolvedBaseAssetId) {
 				params = { ...params, kind: 'variant' }
 			}
@@ -341,27 +448,14 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						errorMessage: '角色编号与资产编号首段不一致。',
 					})
 				}
-				if (params.outfitId && params.outfitId !== secondSeg) {
-					const msg = `造型编号「${params.outfitId}」与资产编号「${params.assetId}」次段「${secondSeg}」不一致。`
-					return artError<ArtPaintDetails>(msg, {
-						assetId: params.assetId,
-						checkPassed: false,
-						referenceCount: 0,
-						errorMessage: '造型编号与资产编号次段不一致。',
-					})
-				}
 				resolvedCharacterId =
 					params.characterId ??
 					(typeof existingAsset?.metadata.characterId === 'string'
 						? existingAsset.metadata.characterId
 						: undefined) ??
 					firstSeg
-				resolvedOutfitId =
-					params.outfitId ??
-					(typeof existingAsset?.metadata.outfitId === 'string'
-						? existingAsset.metadata.outfitId
-						: undefined) ??
-					secondSeg
+				// 画的是哪一套以图的编号为准。
+				resolvedOutfitId = secondSeg ?? params.outfitId
 			} else if (params.kind === 'location' || params.kind === 'variant') {
 				if (params.locationId && params.locationId !== firstSeg) {
 					const msg = `地点编号「${params.locationId}」与资产编号「${params.assetId}」首段「${firstSeg}」不一致。`
@@ -379,8 +473,12 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						: undefined) ??
 					firstSeg
 			} else if (params.kind === 'cg') {
+				// 章节编号乱填时按这张图登记的章节算。
 				resolvedChapterId =
-					params.chapterId ??
+					(params.chapterId &&
+					ctx.project.store.getChapter(ctx.workId, params.chapterId)
+						? params.chapterId
+						: undefined) ??
 					(typeof existingAsset?.metadata.chapterId === 'string'
 						? existingAsset.metadata.chapterId
 						: undefined) ??
@@ -458,6 +556,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			const location = resolvedLocationId
 				? bible.location.find((item) => item.id === resolvedLocationId)
 				: undefined
+			// 事件图和主视觉给每个出场角色带一张自己的定稿或原画。
+			const depicted = character
+				? [character]
+				: params.kind === 'cg' || params.kind === 'main-visual'
+					? depictedCharacters(
+							bible.character,
+							existingAsset?.depicts?.characters,
+							[params.subject, params.pose, params.description].join('\n'),
+						)
+					: []
 			const assembledRefs: ArtPaintReference[] = []
 			const limit = (await ctx.imageEngine.getReferenceLimit?.()) ?? Infinity
 			// 推断或指定的基准、用户选定的原候选与指定参考附件是必选参考，先占模型上限；
@@ -483,10 +591,29 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					frozen.referenceIds.includes(ref.referenceId),
 			)
 			const droppedReferences: { path: string; label: string }[] = []
+			const attached = params.attachedAs
+				? await attachedReferences(ctx, params.attachedAs)
+				: []
+			if (params.attachedAs && (derived || !attached.length))
+				return artError<ArtPaintDetails>(
+					derived
+						? '表情和变体照正在用的那张画，不能直接照附图画。先照附图重画立绘或场景本身，采用后再画它们。'
+						: '这个对话里没有找到附图，请创作者先把图附上。',
+					{ assetId: params.assetId, checkPassed: false, referenceCount: 0 },
+				)
+			// 只改一处：现在这张图就是底图，画风和人物都已经在图里。
+			const currentPath =
+				params.change && params.kind !== 'expression'
+					? existingAsset?.currentContent?.path
+					: undefined
+			const currentBytes =
+				currentPath &&
+				(await readOptionalProjectBytes(ctx.project, currentPath))
 			const requiredCount =
-				(derived || resolvedBaseAssetId ? 1 : 0) +
+				(currentBytes || derived || resolvedBaseAssetId ? 1 : 0) +
 				(sourceCandidate ? 1 : 0) +
-				designatedRefs.length
+				designatedRefs.length +
+				attached.length
 			if (requiredCount > limit)
 				throw new DomainProjectError(
 					'invalid_document',
@@ -501,7 +628,14 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			// 换装也要冻结实际送绘的身份参考，不能等候选返回后再读取当前版本。
 			let baseImage: ArtPaintReference | undefined
 
-			if (derived || resolvedBaseAssetId) {
+			if (currentPath && currentBytes) {
+				baseImage = {
+					path: currentPath,
+					role: 'base',
+					label: 'picture to edit',
+					bytes: currentBytes,
+				}
+			} else if (derived || resolvedBaseAssetId) {
 				const baseAssetId =
 					resolvedBaseAssetId ??
 					(params.kind === 'expression'
@@ -533,7 +667,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 							assetId: params.assetId,
 							checkPassed: false,
 							referenceCount: 0,
-							errorMessage: `未找到基准图「${assetCardLabel(baseAssetId, assetCardLabelNamesFromBible(bible))}」的图像文件，请先完成基准图绘制。`,
+							errorMessage: `未找到基准图「${workAssetLabel(ctx.project, ctx.workId, baseAssetId)}」的图像文件，请先完成基准图绘制。`,
 						},
 					)
 				}
@@ -546,7 +680,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					bytes: baseBytes,
 				}
 			}
-			if (!derived) {
+			if (!derived && !currentBytes) {
 				if (useSnapshot) {
 					const sources = selectStyleRefsForKind(
 						styleEntry,
@@ -591,7 +725,10 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					for (const ref of styleRefs.slice(styleLimit))
 						droppedReferences.push({ path: ref.path, label: ref.label })
 					for (const ref of styleRefs.slice(0, styleLimit)) {
-						const bytes = await readOptionalProjectBytes(ctx.project, ref.path)
+						const bytes =
+							styleEntry?.source?.kind === 'illustration'
+								? await readOriginal(ctx.project, ref.path)
+								: await readOptionalProjectBytes(ctx.project, ref.path)
 						if (bytes) assembledRefs.push({ ...ref, bytes })
 						else if (styleEntry?.source?.kind === 'library')
 							return artError<ArtPaintDetails>(
@@ -605,27 +742,15 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 							)
 					}
 				}
-				if (character?.references?.[0]) {
-					const idRef = character.references[0]
-					if (assembledRefs.length + requiredCount < limit) {
-						const bytes = await readOptionalProjectBytes(
-							ctx.project,
-							idRef.path,
-						)
-						if (bytes) {
-							assembledRefs.push({
-								path: idRef.path,
-								role: 'identity',
-								label: `${character.id} character design reference`,
-								bytes,
-							})
-						}
-					} else {
-						droppedReferences.push({
-							path: idRef.path,
-							label: `${character.id} character design reference`,
-						})
-					}
+				for (const figure of depicted) {
+					const ref = await designReference(ctx.project, ctx.workId, figure, {
+						outfitId: params.outfitId,
+						redesign: params.kind === 'character',
+					})
+					if (!ref) continue
+					if (assembledRefs.length + requiredCount < limit)
+						assembledRefs.push(ref)
+					else droppedReferences.push({ path: ref.path, label: ref.label })
 				}
 				if (params.kind === 'cg' && location) {
 					const baseLocationId = resolveLocationBaseAssetId(
@@ -670,6 +795,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					bytes: await ctx.project.readFile(sourceCandidate.filePath),
 				})
 			}
+			if (params.attachedAs === 'style') assembledRefs.unshift(...attached)
+			else assembledRefs.push(...attached)
 			for (const ref of designatedRefs) {
 				assembledRefs.push({
 					path: ref.filePath,
@@ -701,18 +828,20 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					expressionCue: params.expressionCue,
 				},
 				references: assembledRefs,
-				characters: character ? [character] : [],
+				characters: depicted,
 				characterDescriptionFallback: character
 					? buildAppearanceLock(character)
 					: undefined,
 				keep: params.keep,
 				retryNote: params.retryNote,
+				...(currentBytes ? { change: params.change } : {}),
 			})
 
 			const inputDir = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs`
-			const baseRef = baseImage?.bytes
-				? contentRefForBytes(baseImage.path, baseImage.bytes)
-				: null
+			const baseRef =
+				!currentBytes && baseImage?.bytes
+					? contentRefForBytes(baseImage.path, baseImage.bytes)
+					: null
 			if (baseRef && baseImage?.bytes) {
 				baseRef.path = `${inputDir}/image-base/${baseRef.contentId}.webp`
 				await savePaintInput(ctx, baseRef.path, baseImage.bytes, signal)
@@ -728,6 +857,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				ctx.project.store.getAsset(ctx.workId, params.assetId)?.revision ??
 				0
 			signal?.throwIfAborted()
+			releaseStrayImages(ctx.project, ctx.workId)
 			const unverifiedKey = unverifiedImageRequests(
 				ctx.project,
 				ctx.workId,
@@ -781,7 +911,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					}
 				else
 					return artError<ArtPaintDetails>(
-						'这次图片请求的本地成果已缺失，请核对后再处理。',
+						'这张图下载好的文件不见了，请重新画。',
 						{
 							assetId: params.assetId,
 							checkPassed: false,
@@ -791,12 +921,15 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					)
 			}
 			if (unverifiedKey && unverifiedKey !== resumeKey) {
-				return artError<ArtPaintDetails>('该图的上一请求尚未核实。', {
-					assetId: params.assetId,
-					checkPassed: false,
-					requestUncertain: true,
-					referenceCount: 0,
-				})
+				return artError<ArtPaintDetails>(
+					'这张图上一次绘制还没有结果，继续制作时会重新画。',
+					{
+						assetId: params.assetId,
+						checkPassed: false,
+						requestUncertain: true,
+						referenceCount: 0,
+					},
+				)
 			}
 
 			const startRequest = (previous?: string) =>
@@ -933,7 +1066,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					}
 				} catch (error) {
 					if (signal?.aborted) {
-						activeRequest.interrupt('绘图已停止，未核实的请求需先核对结果。')
+						activeRequest.interrupt('绘图已停止，继续制作时会重新画。')
 						throw error
 					}
 					const rawMessage =
@@ -957,16 +1090,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 							content: [
 								{
 									type: 'text',
-									text: `资产「${params.assetId}」触发内容安全策略拦截，需由美术总监提交降敏方案并经创作者确认后再调整，严禁静默修改画面内容。`,
+									text: `资产「${params.assetId}」触发内容安全策略拦截，可以换含蓄的画法（背影、剪影、远景、光影，或事发前后的安静画面）再画一次，并告诉创作者改了什么。`,
 								},
 							],
 							details: {
 								assetId: params.assetId,
 								checkPassed: false,
 								desensitizationRequired: true,
-								issue: '模型内容策略拦截，需要创作者确认降敏方案。',
+								issue: '没有通过图片服务的内容审核。',
 								referenceCount: assembledRefs.length,
-								errorMessage: `资产「${assetCardLabel(params.assetId, assetCardLabelNamesFromBible(bible))}」触发内容安全策略拦截，需提交降敏方案并经创作者确认后再调整。`,
+								errorMessage: `资产「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」没有通过图片服务的内容审核，换个含蓄的画法可以再试。`,
 							},
 							isError: true,
 						}
@@ -1028,14 +1161,14 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						'图片触发内容审核拒绝。',
 					)
 					return artError<ArtPaintDetails>(
-						`${cause}需由美术总监提交降敏方案并经创作者确认后再重绘。`,
+						`${cause}可以换含蓄的画法（背影、剪影、远景、光影，或事发前后的安静画面）再画一次，并告诉创作者改了什么。`,
 						{
 							assetId: params.assetId,
 							checkPassed: false,
 							desensitizationRequired: true,
 							issue: cause,
 							referenceCount: assembledRefs.length,
-							errorMessage: `${cause}需提交降敏方案并经创作者确认后再重绘。`,
+							errorMessage: `${cause}换个含蓄的画法可以再试。`,
 						},
 					)
 				}
@@ -1063,6 +1196,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						transparent,
 						base: baseRefBytes,
 						variant: params.kind === 'variant',
+						cutAtKnees:
+							params.kind === 'character' && (character?.stature ?? 1) >= 0.5,
 					},
 				)
 				const droppedRefLabels = droppedReferences.map((ref) => ref.label)
@@ -1076,6 +1211,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						assetId: params.assetId,
 						kind: dbKind,
 						metadata: {
+							...(params.name?.trim() ? { name: params.name.trim() } : {}),
 							...(resolvedCharacterId
 								? { characterId: resolvedCharacterId }
 								: {}),
@@ -1124,7 +1260,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 						rejectAssetCandidate(
 							ctx.project,
 							rejected,
-							`技术检查：${checkResult.issue}`,
+							`${checkResult.usable ? '构图' : '技术检查'}：${checkResult.issue}`,
 						)
 						await dropCheckpoint()
 					} else if (resumeKey) {
@@ -1146,7 +1282,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 							issue: checkResult.issue,
 							referenceCount: assembledRefs.length,
 							...(rejected ? { versionId: rejected } : {}),
-							errorMessage: `资产「${assetCardLabel(params.assetId, assetCardLabelNamesFromBible(bible))}」技术校验未通过：${checkResult.issue}`,
+							errorMessage: `资产「${workAssetLabel(ctx.project, ctx.workId, params.assetId)}」技术校验未通过：${checkResult.issue}`,
 						},
 						isError: true,
 					}
@@ -1155,31 +1291,57 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				signal?.throwIfAborted()
 				const registered = await registerCandidate(checkResult.png)
 				await dropCheckpoint()
+				const { usedIn, unused } = usageNote(ctx, params.assetId)
+
+				// 只在创作者的对话里带图：流程里的图另有监修验收。垫中灰底，抠坏的地方才看得出来。
+				const seen =
+					vision && ctx.adoptCandidate
+						? await prepareLlmImage(checkResult.png, {
+								maxEdge: 768,
+								flattenAlpha: true,
+								background: '#8c9098',
+							})
+						: undefined
 
 				return {
 					content: [
 						{
 							type: 'text',
 							text:
-								`已完成资产「${params.assetId}」绘制并通过技术校验，候选版本为 ${registered.candidate.candidateId}（${checkResult.width}×${checkResult.height}）。` +
+								`已完成资产「${params.assetId}」绘制并通过技术校验，候选版本为 ${registered.candidate.candidateId}（${checkResult.width}×${checkResult.height}）。图已直接显示在本对话里，创作者可以当场采用或放弃。他明说过画好直接换上，才用 assets_adopt 替他换；说先看看就等他表态。要照这张接着画表情，得先采用它。` +
+								(usedIn.length
+									? `\n采用后这些章节里的同一张图会一起换：${usedIn.join('、')}。创作者只想改其中一场时，另起变体编号重画。`
+									: unused && ctx.adoptCandidate
+										? `\n${unused}`
+										: '') +
 								(removedNegatives.length
 									? `\n已剔除负面表述：${removedNegatives.join('；')}。`
 									: '') +
 								(droppedRefLabels.length
 									? `\n超出参考图上限，已省略：${droppedRefLabels.join('、')}。`
+									: '') +
+								(seen
+									? '\n附图就是成品（灰底是为了看清抠图垫的，实际透明；立绘按规格只画到膝上）。对照创作者这次的要求看一眼：明显不符就按原要求再画一次，还不行就如实说哪里没做到；没看到的不要说做到了。'
 									: ''),
 						},
+						...(seen
+							? [
+									{
+										type: 'image' as const,
+										mimeType: seen.mimeType,
+										data: seen.bytes.toString('base64'),
+									},
+								]
+							: []),
 					],
 					details: {
 						assetId: params.assetId,
 						versionId: registered.candidate.candidateId,
 						width: checkResult.width,
-						assetLabel: assetCardLabel(
-							params.assetId,
-							assetCardLabelNamesFromBible(bible),
-						),
+						assetLabel: workAssetLabel(ctx.project, ctx.workId, params.assetId),
 						height: checkResult.height,
 						checkPassed: true,
+						usedIn,
 						referenceCount: assembledRefs.length,
 						...(droppedRefLabels.length
 							? { droppedReferences: droppedRefLabels }
@@ -1187,7 +1349,10 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					},
 				}
 			} catch (error) {
-				activeRequest.interrupt('图片交付被中断')
+				const cause = signal?.aborted
+					? '图片交付被中断'
+					: sanitizeUserFacingError(error, '图片已画好，保存时出错。')
+				activeRequest.interrupt(cause)
 				if (signal?.aborted) throw error
 				if (
 					imageDeliveryCheckpoint(
@@ -1199,7 +1364,7 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					)?.available
 				)
 					return artError<ArtPaintDetails>(
-						'已保留这次绘图结果，可继续处理，不会重新生成。',
+						`${cause}已保留这次绘图结果，可继续处理，不会重新生成。`,
 						{
 							assetId: params.assetId,
 							checkPassed: false,
@@ -1216,13 +1381,15 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			}
 		},
 		present(args, result, context): UiCard {
+			const assetId =
+				result?.details?.assetId ?? ctx.paintAssetId ?? args.assetId
 			if (context.status === 'error' || result?.isError) {
 				const details = result?.details
 				return {
 					kind: 'asset_preview',
 					status: details?.desensitizationRequired ? 'warning' : 'error',
 					title: details?.desensitizationRequired
-						? '需要降敏确认'
+						? '内容审核没有通过'
 						: details?.requestUncertain
 							? '未收到绘图结果'
 							: details?.localDeliveryPending
@@ -1231,27 +1398,17 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					summary: sanitizeCardText(
 						details?.errorMessage ?? '出图或技术校验未能完成。',
 					),
-					assetIds: [args.assetId],
+					assetIds: [assetId],
 					...(details?.versionId ? { candidateIds: [details.versionId] } : {}),
 					fields: [
-						{ label: '资产', value: assetCardLabel(args.assetId) },
+						{
+							label: '资产',
+							value: workAssetLabel(ctx.project, ctx.workId, assetId),
+						},
 						...(details?.unsupported
 							? [{ label: '模型能力', value: '当前模型不支持透明底通道' }]
 							: []),
 					],
-					...(details?.desensitizationRequired
-						? {
-								actions: [
-									{
-										id: 'desensitize_confirm',
-										label: '确认降敏调整',
-										kind: 'danger',
-										actionType: 'desensitize_confirm',
-										payload: { assetId: args.assetId },
-									},
-								],
-							}
-						: {}),
 				}
 			}
 
@@ -1260,8 +1417,8 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 					kind: 'asset_preview',
 					status: 'running',
 					title: '正在绘制美术资产',
-					summary: `正在组装参考图并绘制「${assetCardLabel(args.assetId)}」…`,
-					assetIds: [args.assetId],
+					summary: `正在组装参考图并绘制「${workAssetLabel(ctx.project, ctx.workId, assetId)}」…`,
+					assetIds: [assetId],
 				}
 			}
 
@@ -1269,14 +1426,16 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			return {
 				kind: 'asset_preview',
 				status: 'success',
-				title: '候选图绘制完成',
-				summary: `资产「${details.assetLabel ?? assetCardLabel(details.assetId)}」已通过技术校验并登记候选版本。`,
+				title: '画好一张候选',
+				summary: `资产「${details.assetLabel ?? workAssetLabel(ctx.project, ctx.workId, details.assetId)}」新画了一张。${details.usedIn?.length ? `采用后会一起换掉${details.usedIn.join('、')}里的这张图。` : ''}`,
 				assetIds: [details.assetId],
 				candidateIds: details.versionId ? [details.versionId] : [],
 				fields: [
 					{
 						label: '资产',
-						value: details.assetLabel ?? assetCardLabel(details.assetId),
+						value:
+							details.assetLabel ??
+							workAssetLabel(ctx.project, ctx.workId, details.assetId),
 					},
 					{
 						label: '画布尺寸',

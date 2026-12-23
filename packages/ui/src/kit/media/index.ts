@@ -4,6 +4,7 @@ export {
 	type CrewRoleId,
 	type CrewRoleMeta,
 } from './crewRoles'
+export { FadeImage } from './FadeImage'
 export {
 	type CoverMotif,
 	GradientCover,

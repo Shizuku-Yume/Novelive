@@ -299,7 +299,15 @@ export function toSessionEntryDto(
 		requested === 'follow_up'
 			? { requestedMode: requested }
 			: {}),
-		...(context?.citations ? { citations: context.citations } : {}),
+		// 旧记录的回复会带上通读过的整章，只留前几条。
+		...(context?.citations
+			? {
+					citations:
+						entry.actor === 'user'
+							? context.citations
+							: context.citations.slice(0, 6),
+				}
+			: {}),
 		...(context?.page ? { page: context.page } : {}),
 		...(entry.decisionRef ? { decisionRef: entry.decisionRef } : {}),
 		...(entry.replyToEntryId ? { replyToEntryId: entry.replyToEntryId } : {}),
@@ -355,7 +363,10 @@ export function toSessionEntryDto(
 		const syncTitle =
 			typeof entry.content.title === 'string'
 				? resolveDisplay(entry.content.title)
-				: undefined
+				: syncKind === 'review_return_to_writer' &&
+						typeof entry.content.chapterTitle === 'string'
+					? `审稿退回编剧 · ${resolveDisplay(entry.content.chapterTitle)}`
+					: undefined
 		const syncSummary =
 			syncKind === 'review_return_to_writer' &&
 			typeof entry.content.instructions === 'string'
@@ -407,6 +418,7 @@ export function toSessionEntryDto(
 					: undefined
 			return { ...base, messageRole: 'toolResult', isError, activity }
 		}
+		if (entry.content.silent === true) return { ...base, messageRole: 'user' }
 		const dto: SessionEntryDto = {
 			...base,
 			...extractTextFromPiMessage(workId, message),
@@ -669,7 +681,9 @@ export async function toBibleAssetDto(
 	provenance?: 'series' | 'volume' | 'work',
 ) {
 	const cachePath = await ctx.copyProjectImageToCache(project, asset.filePath)
+	const name = asset.metadata?.name
 	return {
+		...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
 		assetId: asset.assetId,
 		workId: asset.workId,
 		kind: asset.kind,

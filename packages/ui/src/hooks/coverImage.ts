@@ -20,3 +20,9 @@ export function coverImageUrl(
 	const base = window.novelive.resourceUrl(mainVisual.src)
 	return `${base}${base.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(mainVisual.version))}`
 }
+
+/** 各作品封面，供队列与通知这类只有作品编号的列表查用。 */
+export async function workCovers(): Promise<Map<string, string | undefined>> {
+	const { works } = await window.novelive.call('library.list', {}).promise
+	return new Map(works.map((w) => [w.workId, coverImageUrl(w.mainVisual)]))
+}

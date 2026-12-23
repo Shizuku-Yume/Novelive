@@ -63,9 +63,14 @@ export async function fallbackToPlaceholder(input: {
 		'美术资产生成未达到验收标准，已暂落占位图。',
 	)
 	input.signal?.throwIfAborted()
-	const placeholderBytes = await generatePlaceholderWebp(
-		toPlaceholderKind(task.kind),
-	)
+	// 表情没画成时让常态立绘顶着，台上不出现灰色占位图。
+	const base =
+		dbKind === 'expression' && task.baseAssetId
+			? project.store.getAsset(workId, task.baseAssetId)?.currentContent
+			: undefined
+	const placeholderBytes = base
+		? await project.readFile(base.path)
+		: await generatePlaceholderWebp(toPlaceholderKind(task.kind))
 
 	const result = await writeAssetPlaceholder(project, {
 		beforeRecord: () =>
@@ -91,7 +96,10 @@ export async function fallbackToPlaceholder(input: {
 
 	const fields: UiCardField[] = [
 		{ label: '资产', value: assetLabel },
-		{ label: '当前状态', value: '需要处理（占位图）' },
+		{
+			label: '当前状态',
+			value: base ? '需要处理（先用常态立绘）' : '需要处理（占位图）',
+		},
 		{ label: '失败原因', value: safeReason },
 		...(maxAttempts !== undefined
 			? [{ label: '尝试次数', value: `${attempts}/${maxAttempts}` }]
@@ -104,8 +112,8 @@ export async function fallbackToPlaceholder(input: {
 		{
 			kind: 'asset_preview',
 			status: 'warning',
-			title: '画面未完成，已暂用占位图',
-			summary: `资产「${assetLabel}」暂未能通过制作，已暂落占位图并标记为需要处理：${safeReason}`,
+			title: base ? '表情没画好，先用常态立绘' : '画面未完成，已暂用占位图',
+			summary: `「${assetLabel}」没有画成，先用${base ? '常态立绘' : '占位图'}顶着，等你处理：${safeReason}`,
 			assetIds: [task.assetId],
 			fields,
 		},

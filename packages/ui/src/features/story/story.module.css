@@ -1,0 +1,862 @@
+.world {
+	color: var(--color-on-surface);
+	background: var(--surface-canvas);
+	font-family: var(--font-body);
+}
+
+.notice {
+	display: grid;
+	height: 100%;
+	place-items: center;
+}
+
+/* ---------- 头像：从膝上立绘的顶部取脸 ---------- */
+.portrait {
+	position: relative;
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: var(--portrait-size, var(--tile-avatar-md));
+	height: var(--portrait-size, var(--tile-avatar-md));
+	overflow: hidden;
+	border-radius: var(--radius-control);
+	background: var(--accent-wash);
+}
+
+.portrait img {
+	position: absolute;
+	inset: 0 auto auto 0;
+	width: 100%;
+	transform: scale(2.3) translateY(-7%);
+	transform-origin: 50% 0;
+}
+
+/* ---------- 选人选场 ---------- */
+.choose {
+	display: grid;
+	grid-template-columns: minmax(0, 44fr) minmax(0, 56fr);
+	height: 100%;
+}
+
+.who {
+	position: relative;
+	margin: var(--space-3) 0 var(--space-3) var(--space-3);
+	overflow: hidden;
+	border-radius: var(--radius-shell);
+	background: var(--stage-frame);
+	color: var(--stage-text);
+}
+
+.who::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--stage-frame) 45%, transparent),
+		transparent 16% 46%,
+		color-mix(in srgb, var(--stage-frame) 94%, transparent) 84%
+	);
+}
+
+.backdrop {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	scale: 1.06;
+	filter: blur(3px) brightness(0.7);
+}
+
+.figure {
+	position: absolute;
+	bottom: 0;
+	left: 50%;
+	height: 100%;
+	max-width: none;
+	transform: translateX(-50%);
+	transform-origin: 0 100%;
+	animation: figure-in var(--dur-sheet) var(--ease-enter);
+}
+
+.figure[data-small] {
+	top: 20%;
+	bottom: auto;
+	height: calc(100% - var(--pane-w-420));
+}
+
+@keyframes figure-in {
+	from {
+		opacity: 0;
+		transform: translateX(calc(-50% + var(--space-4)));
+	}
+}
+
+.back.back {
+	position: absolute;
+	top: var(--space-4);
+	left: var(--space-4);
+	z-index: 1;
+	color: var(--stage-text);
+}
+
+.identity {
+	position: absolute;
+	right: var(--space-6);
+	bottom: var(--space-6);
+	left: var(--space-6);
+	z-index: 1;
+	display: grid;
+	gap: var(--space-3);
+}
+
+.identity h1 {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-28);
+	line-height: 1.3;
+}
+
+.identity > p {
+	display: -webkit-box;
+	max-width: var(--prose-max-w);
+	margin: 0;
+	overflow: hidden;
+	color: color-mix(in srgb, var(--stage-text) 82%, transparent);
+	font-size: var(--text-14);
+	line-height: 1.6;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+.own {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.faces {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.face {
+	--portrait-size: var(--row-h);
+	display: grid;
+	place-items: center;
+	width: var(--portrait-size);
+	height: var(--portrait-size);
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: color-mix(in srgb, var(--stage-text) 14%, transparent);
+	color: var(--stage-text);
+	cursor: pointer;
+	transition:
+		transform var(--dur-base) var(--ease-out),
+		background-color var(--dur-fast);
+}
+
+.face .portrait {
+	border-radius: inherit;
+	background: none;
+}
+
+.face:hover {
+	background: color-mix(in srgb, var(--stage-text) 24%, transparent);
+	transform: translateY(calc(-1 * var(--space-px-2)));
+}
+
+.face[aria-checked="true"] {
+	box-shadow: 0 0 0 2px var(--stage-text);
+}
+
+.where {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+	min-width: 0;
+	min-height: 0;
+	padding: var(--space-6) var(--space-4) var(--space-4) var(--space-6);
+}
+
+.lead h2 {
+	margin: 0 0 var(--space-1);
+	font-family: var(--font-display);
+	font-size: var(--text-20);
+}
+
+.lead p {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+}
+
+.resume {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-3);
+	margin-right: var(--space-4);
+	padding: var(--space-3) var(--space-4);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: var(--accent-wash);
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--dur-fast);
+}
+
+.resume:hover {
+	background: var(--color-surface-container-high);
+}
+
+.resume > span {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+}
+
+.resume strong {
+	font-size: var(--text-14);
+}
+
+.resume small {
+	overflow: hidden;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.scenes {
+	display: grid;
+	gap: var(--space-4);
+	justify-items: start;
+	padding: 0 var(--space-4) var(--space-4) 0;
+}
+
+.scenes > section {
+	display: grid;
+	gap: var(--space-1);
+	width: 100%;
+}
+
+.scenes h3 {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	font-weight: 700;
+}
+
+.scene {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	width: calc(100% + var(--space-2));
+	margin-left: calc(-1 * var(--space-2));
+	padding: var(--space-2);
+	border: 0;
+	border-radius: var(--radius-card);
+	background: none;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--dur-fast);
+}
+
+.scene:hover,
+.scene:focus-visible {
+	background: var(--accent-wash);
+}
+
+.thumb {
+	position: relative;
+	flex: none;
+	width: var(--tile-redraw-w);
+	height: calc(var(--tile-redraw-w) * 9 / 16);
+	overflow: hidden;
+	border-radius: var(--radius-media-tile);
+	background: var(--color-surface-container-high);
+}
+
+.thumb img {
+	position: absolute;
+	bottom: 0;
+	left: var(--at);
+	height: calc(100% - var(--space-1));
+	max-width: none;
+	transform: translateX(-50%);
+}
+
+.about {
+	display: grid;
+	flex: 1;
+	gap: var(--space-px-2);
+	min-width: 0;
+}
+
+.about strong {
+	font-size: var(--text-16);
+	font-weight: 700;
+}
+
+.about small {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	line-height: 1.6;
+}
+
+.go {
+	flex: none;
+	padding-right: var(--space-2);
+	font-size: var(--text-13);
+	opacity: 0;
+	transition: opacity var(--dur-fast);
+}
+
+.scene:hover .go,
+.scene:focus-visible .go {
+	opacity: 1;
+}
+
+/* ---------- 游玩 ---------- */
+.play {
+	--glass: color-mix(in srgb, var(--stage-frame) 62%, transparent);
+	--soft: color-mix(in srgb, var(--stage-text) 72%, transparent);
+	--ink-shadow: 0 1px 6px var(--stage-frame);
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	/* 走到没有背景图的地方时露出来，像灯光落在空台上。 */
+	background: radial-gradient(
+		110% 85% at 50% 30%,
+		color-mix(in oklch, var(--stage-accent) 38%, var(--stage-frame)),
+		var(--stage-frame) 78%
+	);
+	color: var(--stage-text);
+	container-type: size;
+}
+
+.play::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--stage-frame) 60%, transparent),
+		transparent 16% 46%,
+		color-mix(in srgb, var(--stage-frame) 58%, transparent) 70%,
+		color-mix(in srgb, var(--stage-frame) 94%, transparent)
+	);
+	pointer-events: none;
+}
+
+/* 舞台是 960×540，铺满窗口时按较大的一边放大。 */
+.cast {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	overflow: hidden;
+}
+
+.cast > span,
+.closeup {
+	--unit: max(100cqw / 960, 100cqh / 540);
+}
+
+.cast > span {
+	position: absolute;
+	top: 6%;
+	bottom: 34%;
+	left: calc(50% + var(--x) * var(--unit));
+	width: calc(200 * var(--unit));
+	transform: translateX(-50%);
+}
+
+/* 浮在台词和选项上面，收在胸口，不挡脸。 */
+.closeup {
+	position: absolute;
+	bottom: 46%;
+	z-index: 3;
+	left: clamp(
+		calc(var(--pane-w-280) / 2 + var(--space-4)),
+		calc(50% + var(--x) * var(--unit)),
+		calc(100% - var(--pane-w-280) / 2 - var(--space-4))
+	);
+	width: var(--pane-w-280);
+	padding: var(--space-4);
+	border-radius: var(--radius-card);
+	background: var(--surface-overlay);
+	box-shadow: var(--shadow-overlay);
+	color: var(--color-on-surface);
+	transform: translateX(-50%);
+	pointer-events: none;
+	animation: rise var(--dur-base) var(--ease-enter);
+}
+
+.person {
+	display: grid;
+	flex: 1;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: var(--space-2) var(--space-3);
+	min-width: 0;
+}
+
+.person strong {
+	font-size: var(--text-16);
+}
+
+.person small,
+.person p {
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+	line-height: 1.6;
+}
+
+.person p,
+.warmth {
+	grid-column: 1 / -1;
+}
+
+@keyframes rise {
+	from {
+		opacity: 0;
+		translate: 0 var(--space-px-6);
+	}
+}
+
+.top {
+	position: absolute;
+	top: var(--space-4);
+	right: var(--space-4);
+	left: var(--space-5);
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	text-shadow: var(--ink-shadow);
+}
+
+.top > div {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	gap: var(--space-3);
+	min-width: 0;
+	font-size: var(--text-14);
+}
+
+.top strong {
+	flex: none;
+	font-weight: 700;
+}
+
+.top span {
+	overflow: hidden;
+	color: var(--soft);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tool.tool {
+	color: var(--stage-text);
+	filter: drop-shadow(0 1px 2px var(--stage-frame));
+}
+
+.tool.tool:hover {
+	background: color-mix(in srgb, var(--stage-text) 14%, transparent);
+}
+
+.notes {
+	position: absolute;
+	top: calc(var(--space-8) + var(--space-1));
+	right: var(--space-4);
+	z-index: 2;
+	display: grid;
+	gap: var(--space-2);
+	justify-items: end;
+	pointer-events: none;
+}
+
+.notes p {
+	margin: 0;
+	padding: var(--space-2) var(--space-px-14);
+	border-radius: var(--radius-control);
+	background: color-mix(in srgb, var(--stage-frame) 80%, transparent);
+	font-size: var(--text-13);
+	animation: rise var(--dur-slow) var(--ease-enter);
+}
+
+.talk {
+	position: absolute;
+	bottom: var(--space-5);
+	left: 50%;
+	z-index: 2;
+	width: min(var(--reading-w-880), calc(100% - 2 * var(--space-6)));
+	transform: translateX(-50%);
+}
+
+.options {
+	display: grid;
+	gap: var(--space-2);
+	margin-bottom: var(--space-4);
+	animation: rise var(--dur-slow) var(--ease-enter);
+}
+
+.options > p {
+	margin: 0;
+	text-shadow: var(--ink-shadow);
+}
+
+.options > div:not(.choice) {
+	display: flex;
+	gap: var(--space-2);
+}
+
+.option {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-width: 0;
+	padding: var(--space-px-10) var(--space-4);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: var(--glass);
+	backdrop-filter: blur(16px);
+	color: var(--stage-text);
+	font-size: var(--text-16);
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast),
+		transform var(--dur-base) var(--ease-out);
+}
+
+.option:hover,
+.option:focus-visible {
+	background: color-mix(in srgb, var(--stage-text) 24%, var(--stage-frame));
+	transform: translateX(var(--space-1));
+}
+
+.option small {
+	flex: none;
+	color: var(--soft);
+	font-size: var(--text-13);
+}
+
+.option span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.choice {
+	position: relative;
+}
+
+.choice .option {
+	padding-right: var(--space-7);
+}
+
+.edit.edit {
+	position: absolute;
+	top: 50%;
+	right: var(--space-2);
+	opacity: 0;
+	transform: translateY(-50%);
+	transition: opacity var(--dur-fast);
+}
+
+.choice:hover .edit,
+.edit.edit:focus-visible {
+	opacity: 1;
+}
+
+.line {
+	text-shadow: var(--ink-shadow);
+	cursor: default;
+}
+
+.line strong {
+	display: block;
+	min-height: calc(var(--text-18) * 1.6);
+	font-size: var(--text-18);
+	line-height: 1.6;
+}
+
+/* 名字旁的小按钮，不把这一行撑高。 */
+.portray.portray {
+	margin-block: calc(-1 * var(--space-2));
+	margin-inline-start: var(--space-1);
+	vertical-align: middle;
+	opacity: 0.7;
+}
+
+.portray.portray:is(:hover, :focus-visible) {
+	opacity: 1;
+}
+
+.line p {
+	min-height: calc(var(--player-font-size) * 3);
+	margin: 0;
+	font-size: calc(var(--player-font-size) * 0.88);
+	line-height: 1.7;
+	text-wrap: pretty;
+}
+
+.unseen {
+	visibility: hidden;
+}
+
+.more {
+	margin-left: var(--space-2);
+	vertical-align: middle;
+	opacity: 0.7;
+	animation: bob 1.4s ease-in-out infinite;
+}
+
+@keyframes bob {
+	50% {
+		transform: translateY(var(--space-px-3));
+	}
+}
+
+.writing {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+}
+
+.writing span {
+	margin-left: var(--space-px-6);
+	font-size: var(--text-13);
+	font-variant-numeric: tabular-nums;
+}
+
+.writing i {
+	width: var(--space-px-5);
+	height: var(--space-px-5);
+	border-radius: 50%;
+	background: currentcolor;
+	animation: write 1.2s infinite;
+}
+
+.writing i:nth-child(2) {
+	animation-delay: 0.15s;
+}
+
+.writing i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+
+@keyframes write {
+	40% {
+		opacity: 0.25;
+	}
+}
+
+.say {
+	display: flex;
+	align-items: center;
+	gap: var(--space-px-6);
+	height: var(--row-h);
+	margin-top: var(--space-3);
+	padding: 0 var(--space-2);
+	border-radius: var(--radius-card);
+	background: var(--glass);
+	backdrop-filter: blur(18px);
+	transition: background-color var(--dur-base);
+}
+
+.say:focus-within,
+.talk[data-turn] .say {
+	background: color-mix(in srgb, var(--stage-text) 13%, var(--stage-frame));
+}
+
+.say .portrait {
+	background: color-mix(in srgb, var(--stage-text) 12%, transparent);
+}
+
+.say .words.words,
+.say .words.words.words:focus {
+	flex: 1;
+	min-width: 0;
+	border-color: transparent;
+	background: none;
+	box-shadow: none;
+	color: var(--stage-text);
+	font-size: var(--text-16);
+}
+
+.say .words.words::placeholder {
+	color: color-mix(in srgb, var(--stage-text) 60%, transparent);
+}
+
+/* ---------- 侧栏 ---------- */
+.views {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 0 var(--space-3) var(--space-2);
+	background: var(--surface-overlay);
+}
+
+.log,
+.people,
+.runs {
+	display: grid;
+	gap: var(--space-px-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.entry {
+	display: grid;
+	gap: var(--space-px-2);
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	border: 0;
+	border-radius: var(--radius-inset);
+	background: none;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	line-height: 1.6;
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--dur-fast);
+}
+
+.entry:hover,
+.entry[aria-current] {
+	background: var(--accent-wash);
+}
+
+.entry strong {
+	color: var(--color-on-surface);
+	font-size: var(--text-13);
+}
+
+.log li[data-me] .entry {
+	color: var(--color-on-surface);
+}
+
+.entry small {
+	overflow: hidden;
+	font-size: var(--text-13);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.picture {
+	margin: var(--space-1) var(--space-3) var(--space-3);
+}
+
+.fork {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin: var(--space-3) 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+
+.fork::before,
+.fork::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--divider);
+}
+
+.people {
+	gap: var(--space-5);
+	padding: var(--space-2) var(--space-3);
+}
+
+.people li {
+	--portrait-size: var(--row-h);
+	display: flex;
+	gap: var(--space-3);
+}
+
+.self {
+	display: grid;
+	gap: var(--space-5);
+	padding: var(--space-2) var(--space-3);
+}
+
+.self section {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.self h3 {
+	margin: 0;
+	font-size: var(--text-14);
+}
+
+.self p {
+	display: grid;
+	margin: 0;
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-14);
+	line-height: 1.6;
+}
+
+.self small {
+	font-size: var(--text-13);
+}
+
+.portrait[data-small] img {
+	transform: scale(1.3);
+}
+
+.thumb img.place {
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	transform: none;
+}
+
+.line[data-kind="narration"] p {
+	color: color-mix(in srgb, var(--stage-text) 88%, transparent);
+}
+
+.line[data-kind="inner"] p {
+	font-style: italic;
+}
+
+.runs li {
+	position: relative;
+}
+
+.drop.drop {
+	position: absolute;
+	top: 50%;
+	right: var(--space-2);
+	opacity: 0;
+	transform: translateY(-50%);
+	transition: opacity var(--dur-fast);
+}
+
+.runs li:hover .drop,
+.drop.drop:focus-visible {
+	opacity: 1;
+}
+
+.send.send {
+	background: var(--stage-text);
+	color: var(--stage-frame);
+}
+
+.send.send:disabled {
+	opacity: 0.35;
+}

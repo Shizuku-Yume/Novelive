@@ -57,7 +57,7 @@ test('F16 真实审稿和监修流转，双向精确打开第一章会话而不�
 			await page.getByRole('button', { name: '讨论本章' }).click()
 			const row = panel
 				.getByTestId('session-handoff')
-				.filter({ hasText: '审校第 1 章' })
+				.filter({ hasText: /审校.*第一章/ })
 			await expect(row).toHaveCount(1)
 			await expect(row).toContainText('流程转交')
 			const side = (sessionId: string) =>
@@ -65,7 +65,7 @@ test('F16 真实审稿和监修流转，双向精确打开第一章会话而不�
 			await side(reviewer).click()
 			await expect(panel.getByRole('heading')).toContainText('审稿')
 			await expect(row).toHaveCount(1)
-			await expect(panel.getByText('审校第 1 章')).toHaveCount(1)
+			await expect(panel.getByText(/审校.*第一章/)).toHaveCount(1)
 			await side(writer).click()
 			await expect(panel.getByRole('heading')).toContainText('编剧')
 			for (const [width, height] of [

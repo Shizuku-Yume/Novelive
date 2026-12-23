@@ -298,8 +298,8 @@ test('edits text, inline marks and expressions by stable ID and commits display-
 	expect(expression.scenes[1].nvs).toBe(secondScene)
 	expect(changes(project)).toHaveLength(2)
 	expect(changes(project)[0]).toMatchObject({
-		before: expect.stringContaining(originalLine),
-		after: expect.stringContaining(editedLine),
+		before: expect.stringContaining('灯亮了。'),
+		after: expect.stringContaining('灯明灭。'),
 	})
 	expect(changes(project)[1].after).not.toContain('@show')
 })

@@ -329,7 +329,7 @@ describe('agent-crew editor sync, downstream conflict, asset.changed & source-in
 		}
 	})
 
-	it('bumps chapter.revision, emits chapter.changed with chapterRevision, and writes sync entries to writer & producer sessions', async () => {
+	it('bumps chapter.revision, emits chapter.changed with chapterRevision, and writes sync entries to the writer session only', async () => {
 		const { projectDir, dataDir } = await createDomainWorkFixture()
 		const frames: CreatorFrame[] = []
 		const runtime = createCreatorRuntime({
@@ -445,9 +445,9 @@ describe('agent-crew editor sync, downstream conflict, asset.changed & source-in
 				(e) => e.kind === 'sync',
 			)
 			expect(writerSyncs).toHaveLength(2)
-			expect(producerSyncs).toHaveLength(2)
-			expect(producerSyncs[1].syncKind).toBe('editor_manual_save')
-			expect(producerSyncs[1].syncSummary).toContain('第 3 版')
+			expect(writerSyncs[1].syncKind).toBe('editor_manual_save')
+			expect(writerSyncs[1].syncSummary).toContain('第 3 版')
+			expect(producerSyncs).toEqual([])
 
 			// Verify chapter.revision in project.db directly
 			const domainCheck = await DomainProject.open(projectDir)

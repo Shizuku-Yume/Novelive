@@ -7,10 +7,13 @@ export {
 	candidatePage,
 	createAssetCandidateGroup,
 	decideAssetCandidateTarget,
+	flaggedInspection,
 	getAssetCandidate,
 	getAssetCandidateGroup,
+	isFlagged,
 	listAssetCandidates,
 	listOpenAssetCandidateGroups,
+	offerRejectedCandidates,
 	rejectAssetCandidate,
 	rejectCandidateByUser,
 	withAssetCandidateGroup,
@@ -19,13 +22,15 @@ export {
 	actionKindDisplayLabel,
 	anchorDisplayLabel,
 	assetCandidateDisplayLabel,
-	assetDisplayLabel,
 	chapterDisplayLabel,
 	createDisplayTextResolver,
 	paragraphDisplayLabel,
+	plannedAssetName,
 	proposalTargetDisplayLabel,
 	sceneDisplayLabel,
+	scriptLabeler,
 	volumeDisplayLabel,
+	workAssetLabel,
 } from './display-names'
 export {
 	type AssetCardLabelNames,
@@ -33,6 +38,7 @@ export {
 	assetCardLabelNamesFromBible,
 	CARD_SLUG_WORD_LABELS,
 	cardSlugLabel,
+	chapterHeading,
 } from './labels'
 export {
 	type AssetReference,
@@ -47,6 +53,8 @@ export {
 	resolveInheritedAssetRegistry,
 	resolveWorkAsset,
 	upsertWorkAssetRegistryEntry,
+	withNames,
+	withStature,
 	withWorkAssetRegistryLock,
 } from './registry'
 export {
@@ -67,6 +75,7 @@ export {
 	type WorkStyleLoader,
 	workVisualIdea,
 } from './style'
+export { activeAssetPath } from './targets'
 export {
 	convertToStandardWebp,
 	DomainAssetError,

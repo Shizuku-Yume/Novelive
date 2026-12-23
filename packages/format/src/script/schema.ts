@@ -20,7 +20,7 @@ export const diagnosticCodes = [
 	'E_SCENE',
 	'E_SOURCE',
 	'E_SOURCE_RANGE',
-	'E_SOURCE_COVERAGE',
+	'W_SOURCE_COVERAGE',
 	'E_LINE',
 	'E_ID',
 	'E_DUPLICATE_ID',
@@ -30,7 +30,8 @@ export const diagnosticCodes = [
 	'E_TAG',
 	'E_SPEAKER',
 	'E_ASSET',
-	'E_STAGE',
+	'W_ASSET',
+	'W_STAGE',
 	'W_LINE_LONG',
 ] as const
 export const diagnosticSchema = obj({

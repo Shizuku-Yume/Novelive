@@ -2,7 +2,7 @@ import type { CompiledAction } from '@novelive/format/script'
 import { type Container, type Sprite, Texture } from 'pixi.js'
 import { expect, it } from 'vitest'
 import type { AssetWindow } from './assets'
-import { PixiStage } from './renderer'
+import { figure, PixiStage } from './renderer'
 import { direct, emptyStage } from './state'
 
 const action = (
@@ -17,7 +17,11 @@ const action = (
 	line: 1,
 	col: 1,
 })
-const assets = { get: () => Texture.EMPTY } as unknown as AssetWindow
+const statures: Record<string, number> = { spirit: 0.2, giant: 1.4, adult: 1 }
+const assets = {
+	get: () => Texture.EMPTY,
+	stature: (id: string) => statures[id.split('/')[0]],
+} as unknown as AssetWindow
 const internals = (stage: PixiStage) =>
 	stage as unknown as {
 		pictures: Container
@@ -127,7 +131,10 @@ it('replaces sprite textures in place when commit is called with new Texture ins
 	const v1 = new Texture()
 	const v2 = new Texture()
 	let current = v1
-	const dynamicAssets = { get: () => current } as unknown as AssetWindow
+	const dynamicAssets = {
+		get: () => current,
+		stature: () => undefined,
+	} as unknown as AssetWindow
 	const state = direct(
 		direct(emptyStage(), action('bg', { transition: 'none' }, 'room')),
 		action('show', { slot: 'center' }, 'hero/coat/calm'),
@@ -145,4 +152,23 @@ it('replaces sprite textures in place when commit is called with new Texture ins
 		.children[0] as Sprite
 	expect(nextBg.texture).toBe(v2)
 	expect(nextPortrait.texture).toBe(v2)
+})
+
+it('sizes sprites by stature: giants fill the frame, tiny characters float above the text', async () => {
+	const stage = createStage()
+	let state = direct(
+		emptyStage(),
+		action('show', { slot: 'left' }, 'giant/rags/calm'),
+	)
+	state = direct(state, action('show', { slot: 'center' }, 'adult/coat/calm'))
+	state = direct(state, action('show', { slot: 'right' }, 'spirit/none/calm'))
+	await stage.commit(state, assets, [], true)
+	const [giant, adult, spirit] = internals(stage).pictures.children.map(
+		(slot) => (slot as Container).children[0] as Sprite,
+	)
+	expect(giant.scale.y).toBeGreaterThan(adult.scale.y)
+	expect(spirit.scale.y).toBeLessThan(adult.scale.y / 1.8)
+	expect(spirit.y).toBeLessThan(0)
+	expect(adult.y).toBeCloseTo(0)
+	expect(figure(undefined)).toEqual({ scale: 1, lift: 0 })
 })

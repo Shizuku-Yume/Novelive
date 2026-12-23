@@ -48,6 +48,7 @@
 	"尚未创建工程": "No projects yet",
 	"卸载所选作品，保留存档与已读记录。": "Uninstall selected works and keep saves and reading history.",
 	"仅从书库移除，保留工程文件。": "Remove from the library only. Keep project files.",
+	"需要处理": "Needs attention",
 	"待确认": "Review needed",
 	"继续游玩": "Continue playing",
 	"制作中": "In progress",
@@ -64,5 +65,7 @@
 	"从书库移除": "Remove from library",
 	"永久删除工程": "Delete project permanently",
 	"永久删除": "Delete permanently",
-	"将永久删除以下工程文件夹及其中的全部作品和文件，无法撤销。": "The following project folders and all works and files inside them will be permanently deleted. This cannot be undone."
+	"将永久删除以下工程文件夹及其中的全部作品和文件，无法撤销。": "The following project folders and all works and files inside them will be permanently deleted. This cannot be undone.",
+	"去制作台": "Open studio",
+	"开始游玩": "Start playing"
 }

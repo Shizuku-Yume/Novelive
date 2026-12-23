@@ -217,6 +217,7 @@ const importOptions = {
 	sourcePaths: opt(arr(text, { minItems: 1 })),
 	folder: text,
 	title: text,
+	workTitle: opt(text),
 	language: opt(text),
 	encoding: opt(encoding),
 	join: opt(importJoinTargetSchema),

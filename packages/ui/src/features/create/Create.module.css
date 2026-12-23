@@ -171,6 +171,9 @@
 .options .settings {
 	padding: var(--space-5) var(--space-4);
 }
+.field > * {
+	align-self: center;
+}
 .settings .field {
 	min-height: var(--form-row-h);
 	grid-template-columns: minmax(0, 1fr);

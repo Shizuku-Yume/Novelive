@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import sharp from 'sharp'
 import { assert, expect, it } from 'vitest'
 import type { CommandInput } from '../../../packages/creator/src/contract'
+import { currentPublicationId } from '../../../packages/creator/src/domain/publication'
 import {
 	bindDecision,
 	type Harness,
@@ -11,6 +15,8 @@ import {
 	assistant,
 	chapterId,
 	failure,
+	inspect,
+	paint,
 	pending,
 	picture,
 	plan,
@@ -72,13 +78,15 @@ it('指定数量、保留正式图、真实画师回放、状态事件与结果'
 import { projectFiles } from '@novelive/format/model'
 import {
 	getAttempt,
+	listAssetCandidates,
 	registerPainterCandidate,
 } from '../../../packages/creator/src/domain'
 import { kernelSse, textSse } from '../../fixtures/kernel-sse'
 
-it('返工各角色只认实际成果，按批准目标不自动开下游', () =>
+it('返工各角色只认实际成果；重写和重排接着做到重新发布', () =>
 	replayScenario(
 		async (h, p) => {
+			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
 			for (const actionKind of [
 				're_review_chapter',
 				'restage_chapter',
@@ -123,11 +131,19 @@ it('返工各角色只认实际成果，按批准目标不自动开下游', () =
 			expect(
 				(await p.readFile(projectFiles.scene(ref, doc.sceneIds[0]))).toString(),
 			).toContain('新编剧稿')
+			// 新稿不能停在光秃秃的剧本上。
+			const chapter = p.store.getChapter(workId, chapterId)
+			expect(currentPublicationId(p, workId, chapterId)).toBeTruthy()
+			expect(chapter?.status).toBe('published')
 		},
-		() => ({
+		(p, _, mode) => ({
+			imageEngine: artTransport(p, mode, () => 'draw').imageEngine,
 			offlineTurn: (_, body) => {
 				const last = JSON.parse(body).messages.at(-1)
 				if (last.role === 'tool') return textSse('完成。')
+				if (body.includes('art_paint')) return paint('cg-bridge')
+				if (body.includes('art_inspect'))
+					return inspect('cg-bridge', undefined, 'pass')
 				const prompt = JSON.stringify(last)
 				if (body.includes('# 编剧备料（Writer notes）'))
 					return textSse('第一段交代雨后庭院。')
@@ -138,22 +154,192 @@ it('返工各角色只认实际成果，按批准目标不自动开下游', () =
 						summary: '符合原文。',
 						issues: [],
 					})
-				if (prompt.includes('art_direct'))
+				if (prompt.includes('art_direct')) {
+					const text = (path: string) =>
+						readFileSync(join(p.root, path), 'utf8')
+					const { sceneIds } = JSON.parse(text(projectFiles.chapter(ref).path))
+					const nvs = text(projectFiles.scene(ref, sceneIds[0]))
 					return kernelSse('art_direct', {
 						chapterId,
-						sceneId,
-						directives: [{ afterLineId: 'aaaa', op: 'cg', asset: 'cg-bridge' }],
-						newAssets: [{ id: 'cg-bridge', kind: 'cg', description: '石桥' }],
+						scenes: [
+							{
+								sceneId: sceneIds[0],
+								directives: [
+									{
+										atLineId: /#([0-9a-f]{4})/.exec(nvs)?.[1],
+										op: 'cg',
+										asset: 'cg-bridge',
+									},
+								],
+								newAssets: [
+									{
+										id: 'cg-bridge',
+										kind: 'cg',
+										name: '石桥',
+										description: '石桥',
+									},
+								],
+							},
+						],
 					})
+				}
 				if (prompt.includes('bible_write'))
 					return kernelSse('bible_write', {
 						collection: 'outline',
 						entry: { overview: '雨后的庭院' },
 					})
-				return textSse('scene 黄昏\nsource p0001-p0001\n\n: 新编剧稿。\n')
+				return textSse('scene 黄昏\nsource p0001-p0001\n\n: 新编剧稿。 #bbbb\n')
 			},
 		}),
 	))
+it('重画整章：先换立绘，表情照新立绘画，剧本不动，重新发布', () => {
+	const base = 'rin/coat/neutral'
+	const face = 'rin/coat/earnest'
+	let repainting = false
+	return replayScenario(
+		async (h, p) => {
+			repainting = false
+			await p.write(
+				projectFiles.character({ workId, volumeId, level: 'work' }, 'rin'),
+				{
+					formatVersion: 1,
+					entries: [
+						{ id: 'rin', name: '凛', aliases: [], status: 'confirmed' },
+					],
+				},
+			)
+			for (const assetId of [base, face])
+				p.store.upsertAsset({
+					workId,
+					assetId,
+					kind: assetId === base ? 'character' : 'expression',
+					baseAssetId: assetId === base ? undefined : base,
+					scopeId: workId,
+					scopeLevel: 'work',
+					filePath: `assets/${assetId}.webp`,
+					metadata: { characterId: 'rin', outfitId: 'coat', chapterId },
+				})
+			const asset = (id: string) => {
+				const found = p.store.getAsset(workId, id)
+				assert(found?.currentContent)
+				return found
+			}
+			await scene(p, `@show ${face} left\nrin: 石桥灯火。 #1111`)
+			await plan(h, p)
+			await produce(h)
+			const before = currentPublicationId(p, workId, chapterId)
+			const old = asset(base).currentContent
+			const revision = p.store.getChapter(workId, chapterId)?.revision
+			assert(before)
+			repainting = true
+			await start(h, { ...req, actionKind: 'repaint', targets: [chapterId] })
+			await h.idle()
+			expect(asset(base).currentContent).not.toEqual(old)
+			expect(asset(base).status).toBe('drawn')
+			expect(asset(face).status).toBe('drawn')
+			expect(
+				listAssetCandidates(p, workId, face).at(-1)?.baseRef?.contentId,
+			).toBe(asset(base).currentContent?.contentId)
+			expect(currentPublicationId(p, workId, chapterId)).not.toBe(before)
+			expect(p.store.getChapter(workId, chapterId)?.revision).toBe(revision)
+			expect(h.requests.at(-1)).toContain(req.reason)
+			// 只补缺的：画好的立绘不在清单里。
+			p.store.updateAssetStatus(workId, face, 'placeholder')
+			const missing = await h.call('crew.rework.preview', {
+				...req,
+				actionKind: 'repaint',
+				targets: [chapterId],
+				missingOnly: true,
+			})
+			expect(missing.repaintIds).toEqual([face])
+		},
+		(p, _, mode) => ({
+			imageEngine: {
+				async renderImage(request) {
+					const drawn = await artTransport(
+						p,
+						mode,
+						() => 'draw',
+						undefined,
+						true,
+					).imageEngine.renderImage(request)
+					// 重画出来的图要和原来的不一样，才看得出表情照的是哪张。
+					return repainting
+						? {
+								...drawn,
+								bytes: await sharp(drawn.bytes)
+									.negate({ alpha: false })
+									.png()
+									.toBuffer(),
+							}
+						: drawn
+				},
+			},
+			offlineTurn: (_n, body) => {
+				const last = JSON.parse(body).messages.at(-1)
+				const assetId = JSON.stringify(last.content).match(
+					/资产「([^」]+)」/u,
+				)?.[1]
+				return last.role === 'user' && assetId
+					? kernelSse('art_paint', {
+							assetId,
+							kind: assetId === base ? 'character' : 'expression',
+							subject: '穿外套的凛',
+							pose: '正面站立',
+							mood: '恳切',
+							expressionCue: '眉微蹙，直视前方',
+						})
+					: textSse('完成。')
+			},
+		}),
+	)
+})
+
+it('重排断在半路：任务留着，继续后接着做完，会话里不露给模型的指令', () => {
+	let down = true
+	return replayScenario(
+		async (h, p) => {
+			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
+			const key = await start(h, {
+				...req,
+				actionKind: 'restage_chapter',
+				targets: [chapterId],
+			})
+			await h.idle()
+			expect((await h.call('crew.queue', {})).entries[0]).toMatchObject({
+				state: 'needs_attention',
+				canResume: true,
+			})
+			down = false
+			await h.call('crew.resume', { workId })
+			await h.idle()
+			expect(await h.call('crew.rework.get', key)).toMatchObject({
+				status: 'success',
+			})
+			const director = p.store
+				.listSessions(workId)
+				.find((s) => s.role === 'director')
+			const { entries } = await h.call('session.get', {
+				workId,
+				sessionId: director?.sessionId ?? '',
+			})
+			expect(JSON.stringify(entries)).not.toContain('replaceScene')
+		},
+		() => ({
+			offlineTurn: (_, body) => {
+				if (down) return new Response(null, { status: 401 })
+				const last = JSON.parse(body).messages.at(-1)
+				return last.role === 'tool'
+					? textSse('完成。')
+					: kernelSse('art_direct', {
+							chapterId,
+							scenes: [{ sceneId, replaceScene: true, directives: [] }],
+						})
+			},
+		}),
+	)
+})
+
 it('共享图真实位置、跨筛选选择、冻结去重、部分失败与只重试失败项', () =>
 	replayScenario(
 		async (h, p) => {
@@ -561,4 +747,13 @@ it('换基准后，旧差分不得成为正式图或清除过期标记；地点�
 			}),
 		).rejects.toThrow()
 		expect(p.store.getAsset(workId, assetId)?.status).toBe('stale')
+		// 换回原来那张基准：差分重新对得上，不用重画。
+		await upload(
+			h,
+			base,
+			'navy',
+			p.store.getAsset(workId, base)?.revision ?? 0,
+			'location',
+		)
+		expect(p.store.getAsset(workId, assetId)?.status).toBe('drawn')
 	}))

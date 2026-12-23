@@ -1,6 +1,7 @@
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import { assert, expect, it } from 'vitest'
+import { persistUiCard } from '../../../packages/creator/src/agent-runtime'
 import {
 	type AssetPoolRunOptions,
 	ConcurrentAssetPool,
@@ -515,6 +516,19 @@ it('W1：立绘技术检查未过也登记为候选并保留文件，创作者�
 			expect(c.inspectionSummary).toMatch(/^技术检查：/u)
 			expect(await p.exists(c.filePath)).toBe(true)
 		}
+		// 被退回的图要跟着卡片到对话里，创作者才看得见。
+		const card = tool.present?.(args, results[0], {
+			toolName: tool.name,
+			toolCallId: 'opaque-1',
+			status: 'error',
+		})
+		assert(card)
+		persistUiCard(p, session.sessionId, card, { actor: 'tool' })
+		const { entries } = await h.call('session.get', {
+			workId,
+			sessionId: session.sessionId,
+		})
+		expect(entries.at(-1)?.card?.candidateIds).toEqual([ids[0]])
 		await h.call('bibleAssets.adoptCandidate', {
 			workId,
 			assetId: args.assetId,
@@ -583,7 +597,7 @@ it('F28：手动 CG 占用唯一槽时，首章主视觉先锁定目标、等空
 			const manual = () => listAssetCandidates(project, workId, 'cg-bridge')
 			if (mode === 'record')
 				await expect.poll(() => active, { timeout: 5000 }).toBe(1)
-			else await expect.poll(() => manual().length).toBe(1)
+			else await expect.poll(() => manual().length, { timeout: 5000 }).toBe(1)
 			const done = start()
 			try {
 				if (mode === 'record') {
@@ -632,6 +646,65 @@ it('F28：手动 CG 占用唯一槽时，首章主视觉先锁定目标、等空
 				})
 			}
 			return textSse('已核对。')
+		},
+	)
+})
+
+it('上一章还在出图时就开始写下一章，两章各自发布', async () => {
+	let images: string[], release: PromiseWithResolvers<void>
+	await replayScenario(
+		async (h, p) => {
+			pending(p, 'cg-bridge')
+			await scene(p, '@cg cg-bridge\n: 桥。 #aaaa')
+			await plan(h, p)
+			await h.call('workflow.update', {
+				workId,
+				scopeKind: 'chapter',
+				scopeId: 'ch-2',
+				steps: [
+					{
+						stepId: 'chapter_write',
+						role: 'writer',
+						enabled: true,
+						gate: 'auto',
+					},
+				],
+			})
+			await h.call('crew.start', { workId })
+			try {
+				await expect.poll(() => images.length, { timeout: 5000 }).toBe(1)
+				await expect
+					.poll(
+						() => h.requests.some((r) => r.includes('（`ch-2`）编写完整')),
+						{
+							timeout: 5000,
+						},
+					)
+					.toBe(true)
+				expect(p.store.getChapter(workId, chapterId)?.published).toBe(false)
+			} finally {
+				release.resolve()
+			}
+			await h.idle()
+			for (const id of [chapterId, 'ch-2'])
+				expect(p.store.getChapter(workId, id)?.published).toBe(true)
+		},
+		(p, _, mode) => {
+			release = Promise.withResolvers<void>()
+			const transport = artTransport(
+				p,
+				mode,
+				() => 'draw',
+				() => release.promise,
+			)
+			images = transport.requests
+			return {
+				...transport,
+				offlineTurn: (n, raw) =>
+					raw.includes('编写完整 .nvs')
+						? textSse('scene 雨后\nsource p0001-p0001\n\n: 雨停了。')
+						: assistant(n, raw),
+			}
 		},
 	)
 })

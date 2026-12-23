@@ -1,20 +1,23 @@
 import { projectFiles } from '@novelive/format/model'
 import {
 	adoptFormalAssetCandidate,
-	assetCardLabel,
 	getAssetCandidate,
 	listAssetCandidates,
+	offerRejectedCandidates,
 	primaryStyle,
 	registerInspectionFailure,
+	workAssetLabel,
 } from '../../../domain/assets'
+import { resolveInheritedBible } from '../../../domain/bible'
 import { executionReturn, reviewContent } from '../../../domain/decisions'
+import { currentGate, gateParts } from '../../../domain/gates'
 import {
-	currentGate,
-	gateParts,
+	illustrationSources,
 	importArchivistScreening,
-} from '../../../domain/gates'
+} from '../../../domain/illustrations'
 import { outlineEntries, outlineRevision } from '../../../domain/outline'
 import type { DomainProject } from '../../../domain/project'
+import { carryEarlierVolumes, earlierDigests } from '../../../domain/series'
 import { defaultSessionTitle } from '../../../domain/session-title'
 import { sourceImportId } from '../../../domain/source'
 import {
@@ -46,7 +49,54 @@ export function buildOutlinePrompt(
 	volumeId: string,
 	title: string,
 ): string {
-	return `请对作品「${title}」（${workId}，卷 ${volumeId}）执行卷大纲与资料整理。按初次导入流程读取本卷正文，先保存分卷大纲，再保存后续制作所需的核心设定。保存后调用进展汇报工具同步一次并结束本轮；汇报摘要写给创作者，只陈述已整理与未完成的内容，不写给其他角色或系统的指令，不提卡片、步骤或工具。`
+	return `请对作品「${title}」（${workId}，卷 ${volumeId}）执行卷大纲与资料整理。按初次导入流程读取本卷正文，先保存分卷大纲，再保存后续制作所需的核心设定。保存后用一两句话告诉创作者整理了什么、还缺什么，然后结束。`
+}
+
+/** 续作：告诉资料员哪些人已经有了，免得同一个人换个编号再建一遍。 */
+async function sequelNotes(
+	project: DomainProject,
+	ref: { workId: string; volumeId: string },
+) {
+	const story = await earlierDigests(project, ref)
+	const bible = await resolveInheritedBible(project, { level: 'work', ...ref })
+	const known = [...bible.character, ...bible.location]
+	if (!story || !known.length) return
+	return [
+		'这是同一系列的后一卷。前面各卷的人物、地点、译名和画风已经带进设定集：同一个人、同一个地方沿用原编号，只在本卷里有变化时更新（换装就加一套造型），新出现的才新建；本卷不出场的不用动。本卷原文对同一个人或地方换了译法时，名字沿用已定的，把本卷的写法加进 aliases，并在术语表记一条 original 是本卷写法、written 是已定名字。',
+		`已有编号：${known.map((e) => `${e.id}（${e.name}）`).join('、')}`,
+		`前情：\n${story}`,
+	].join('\n')
+}
+
+async function screeningPrompt(
+	project: DomainProject,
+	{
+		workId,
+		volumeId,
+		workTitle,
+	}: { workId: string; volumeId: string; workTitle: string },
+) {
+	const pending = illustrationSources(project, workId).filter(
+		(i) => !i.screenedBy,
+	).length
+	if (!pending) return
+	const bible = await resolveInheritedBible(project, {
+		level: 'work',
+		volumeId,
+		workId,
+	})
+	return {
+		text: [
+			`设定已保存。现在核对「${workTitle}」的原书插图，还有 ${pending} 张没看。`,
+			'用 source_screen_illustrations 分页看图，每页用一次 assign 交全部结论：能给画师当参考的保留，纯文字页、广告和空白页淘汰。认得出的角色和地点填进 subjects 并框出位置，立绘会照这些原画来画。',
+			'全部看完后用 bible_write 补一次设定：按图写清主要角色的发型、发色、瞳色和逐件衣着配饰，图与文字不一致时以图为准；有彩图时把画风条目的 description 改写成这些彩图的画法。最后用一两句话告诉创作者看出了什么。',
+			`可用编号：${[...bible.character, ...bible.location].map((e) => `${e.id}（${e.name}）`).join('、')}`,
+			bible.style[0] && `画风条目编号：${bible.style[0].id}`,
+		]
+			.filter(Boolean)
+			.join('\n'),
+		displaySummary: `核对「${workTitle}」的 ${pending} 张原书插图`,
+	}
 }
 
 /** 大纲骨架和分卷摘要均已落盘且非空，才能打开目录确认卡。 */
@@ -95,6 +145,8 @@ async function executeOutlineStep(
 		const haltOutcome = checkStepGate(ctx, workId, plan, 'outline', 'outline')
 		return { ran: false, haltOutcome }
 	}
+	if (!back)
+		await carryEarlierVolumes(ctx.project, { workId, volumeId }, signal)
 	const archivistSession = findOrCreateAnchoredSession(ctx.project, {
 		workId,
 		role: 'archivist',
@@ -146,7 +198,12 @@ async function executeOutlineStep(
 				displaySummary: `返修${target}：${back.input.reason}`,
 			}
 		: {
-				text: buildOutlinePrompt(workId, volumeId, workTitle),
+				text: [
+					buildOutlinePrompt(workId, volumeId, workTitle),
+					await sequelNotes(ctx.project, { workId, volumeId }),
+				]
+					.filter(Boolean)
+					.join('\n\n'),
 				displaySummary: `整理「${workTitle}」原文，保存分卷大纲与核心设定`,
 			}
 	const outlineResult = await ctx.runRoleTurn({
@@ -188,7 +245,7 @@ async function executeOutlineStep(
 			volumeId,
 			session: archivistSession,
 			prompt: {
-				text: `上一轮整理结束后，设定集中仍没有作品「${workTitle}」本卷（${volumeId}）的分卷大纲。请立即调用大纲写入工具一次性补齐本卷大纲（overview、chapters 与 summary），随后按初次导入职责写入后续制作所需的核心设定，调用进展汇报工具（摘要写给创作者，只陈述整理结果，不写指令）后结束。`,
+				text: `上一轮整理结束后，设定集中仍没有作品「${workTitle}」本卷（${volumeId}）的分卷大纲。请立即调用大纲写入工具一次性补齐本卷大纲（overview、chapters 与 summary），随后按初次导入职责写入后续制作所需的核心设定，再用一两句话说明结果后结束。`,
 				displaySummary: `补存「${workTitle}」分卷大纲与核心设定`,
 			},
 			signal,
@@ -215,6 +272,30 @@ async function executeOutlineStep(
 			needsAttention: true,
 			ran: true,
 			session: archivistSession,
+		}
+	}
+	// 设定先存好，看图时才认得出画的是谁。
+	const { input: modelInput } = await ctx.options.resolveModel('archivist', {
+		workId,
+		sessionId: archivistSession.sessionId,
+	})
+	if (!back && modelInput.includes('image')) {
+		const prompt = await screeningPrompt(ctx.project, {
+			workId,
+			volumeId,
+			workTitle,
+		})
+		if (prompt) {
+			await ctx.runRoleTurn({
+				project: ctx.project,
+				runtime: ctx.runtime,
+				workId,
+				volumeId,
+				session: archivistSession,
+				prompt,
+				signal,
+			})
+			signal?.throwIfAborted()
 		}
 	}
 	plan = evaluateWorkflowPlan(ctx.project, { workId, volumeId })
@@ -346,12 +427,12 @@ async function executeFirstChapterVisualStep(
 					(painted.unsupported
 						? '当前出图模型不支持主视觉生成规格。'
 						: painted.requestUncertain
-							? '主视觉图片请求结果尚未核实，请在确认后再处理。'
+							? '主视觉没有拿到结果，继续制作会重新画。'
 							: painted.localDeliveryPending
 								? '主视觉结果已保留，请继续本地交付。'
 								: painted.retryExhausted
 									? '主视觉请求未能完成，请核对失败原因后继续。'
-									: '主视觉绘制触发内容安全策略拦截，需要确认降敏方案。')
+									: '主视觉没有通过图片服务的内容审核，新画法等你确认。')
 				if (painted.requestUncertain || painted.localDeliveryPending)
 					skipFailureRecord = true
 				break
@@ -400,7 +481,7 @@ async function executeFirstChapterVisualStep(
 				if (styleReady()) break
 				if (inspected.verdict === 'desensitize_proposal') {
 					lastFailureDetail =
-						inspected.feedback || '主视觉需要创作者确认降敏方案后再继续绘制。'
+						inspected.feedback || '主视觉的新画法等你确认后继续画。'
 					skipFailureRecord = true
 					break
 				}
@@ -421,6 +502,9 @@ async function executeFirstChapterVisualStep(
 		}
 
 		signal?.throwIfAborted()
+		const rejectedStyle = primaryStyle(project, workId)
+		if (!styleReady() && manual.style && !skipFailureRecord && rejectedStyle)
+			offerRejectedCandidates(project, workId, rejectedStyle.assetId)
 		if (!styleReady()) {
 			const failedStyle = primaryStyle(project, workId)
 			const latestRejected = failedStyle
@@ -553,7 +637,7 @@ async function executeFirstChapterVisualStep(
 			}
 		}
 		if (batch.unsupportedAssetIds.length > 0) {
-			const detail = `以下初始视觉资产不受当前出图模型支持：${batch.unsupportedAssetIds.map((id) => assetCardLabel(id)).join('、')}。`
+			const detail = `以下初始视觉资产不受当前出图模型支持：${batch.unsupportedAssetIds.map((id) => workAssetLabel(ctx.project, workId, id)).join('、')}。`
 			ctx.project.store.updateWorkStatus(workId, 'needs_attention')
 			ctx.emit({ type: 'work_needs_attention', workId, detail })
 			return {

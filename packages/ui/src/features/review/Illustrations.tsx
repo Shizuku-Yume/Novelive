@@ -94,11 +94,11 @@ export function IllustrationGrid({ data }: Pick<ReviewProps, 'data'>) {
 	const images = useIllustrations(data)
 	const [image, preview] = useState<SourceImage>()
 	return (
-		<TileGrid cell="scene" gap="lg">
+		<TileGrid cell="portrait" gap="lg">
 			{images.map((photo) => (
 				<Tile
 					key={photo.id}
-					variant="scene"
+					variant="portrait"
 					fit="contain"
 					testId="source-image"
 					src={photo.url}
@@ -123,6 +123,12 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 	const rows = canvas.illustrations ?? []
 	const ref = item?.decisionRef
 	const images = useIllustrations(data)
+	const { character, location } = data.book.bible
+	const names = new Map(
+		[...character, ...location].map(({ id, name }) => [id, name]),
+	)
+	const depicted = (row: IllustratedSource) =>
+		(row.subjects ?? []).flatMap(({ id }) => names.get(id) ?? []).join(t('、'))
 	const [selectedId, select] = useState<string>()
 	const [expanded, expand] = useState(false)
 	const [editing, edit] = useState(false)
@@ -214,7 +220,7 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 		return (
 			<div key={id} className={s.plate}>
 				<Tile
-					variant="scene"
+					variant="portrait"
 					fit="contain"
 					testId="source-image"
 					src={url}
@@ -260,6 +266,7 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 					}
 				/>
 				<strong>{note}</strong>
+				{depicted(row) && <span>{depicted(row)}</span>}
 				<span className={s.muted}>{photo.chapter}</span>
 				<span className={s.muted}>
 					{!row.screenedBy && <>{t('待核对')} · </>}
@@ -398,7 +405,7 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 						/>
 					)}
 
-					<TileGrid cell="scene" gap="lg">
+					<TileGrid cell="portrait" gap="lg">
 						{images.map(renderEntry)}
 					</TileGrid>
 				</div>
@@ -428,6 +435,9 @@ export function Illustrations({ data, workId, title, back }: ReviewProps) {
 						<div className={s.kvGroup}>
 							{focus.chapter && (
 								<KvRow label={t('原书出处')}>{focus.chapter}</KvRow>
+							)}
+							{depicted(focus.row) && (
+								<KvRow label={t('画中人物')}>{depicted(focus.row)}</KvRow>
 							)}
 							{focus.row.screenedBy === 'archivist' && (
 								<KvRow label={t('资料员建议')}>

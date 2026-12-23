@@ -29,10 +29,14 @@ export async function withOfflineModels<T>(
 					const canvas = sharp(file)
 					const frame = index
 						? canvas
-								.resize(708, 1280, { fit: 'contain', background: '#00000000' })
+								.resize(708, 1280, {
+									fit: 'contain',
+									position: 'bottom',
+									background: '#00000000',
+								})
 								.extend({
-									top: 128,
-									bottom: 128,
+									top: 256,
+									bottom: 0,
 									left: 158,
 									right: 158,
 									background: '#00000000',

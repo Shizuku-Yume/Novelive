@@ -1,3 +1,4 @@
+import { chapterDisplayLabel } from '../../../domain/assets'
 import { adaptationChapters } from '../../../domain/outline'
 import type { ChapterRecord } from '../../../domain/project'
 import {
@@ -63,7 +64,15 @@ export const publishStepExecutor: StepExecutor = {
 					chapter.chapterId,
 					'needs_attention',
 				)
-			return { needsAttention: true, ran: true }
+			return {
+				needsAttention: true,
+				ran: true,
+				...(!result.changed && result.problem
+					? {
+							detail: `${chapterDisplayLabel(project, workId, chapter.chapterId)}还不能发布，${result.problem}。`,
+						}
+					: {}),
+			}
 		}
 		const plan = evaluateChapterPlan(project, workId, chapter)
 		if (

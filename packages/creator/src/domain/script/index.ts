@@ -5,7 +5,12 @@ export {
 	type DownstreamRole,
 	detectActiveDownstream,
 } from './downstream'
-export { commitSceneEdits, editChapterScripts, scriptChange } from './editor'
+export {
+	commitSceneEdits,
+	editChapterScripts,
+	readableLine,
+	scriptChange,
+} from './editor'
 export { applyHunks } from './hunks'
 export {
 	assetLockKey,

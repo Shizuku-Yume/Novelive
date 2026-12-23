@@ -1,4 +1,6 @@
 {
+	"在全书剧本里查找台词、角色或素材。": "Find lines, characters or artwork across the whole script.",
+	"检索剧本": "Search script",
 	"API 密钥": "API key",
 	"Novelive": "Novelive",
 	"ms/字": "ms/char",
@@ -399,5 +401,9 @@
 	"关闭自动审核": "Turn off automatic review",
 	"已关闭自动审核": "Automatic review is off",
 	"未找到美术验收步骤": "The art review step was not found.",
-	"已关闭作品层自动审核，当前卷覆盖保持不变": "Automatic review is off at work level. The volume override is unchanged."
+	"已关闭作品层自动审核，当前卷覆盖保持不变": "Automatic review is off at work level. The volume override is unchanged.",
+	"采用候选图": "Use a candidate",
+	"把候选图换成正在使用的图。": "Replaces the image in use with a candidate.",
+	"全书替换文字": "Replace text everywhere",
+	"在剧本和设定里统一换掉一个称呼或用词。": "Swaps one name or term for another across the script and story bible."
 }

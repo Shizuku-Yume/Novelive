@@ -19,13 +19,13 @@ import {
 } from '../../agent-runtime'
 import {
 	actionKindDisplayLabel,
-	assetDisplayLabel,
 	chapterDisplayLabel,
 	createDisplayTextResolver,
 	paragraphDisplayLabel,
 	proposalTargetDisplayLabel,
 	sceneDisplayLabel,
 	volumeDisplayLabel,
+	workAssetLabel,
 } from '../../domain/assets'
 import {
 	CREW_ROLES,
@@ -249,7 +249,7 @@ function syncTargetDisplayLabel(
 	if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(trimmed)) {
 		return '对应对象'
 	}
-	return assetDisplayLabel(trimmed)
+	return workAssetLabel(project, workId, trimmed)
 }
 
 export function buildPendingProposalCard(

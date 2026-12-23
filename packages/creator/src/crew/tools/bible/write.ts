@@ -9,6 +9,7 @@ import {
 	unknown,
 } from '@earendil-works/pi-schema'
 import {
+	type Character,
 	formatVersion,
 	projectFiles,
 	type VolumeDigest,
@@ -22,6 +23,7 @@ import {
 import { volumeDisplayLabel } from '../../../domain/assets'
 import {
 	applyManualBibleEdit,
+	assetUses,
 	BibleEntryValidationError,
 	resolveInheritedBible,
 } from '../../../domain/bible'
@@ -29,7 +31,6 @@ import {
 	BIBLE_WRITE_DESCRIPTION,
 	BIBLE_WRITE_FIELDS,
 	COLLECTION_LABELS,
-	ENTITY_ID_RE,
 	SCOPE_LABELS,
 } from './constants'
 import {
@@ -41,15 +42,13 @@ import {
 import {
 	buildScope,
 	describeBibleWriteProgress,
+	entryId,
+	findEntry,
 	getCollectionArray,
 	isOutlineReady,
 	normalizeBibleEntryPayload,
 } from './helpers'
-import {
-	entryDisplayLabel,
-	entryLabelResolvers,
-	entrySummaryText,
-} from './labels'
+import { entryChange, entryDisplayLabel, entryLabelResolvers } from './labels'
 import type {
 	BibleToolDeps,
 	BibleToolsContext,
@@ -72,6 +71,33 @@ const bibleWriteParams = obj({
 	targetScope: opt(oneOf(['work', 'volume', 'series'])),
 	summary: opt(str()),
 })
+
+/** 删掉的造型还有立绘在台上时提醒：换衣服要沿用原编号，否则场次里仍是旧的一套。 */
+function retiredLooks(
+	{ project, workId }: Pick<BibleToolsContext, 'project' | 'workId'>,
+	before: unknown,
+	after: unknown,
+) {
+	const looks = (entry: unknown) => {
+		const { id, costumes } = (entry ?? {}) as Partial<Character>
+		return (costumes ?? []).map((c) => `${id}/${c.id}/`)
+	}
+	const kept = new Set(looks(after))
+	const inUse = looks(before).filter(
+		(look) =>
+			!kept.has(look) &&
+			project.store
+				.listAssets(workId)
+				.some(
+					(a) =>
+						a.assetId.startsWith(look) &&
+						assetUses(project, workId, a.assetId).length,
+				),
+	)
+	return inUse.length
+		? `\n注意：场次里还在用原来的造型 ${inUse.map((look) => look.split('/')[1]).join('、')}。只是改样子，就把说明写回原编号再重画；真要换成另一套，还得让导演重排用到它的章节。`
+		: ''
+}
 
 export function createBibleWriteTool(
 	ctx: BibleToolsContext,
@@ -262,22 +288,40 @@ export function createBibleWriteTool(
 
 				const targetScope = buildScope(ctx, params.targetScope)
 				const save = async (rawEntry: Record<string, unknown>) => {
-					const entryId = rawEntry.id
-					if (typeof entryId !== 'string' || !ENTITY_ID_RE.test(entryId)) {
-						return {
-							error:
-								'设定条目未保存：缺少有效编号，请使用小写字母、数字、下划线或连字符命名。',
-						}
-					}
+					const key = [
+						rawEntry.id,
+						rawEntry.name,
+						rawEntry.original,
+						rawEntry.event,
+						rawEntry.description,
+					].find((v): v is string => typeof v === 'string' && !!v.trim())
+					if (!key) return { error: '设定条目未保存：内容为空。' }
 					const resolved = await resolveInheritedBible(ctx.project, workScope)
-					const existing = getCollectionArray(resolved, collection).find(
-						(item) => item.id === entryId,
+					const existing = findEntry(
+						getCollectionArray(resolved, collection),
+						key,
 					)
+					const entry = { ...rawEntry, id: existing?.id ?? entryId(key) }
+					if (collection === 'relation') {
+						const ends = (['from', 'to'] as const).map((end) => {
+							const value = rawEntry[end] ?? existing?.[end as never]
+							return typeof value === 'string'
+								? findEntry(resolved.character, value)?.id
+								: undefined
+						})
+						const [from, to] = ends
+						if (!from || !to || from === to)
+							return {
+								error:
+									'关系未保存：两端必须是两个已保存的角色。对方还没有角色条目时，先建角色再写关系。',
+							}
+						Object.assign(entry, { from, to })
+					}
 					signal?.throwIfAborted()
 					const result = await applyManualBibleEdit(ctx.project, {
 						collection,
 						target: { volumeId: ctx.volumeId, workId: ctx.workId },
-						entry: normalizeBibleEntryPayload(collection, rawEntry, existing),
+						entry: normalizeBibleEntryPayload(collection, entry, existing),
 						targetScope,
 						actor: ctx.role,
 						sessionId: ctx.sessionId,
@@ -295,28 +339,36 @@ export function createBibleWriteTool(
 					let workRevision: number | undefined
 					for (const [index, entry] of entries.entries()) {
 						signal?.throwIfAborted()
-						const entryId = typeof entry.id === 'string' ? entry.id : undefined
-						const position = `第${index + 1}项 ${entryId ?? ''}`
+						const given = typeof entry.id === 'string' ? entry.id : undefined
+						const position = `第${index + 1}项 ${given ?? ''}`
 						try {
 							const { result, error } = await save(entry)
 							if (!result) {
-								items.push({ entryId, ok: false, errorMessage: error })
-								lines.push(`${position}：${error} 请设置 id。`)
+								items.push({ entryId: given, ok: false, errorMessage: error })
+								lines.push(`${position}：${error}`)
 								continue
 							}
 							const { changed: saved, staleAssetIds } = result
 							workRevision = result.workRevision
 							if (saved) changed++
 							for (const id of staleAssetIds) stale.add(id)
-							items.push({ entryId, ok: true, changed: saved, workRevision })
-							lines.push(`${position}：${saved ? '已保存' : '未改动'}`)
+							const { id } = result.entry
+							items.push({
+								entryId: id,
+								ok: true,
+								changed: saved,
+								workRevision,
+							})
+							lines.push(
+								`${position}：${saved ? '已保存' : '未改动'}${id === given ? '' : `，编号 ${id}`}`,
+							)
 						} catch (error) {
 							signal?.throwIfAborted()
 							const validation = error instanceof BibleEntryValidationError
 							const errorMessage = validation
 								? describeBibleValidation(error, false)
 								: translateBibleError(error, '写入设定集条目失败。')
-							items.push({ entryId, ok: false, errorMessage })
+							items.push({ entryId: given, ok: false, errorMessage })
 							lines.push(
 								`${position}：${validation ? describeBibleValidation(error, true) : errorMessage}`,
 							)
@@ -343,7 +395,7 @@ export function createBibleWriteTool(
 								targetKind: 'work',
 								targetId: ctx.workId,
 								targetRevision: workRevision,
-								title: `更新${COLLECTION_LABELS[collection]}设定`,
+								title: `改设定 · ${COLLECTION_LABELS[collection]}`,
 								summary: summaryText,
 								change: { kind: 'text', before: null, after: summaryText },
 							}).proposal.proposalId
@@ -367,8 +419,7 @@ export function createBibleWriteTool(
 					ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
 				])
 				const { result, existing, resolved, error } = await save(entries[0])
-				if (!result) return reject(error, ' 请设置 entry.id。')
-				const entryId = result.entry.id
+				if (!result) return reject(error)
 				const label = entryDisplayLabel(
 					collection,
 					result.entry,
@@ -390,7 +441,7 @@ export function createBibleWriteTool(
 						content: [
 							{
 								type: 'text',
-								text: `已保存的${COLLECTION_LABELS[collection]}条目（${entryId}）内容完全相同，未重复写入；无需再提交。\n${progress}`,
+								text: `已保存的${COLLECTION_LABELS[collection]}条目（${result.entry.id}）内容完全相同，未重复写入；无需再提交。\n${progress}`,
 							},
 						],
 						details: {
@@ -406,6 +457,8 @@ export function createBibleWriteTool(
 					}
 				}
 				signal?.throwIfAborted()
+				const replaced = retiredLooks(ctx, result.previousEntry, result.entry)
+				const change = entryChange(label, result.previousEntry, result.entry)
 				const { proposal } = recordExecutedAction(ctx.project, {
 					workId: ctx.workId,
 					sessionId: ctx.sessionId,
@@ -415,33 +468,18 @@ export function createBibleWriteTool(
 					targetRevision: result.workRevision,
 					title: `更新${COLLECTION_LABELS[collection]}设定`,
 					summary: summaryText,
-					change: {
-						kind: 'text',
-						before: result.previousEntry
-							? entryDisplayLabel(
-									collection,
-									result.previousEntry,
-									entryLabelResolvers(ctx, resolved),
-								) +
-								'：' +
-								entrySummaryText(collection, result.previousEntry)
-							: '',
-						after:
-							entryDisplayLabel(
-								collection,
-								result.entry,
-								entryLabelResolvers(ctx, resolved),
-							) +
-							'：' +
-							entrySummaryText(collection, result.entry),
-					},
+					change,
 				})
 
 				return {
 					content: [
 						{
 							type: 'text',
-							text: `已保存${COLLECTION_LABELS[collection]}条目「${label}」（${entryId}），无需再次提交。\n${progress}`,
+							text: `已保存${COLLECTION_LABELS[collection]}条目「${label}」（${result.entry.id}），无需再次提交。\n${
+								ctx.role === 'archivist'
+									? progress
+									: `实际改动：\n原：${change.before || '（无）'}\n现：${change.after}${replaced}`
+							}`,
 						},
 					],
 					details: {

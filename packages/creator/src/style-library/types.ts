@@ -242,8 +242,6 @@ export const styleRecordSchema = obj(
 				),
 			),
 		),
-		// 内部字段：重画仍未通过审核而放弃的样本槽位，续跑跳过（重设样本时清空）。
-		droppedSampleSlots: opt(arr(str({ minLength: 1 }))),
 		trials: arr(styleTrialSchema),
 	},
 	{ open: true },
@@ -385,7 +383,10 @@ export interface StepContext {
 	signal: AbortSignal
 	vision: TextConnection | undefined
 	render: RenderImage | undefined
-	commitImageDelivery?(): Promise<void>
+	/** 图已写进样本目录，清掉这张图的付费凭据。 */
+	commitImageDelivery?(bytes: Buffer): Promise<void>
+	/** 同时画几张，跟随图片模型设置。 */
+	imageConcurrency?: number
 	progress: StepProgress
 	recordUsage: UsageRecorder
 }

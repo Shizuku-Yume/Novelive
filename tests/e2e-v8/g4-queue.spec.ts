@@ -43,7 +43,7 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 				await chapter.click()
 				await expect(button('优先制作')).toBeVisible()
 				expect(await priority(secondWorkId)).toBeNull()
-				await studio.getByText('第一卷', { exact: true }).first().click()
+				await studio.getByText('雾港夜色', { exact: true }).first().click()
 				await expect(page.getByTestId('shell-current-work')).toContainText(
 					'雾港夜色',
 				)
@@ -80,7 +80,7 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 					.poll(() => entry())
 					.toMatchObject({
 						manualStop: true,
-						resumeAction: 'all',
+						canResume: true,
 						eligible: false,
 						resumeRefs: [],
 						activeTaskIds: [],
@@ -135,28 +135,21 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 					}),
 				)
 				const crew = page.getByTestId('studio-crew-scroll')
-				await expect(crew).toContainText(painter.detail)
-				await expect(active.getByTestId('queue-action')).toContainText(
-					painter.detail,
-				)
+				await expect(crew).toContainText('定画风')
+				await expect(active.getByTestId('queue-action')).toContainText('定画风')
 				await shot('g4-active')
 				await page.getByRole('link', { name: '书库', exact: true }).click()
 				const book = page
 					.getByTestId('library-book')
 					.filter({ has: button('雾港夜色') })
-				await expect(book).toContainText(painter.detail)
+				await expect(book).toContainText('定画风')
 				await shot('g4-library')
 				const settings = page.getByTestId('settings')
 				for (const [language, locale, openQueue, action] of [
-					[
-						'English',
-						'en',
-						'Open production queue',
-						'Setting the first chapter’s art direction',
-					],
-					['日本語', 'ja', '制作キューを開く', '第1章のビジュアルと画風を決定'],
-					['繁體中文', 'zh-TW', '開啟製作佇列', '首章視覺與畫風定調'],
-					['简体中文', 'zh-CN', '打开制作队列', painter.detail],
+					['English', 'en', 'Open production queue', 'Setting the art style'],
+					['日本語', 'ja', '制作キューを開く', '画風を決めています'],
+					['繁體中文', 'zh-TW', '開啟製作佇列', '定畫風'],
+					['简体中文', 'zh-CN', '打开制作队列', '定画风'],
 				]) {
 					await page
 						.getByRole('link', { name: /^(设置|設定|Settings)$/ })
@@ -198,89 +191,35 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 					requestKey: expect.any(String),
 					resultUnknown: true,
 				})
-				expect((await entry()).resumeAction).toBeUndefined()
 				const count = server.requests.length
 				server.releaseHeldImages()
 				const unknown = first.getByTestId('queue-unknown')
 				await expect(unknown).toHaveCount(1)
+				await expect(unknown).toContainText('主视觉')
 				await expect(unknown).not.toContainText(request.executionId)
 				await expect(unknown).not.toContainText(itemId)
 				await expect(
 					first.getByRole('button', { name: '继续制作' }),
-				).toHaveCount(0)
+				).toBeVisible()
 				await page.getByTestId('open-studio').click()
-				await expect(page.getByTestId('studio-unknown')).toBeVisible()
-				await expect(button('核对并重试')).toHaveCount(0)
-				await button('去制作队列').click()
-				const review = unknown.getByRole('button', { name: '核对并重试' })
-				await expect(unknown).toContainText('主视觉')
-				// F2/F11：从制作台的真实 HashRouter 路由定位，不激活重试，也不清除停止。
-				const locate = async (id: string, key?: string) => {
-					const params = new URLSearchParams({ workId: id })
-					if (key) params.set('requestKey', key)
-					const hash = `#/queue?${params.toString()}`
-					await page.evaluate((value) => {
-						window.location.hash = value
-					}, hash)
-					await page.waitForURL((url) => url.hash === hash)
-				}
-				const dialog = page.getByRole('dialog')
-				const before = await queue()
-				await locate(workId, itemId)
-				await expect(review).toBeFocused()
-				await expect(review).toBeInViewport()
-				await expect(dialog).toHaveCount(0)
-				await locate(secondWorkId)
-				await expect(
-					second
-						.locator('[tabindex="-1"]')
-						.filter({ has: button('第二卷 海港灯影') }),
-				).toBeFocused()
-				await locate(workId, 'no-such-request')
-				await expect(first.getByText('这条请求已不再待处理。')).toBeVisible()
-				await expect(review).not.toBeFocused()
-				await expect(dialog).toHaveCount(0)
-				await locate(workId)
-				await expect(review).toBeFocused()
-				await expect(dialog).toHaveCount(0)
-				expect(await queue()).toEqual(before)
-				expect(server.requests).toHaveLength(count)
-				await review.click()
-				await expect(dialog).toContainText('重复计费')
-				await expect(dialog).toContainText('继续制作后执行')
+				await expect(page.getByTestId('studio-unknown')).toContainText(
+					'1 张图没拿到结果',
+				)
+				await expect(page.getByTestId('production-control')).toHaveText(
+					'继续制作',
+				)
+				await button('打开制作队列').click()
 				await shot('g4-unknown')
-				await dialog.getByRole('button', { name: '取消' }).click()
-				await expect(dialog).toHaveCount(0)
-				expect((await entry()).resumeRefs).toContainEqual(request)
-				expect((await getRequest()).status).toBe('open')
 				expect(server.requests).toHaveLength(count)
-				await unknown.getByRole('button', { name: '核对并重试' }).click()
-				await dialog.getByRole('button', { name: '确认重试' }).click()
-				await expect(unknown).toHaveCount(0)
-				expect((await getRequest()).status).toBe('resolved')
-				await locate(workId, itemId)
-				await expect(first.getByText('这条请求已不再待处理。')).toBeVisible()
-				await expect(dialog).toHaveCount(0)
-				expect(server.requests).toHaveLength(count)
-				await locate(workId)
 				const held = await entry()
 				expect(held).toMatchObject({
 					manualStop: true,
-					resumeAction: 'all',
+					canResume: true,
 					eligible: false,
 					state: 'paused',
 					activeTaskIds: [],
 				})
-				expect(
-					held.resumeRefs.some((ref) => ref.requestKey === request.requestKey),
-				).toBe(false)
-				await expect(first).toContainText('继续制作后执行')
-				expect(server.requests).toHaveLength(count)
 				expect((await queue()).activeWorkId).toBeNull()
-				await expect(
-					first.getByRole('button', { name: '继续制作' }),
-				).toBeVisible()
-				await shot('g4-held')
 				const images = () =>
 					server.requests.filter((r) => r.roleHint === 'image')
 				const beforeRetry = images().length

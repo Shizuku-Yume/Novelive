@@ -56,7 +56,7 @@ export const crewQueueSnapshotSchema = obj({
 			activeTaskIds: arr(nonEmptyId),
 			revision: int(),
 			resumeRequired: bool(),
-			resumeAction: opt(oneOf(['all', 'others'])),
+			canResume: bool(),
 			productionRequested: bool(),
 		}),
 	),

@@ -1,7 +1,15 @@
-import { ChevronDown, ChevronUp, FolderOpen, Play, Share2 } from 'lucide-react'
+import {
+	ChevronDown,
+	ChevronUp,
+	Clapperboard,
+	FolderOpen,
+	Play,
+	Share2,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
+import { actionLabel } from '../../format/action'
 import { display } from '../../format/display'
 import { humanizeError, localizedMessage } from '../../format/errors'
 import {
@@ -17,6 +25,7 @@ import {
 	useToast,
 	WorkCover,
 } from '../../kit'
+import { StoryLink } from '../story'
 import {
 	type Book,
 	details,
@@ -80,14 +89,19 @@ function useBookStatus(
 				return {
 					label: t('制作中'),
 					tone: 'accent',
-					action: action && t(display(action), { ns: 'studio' }),
+					action: action && actionLabel(action),
 				}
 			case 'waiting_confirm':
-			case 'needs_attention':
 				return {
 					label: t('待确认'),
 					tone: 'danger',
 					action: book.reviewPending ? t('等待核对原文') : t('等待确认'),
+				}
+			case 'needs_attention':
+				return {
+					label: t('需要处理'),
+					tone: 'danger',
+					action: display(entry.reason),
 				}
 			case 'queued':
 				return { label: t('排队中'), tone: 'neutral', action: t('排队中') }
@@ -121,6 +135,7 @@ export function BookCard({
 	entry,
 	open,
 	selected,
+	unread,
 	multi,
 	checked,
 	select,
@@ -132,6 +147,7 @@ export function BookCard({
 	entry?: Entry
 	open: boolean
 	selected: boolean
+	unread: boolean
 	multi: boolean
 	checked: boolean
 	select: () => void
@@ -281,6 +297,29 @@ export function BookCard({
 							{t('简介与目录')}
 						</Button>
 					)}
+					{!multi &&
+						!('version' in book) &&
+						!book.reviewPending &&
+						doneCount < book.chapters && (
+							<Button
+								variant="ghost"
+								size="sm"
+								icon={Clapperboard}
+								onClick={() => {
+									select()
+									navigate('/studio')
+								}}
+							>
+								{t('去制作台')}
+							</Button>
+						)}
+					{!multi && doneCount > 0 && (
+						<StoryLink
+							workId={book.workId}
+							version={'version' in book ? book.version : undefined}
+							onOpen={select}
+						/>
+					)}
 					{!multi && doneCount > 0 && (
 						<Button
 							variant="ghost"
@@ -288,7 +327,7 @@ export function BookCard({
 							icon={Play}
 							onClick={() => play()}
 						>
-							{t('继续游玩')}
+							{unread ? t('开始游玩') : t('继续游玩')}
 						</Button>
 					)}
 				</div>

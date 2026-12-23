@@ -67,6 +67,22 @@ export function initialOutfits(
 			cursor = page.nextCursor
 		} while (cursor)
 	}
+	// 前面各卷带来的造型早就定过，不重审。编号对不上时，只有一套的角色仍是那一套。
+	const carried = new Map<string, Set<string>>()
+	for (const asset of assets) {
+		if (asset.metadata.initialVisual !== false || asset.baseAssetId) continue
+		const { characterId, outfitId } = outfitOwner(asset)
+		carried.set(
+			characterId,
+			(carried.get(characterId) ?? new Set()).add(outfitId),
+		)
+	}
+	for (const [characterId, looks] of carried) {
+		const own = [...needed].filter(([, n]) => n.characterId === characterId)
+		for (const [key, { outfitId }] of own)
+			if (looks.has(outfitId) || (own.length === 1 && looks.size === 1))
+				needed.delete(key)
+	}
 	// 已有基准图按「角色 / 造型」复用；保留单独交给首章门禁的候选。
 	const existing = new Map<string, AssetRecord>()
 	for (const asset of assets) {
@@ -74,9 +90,10 @@ export function initialOutfits(
 		const { characterId, outfitId } = outfitOwner(asset)
 		const key = `${characterId}/${outfitId}`
 		if (
-			!needed.has(key) &&
-			(asset.metadata.initialVisual === false ||
-				(asset.metadata.chapterId && !asset.metadata.initialVisual))
+			asset.metadata.initialVisual === false ||
+			(!needed.has(key) &&
+				asset.metadata.chapterId &&
+				!asset.metadata.initialVisual)
 		)
 			continue
 		if (!existing.has(key) || asset.assetId === `${key}/neutral`)

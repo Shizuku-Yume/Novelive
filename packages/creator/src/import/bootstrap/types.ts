@@ -123,7 +123,10 @@ export interface ImportProjectOptions {
 	sourcePath: string
 	sourcePaths?: string[]
 	folder: string
+	/** 工程名；新建系列时是系列名。 */
 	title: string
+	/** 本书的名字，和工程名不同时才需要。 */
+	workTitle?: string
 	language?: string
 	encoding?: TxtEncoding
 	join?: ImportJoinTarget

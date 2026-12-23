@@ -3,6 +3,8 @@ import type { ShareProgress } from '@novelive/creator/contract'
 export const choose = () => window.novelive.pickFiles('package')
 export const pathFor = (file: File) => window.novelive.filePathForFile?.(file)
 export const destination = () => window.novelive.pickFolder()
+export const openProjects = (directory: string) =>
+	window.novelive.call('library.open', { directory }).promise
 export const pending = () => window.novelive.host.installed?.hasOpenFile()
 export const takeFile = () => window.novelive.host.installed?.takeOpenFile()
 export const onOpen = (run: () => void) =>

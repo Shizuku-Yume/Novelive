@@ -131,6 +131,21 @@ test('bare digits need three hits, highest-hit rule wins, and volumes alone beco
 		parseTxt('上卷\n第一章\n正文\n下卷\n第二章\n正文').volumes,
 	).toHaveLength(2)
 })
+test('短篇只用数字分节时按节成章，已有章标题时留在正文', () => {
+	const titles = (text: string) =>
+		parseTxt(text).volumes.flatMap((v) => v.chapters.map((c) => c.title))
+	expect(titles('一\n甲。\n二\n乙。\n三\n丙。')).toEqual([
+		'第一章',
+		'第二章',
+		'第三章',
+	])
+	expect(titles('I.\nfirst\nII.\nsecond')).toEqual(['I.', 'II.'])
+	expect(titles('第一章 门\n一\n甲。\n二\n乙。\n三\n丙。')).toEqual([
+		'第一章 门',
+	])
+	expect(titles('正文。\n一\n只出现一次。')).toEqual(['正文'])
+})
+
 test('reports fuzzy headings, duplicate and empty chapters and volumes without dropping text', () => {
 	const result = parseTxt(
 		'第一卷\n第二卷\n第一章\n第一章\n正文\n第？章 异形\n第三卷',
@@ -191,6 +206,11 @@ test('splits long chapters only at paragraph boundaries and reports indivisible 
 			.map((paragraph) => paragraph.text)
 			.join(''),
 	).toBe(paragraph + paragraph)
+	// 英文一章两万多字母只有四千来词，不拆。
+	const english = parseTxt(
+		`Chapter 1\n${'It was a dark and stormy night.\n'.repeat(900)}`,
+	)
+	expect(english.volumes[0].chapters.map((c) => c.title)).toEqual(['Chapter 1'])
 	expect(parseTxt('字'.repeat(MAX_CHAPTER_CHARS + 1)).findings[0].code).toBe(
 		'oversized-paragraph',
 	)

@@ -1,6 +1,7 @@
 import {
 	deleteLibraryProject,
 	listLibrary,
+	openLibraryProjects,
 	relocateLibraryBinding,
 	removeLibraryBinding,
 } from '../../project'
@@ -21,6 +22,12 @@ export const libraryHostModule: CapabilityHandlerModule<HostHandlerContext> = {
 			await ctx.evictWorkSessions(workId)
 			ctx.publishLibraryChanged(workId)
 			return relocated
+		})
+
+		registry.register('library.open', async ({ directory }) => {
+			const opened = await openLibraryProjects(ctx.dataDir, directory)
+			for (const workId of opened.added) ctx.publishLibraryChanged(workId)
+			return { added: opened.added.length, found: opened.found }
 		})
 
 		registry.register('library.remove', async ({ workId, deleteProject }) => {

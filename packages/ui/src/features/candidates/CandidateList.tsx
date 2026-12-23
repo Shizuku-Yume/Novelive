@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useJob } from '../../hooks/useJob'
 import { scoped } from '../../i18n'
@@ -41,6 +41,8 @@ export function CandidateList({
 	onPick,
 	tileTestId,
 	stripAspect,
+	large,
+	aside,
 	showActions = true,
 }: {
 	workId: string
@@ -53,6 +55,10 @@ export function CandidateList({
 	onPick?: (id: string) => void
 	tileTestId?: string
 	stripAspect?: TileStripAspect
+	/** 大图：立绘竖版，场景横版；缺省为小条。 */
+	large?: 'portrait' | 'scene'
+	/** 排在候选旁边的对照，如正在用的那张。 */
+	aside?: ReactNode
 	showActions?: boolean
 }) {
 	const { t } = useTranslation('candidates')
@@ -72,14 +78,14 @@ export function CandidateList({
 					return (
 						<SourceTile
 							key={c.candidateId}
-							variant="strip"
+							variant={large ?? 'strip'}
 							stripAspect={stripAspect}
 							fit="contain"
 							src={c.cachePath && window.novelive.resourceUrl(c.cachePath)}
 							testId={tileTestId}
 							alt={name}
 							ariaLabel={name}
-							selected={chosen === c}
+							selected={rows.length > 1 && chosen === c}
 							onClick={() =>
 								onPick ? onPick(c.candidateId) : pick(c.candidateId)
 							}
@@ -103,6 +109,7 @@ export function CandidateList({
 						/>
 					)
 				})}
+				{aside}
 			</div>
 			{chosen && showActions && (
 				<div className={s.lineup}>
@@ -123,6 +130,7 @@ export function CandidateList({
 						workId={workId}
 						assetId={assetId}
 						candidate={chosen}
+						primary={Boolean(large) && chosen.state === 'pending'}
 						afterWrite={afterWrite}
 						redraw={redraw}
 					/>
@@ -140,6 +148,7 @@ export function CandidateActions({
 	adopt,
 	redraw,
 	disabled,
+	primary,
 }: {
 	workId: string
 	assetId: string
@@ -149,12 +158,15 @@ export function CandidateActions({
 	adopt?: (c: Candidate) => Promise<void>
 	redraw?: (c: Candidate) => void
 	disabled?: boolean
+	/** 这一页最该点的就是采用。 */
+	primary?: boolean
 }) {
 	const { t } = useTranslation('candidates')
 	const { run, busy } = useJob()
 	return (
 		<>
 			<Button
+				variant={primary ? 'primary' : 'secondary'}
 				disabled={
 					disabled ||
 					busy ||

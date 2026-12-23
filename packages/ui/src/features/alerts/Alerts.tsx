@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
+import { workCovers } from '../../hooks/coverImage'
 import { useCachedQuery } from '../../hooks/useCachedQuery'
 import { useJob } from '../../hooks/useJob'
 import {
@@ -23,7 +24,7 @@ import type { LibrarySelection } from '../library'
 import { decisionSection } from '../review'
 import { useSessions } from '../sessions'
 import { call, onCreatorEvent } from '../studio'
-import { list, locate, markAll, type Notice, workCovers } from './api'
+import { list, locate, markAll, type Notice } from './api'
 
 function path(workId: string, alert: string) {
 	return '/notification?' + new URLSearchParams({ workId, alert })
@@ -111,7 +112,7 @@ export function Alerts({ close }: { close: () => void }) {
 	const labels = useLabels()
 	const navigate = useNavigate()
 	const groups = useContext(AlertGroups)
-	const covers = useCachedQuery('alerts:art', workCovers)
+	const covers = useCachedQuery('work:covers', workCovers)
 	const [now, tick] = useState(Date.now)
 	useEffect(() => {
 		const timer = setInterval(() => tick(Date.now()), 60000)
@@ -179,10 +180,6 @@ export function Alerts({ close }: { close: () => void }) {
 			/>
 		)
 	}
-	if (covers.error)
-		return (
-			<ErrorNotice error={{ message: humanizeError(covers.error).message }} />
-		)
 	return (
 		<>
 			{groups.map((g) => (

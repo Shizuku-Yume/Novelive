@@ -20,6 +20,13 @@ import {
 } from '../../domain/project'
 import { readSceneScript } from '../../domain/script'
 import { hasSource, paragraphCitation } from '../../domain/source'
+import {
+	checkLineFixes,
+	type EditSceneOperation,
+	lineEditFields,
+	type SceneLineFix,
+	writableLineFixes,
+} from './script-edit'
 
 export interface ReviewToolsContext {
 	project: DomainProject
@@ -48,8 +55,17 @@ export interface ReviewIssue {
 	sourceParagraphId?: string
 	description: string
 	suggestion: string
+	/** 逐句改法：程序直接写入剧本，不再退给编剧。 */
+	fix?: Omit<EditSceneOperation, 'lineId'>
 	/** 创作者可见的位置标签（执行时预计算，绝不回退内部编号）。 */
 	location?: string
+}
+
+/** 审稿结论里可以直接写入的逐句改法。 */
+export function reviewLineFixes(issues: readonly ReviewIssue[]) {
+	return issues.flatMap(({ sceneId, lineId, fix }): SceneLineFix[] =>
+		fix && sceneId && lineId ? [{ ...fix, sceneId, lineId }] : [],
+	)
 }
 
 export interface ReviewVerdictRecord {
@@ -220,6 +236,13 @@ async function attachLocationTags<T extends LocationTagInput>(
 	const chapterDoc = await ctx.project
 		.readOptional(projectFiles.chapter(ref))
 		.catch(() => undefined)
+	// 段号写错不影响意见本身：认得出就纠正，认不出就去掉出处。
+	items = items.map((item) => ({
+		...item,
+		sourceParagraphId: item.sourceParagraphId
+			?.match(/p\d+/gu)
+			?.find((id) => chapterDoc?.paragraphIds.includes(id)),
+	}))
 	const resolve = async (
 		item: LocationTagInput,
 	): Promise<string | undefined> => {
@@ -307,7 +330,7 @@ function buildReviewSubmitCard(record: ReviewVerdictRecord): UiCard {
 			...(issue.citation ? { citation: issue.citation } : {}),
 			label: `问题 ${idx + 1}（${CATEGORY_LABELS[issue.category]} · ${SEVERITY_LABELS[issue.severity]}）`,
 			value: sanitizeCardText(
-				`${loc}${issue.description}；建议：${issue.suggestion}`,
+				`${loc}${issue.description}；${issue.fix ? '已附改法' : '建议'}：${issue.suggestion}`,
 			),
 		})
 	}
@@ -344,6 +367,7 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 		sourceParagraphId: opt(str({ minLength: 1 })),
 		description: str({ minLength: 1 }),
 		suggestion: str({ minLength: 1 }),
+		fix: opt(obj(lineEditFields)),
 	})
 
 	const reviewSubmitParams = obj({
@@ -362,7 +386,7 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 		name: 'review_submit',
 		label: '提交章节审校结论',
 		description:
-			'提交对指定章节的忠实度与连贯性结构化审校结果并生成审校卡片（仅审校 reviewer 可用，绝不修改剧本文件或章节版本号）。',
+			'提交本章审稿结论。能改到句子的问题都附 fix（同时填 sceneId、lineId）：newLine 写改后的整行（含说话人，不写行尾编号），insertAfter 是要插在本句后的整行，remove 删除本句；程序会直接写入剧本。只有需要重新编写的问题才不附 fix，留给编剧。同一句只能出现在一条 fix 里。',
 		parameters: reviewSubmitParams,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -391,7 +415,63 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 					})
 				}
 
-				const issues = await attachLocationTags(ctx, chapter, params.issues)
+				const ref = {
+					workId: ctx.workId,
+					volumeId: chapter.volumeId,
+					chapterId: chapter.chapterId,
+				}
+				const lineFixes = reviewLineFixes(params.issues)
+				const unlocated = params.issues.findIndex(
+					(issue) => issue.fix && !(issue.sceneId && issue.lineId),
+				)
+				const fixErrors = await checkLineFixes(ctx.project, ref, lineFixes)
+				if (unlocated >= 0)
+					fixErrors.push(
+						`第 ${unlocated + 1} 项附了 fix，但缺少 sceneId 或 lineId。`,
+					)
+				let reported: ReviewIssue[] = params.issues
+				if (fixErrors.length) {
+					// 编剧反正要改这一章：写不进去的改法一并交给他，不为几条打回整份结论。
+					if (
+						params.verdict === 'pass' ||
+						params.issues.every((issue) => issue.fix)
+					)
+						return errorResult(
+							`结论未提交，以下改法无法写入，请修正后重新提交：\n${fixErrors.join('\n')}`,
+							{
+								ok: false,
+								chapterId: params.chapterId,
+								errorMessage: '部分改法无法写入剧本，正在修正。',
+							},
+						)
+					const writable = new Set(
+						(await writableLineFixes(ctx.project, ref, lineFixes)).map((fix) =>
+							lineFixes.indexOf(fix),
+						),
+					)
+					let index = 0
+					reported = params.issues.map((issue) => {
+						const { fix, ...rest } = issue
+						if (!fix) return issue
+						if (issue.sceneId && issue.lineId && writable.has(index++))
+							return issue
+						const wording = [
+							fix.newLine,
+							...(fix.insertBefore ?? []),
+							...(fix.insertAfter ?? []),
+						]
+							.filter(Boolean)
+							.join('\n')
+						return wording
+							? {
+									...rest,
+									suggestion: `${rest.suggestion}\n参考改法：${wording}`,
+								}
+							: rest
+					})
+				}
+
+				const issues = await attachLocationTags(ctx, chapter, reported)
 
 				const record: ReviewVerdictRecord = {
 					chapterId: chapter.chapterId,

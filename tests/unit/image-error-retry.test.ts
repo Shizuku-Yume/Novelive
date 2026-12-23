@@ -210,32 +210,87 @@ it('continues a known image download after reopening without sending another gen
 	expect([generated, downloaded]).toEqual([1, 4])
 })
 
-it('uses configured recovery only for a confirmed refusal and changes the request key', async () => {
+it.each([429, 503])(
+	'HTTP %s: uses configured recovery only for a confirmed refusal and changes the request key',
+	async (refusal) => {
+		const seen: (string | null)[] = []
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const request = new Request(input, init)
+			seen.push(request.headers.get('x-client-request-id'))
+			if (seen.length === 1)
+				return Response.json(
+					{ error: { message: 'Rate limit' } },
+					{ status: refusal },
+				)
+			throw new Error('Transport ended before delivery was known')
+		}
+		let refusals = 0
+		const render = imageRenderer(base, {
+			requestKey: 'refused',
+			confirmedTransientRetries: 4,
+			onRefusal: () => {
+				refusals++
+			},
+			onRefusedRetry: () => 'next',
+			replay: { fetch },
+		})
+		await expect(render('draw once', [], size, false)).resolves.toMatchObject({
+			doNotRegenerate: true,
+			error: { code: 'network' },
+		})
+		expect(seen).toEqual(['refused', 'next'])
+		expect(refusals).toBe(1)
+	},
+)
+
+it('resends once when the service answers without an image', async () => {
 	const seen: (string | null)[] = []
 	const fetch: typeof globalThis.fetch = async (input, init) => {
-		const request = new Request(input, init)
-		seen.push(request.headers.get('x-client-request-id'))
-		if (seen.length === 1)
-			return Response.json(
-				{ error: { message: 'Rate limit' } },
-				{ status: 429 },
-			)
-		throw new Error('Transport ended before delivery was known')
+		seen.push(new Request(input, init).headers.get('x-client-request-id'))
+		return Response.json({ data: [] })
 	}
-	let refusals = 0
+	const reasons: string[] = []
 	const render = imageRenderer(base, {
-		requestKey: 'refused',
+		requestKey: 'first',
 		confirmedTransientRetries: 4,
-		onRefusal: () => {
-			refusals++
+		onUncertainRetry: (reason) => {
+			reasons.push(reason)
+			return 'second'
 		},
-		onRefusedRetry: () => 'next',
 		replay: { fetch },
 	})
 	await expect(render('draw once', [], size, false)).resolves.toMatchObject({
 		doNotRegenerate: true,
-		error: { code: 'network' },
 	})
-	expect(seen).toEqual(['refused', 'next'])
-	expect(refusals).toBe(1)
+	expect(seen).toEqual(['first', 'second'])
+	expect(reasons).toEqual([expect.stringContaining('没有给出图片')])
+})
+
+it('keeps resending through gateway failures within the retry setting', async () => {
+	const answer = await sharp({
+		create: { width: 8, height: 8, channels: 3, background: '#335577' },
+	})
+		.png()
+		.toBuffer()
+	const seen: (string | null)[] = []
+	const fetch: typeof globalThis.fetch = async (input, init) => {
+		seen.push(new Request(input, init).headers.get('x-client-request-id'))
+		return seen.length < 3
+			? new Response('bad gateway', { status: 502 })
+			: Response.json({ data: [{ b64_json: answer.toString('base64') }] })
+	}
+	vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 500 })
+	try {
+		let n = 0
+		const render = imageRenderer(base, {
+			requestKey: 'k0',
+			confirmedTransientRetries: 2,
+			onUncertainRetry: () => `k${++n}`,
+			replay: { fetch },
+		})
+		await render('draw once', [], size, false)
+		expect(seen).toEqual(['k0', 'k1', 'k2'])
+	} finally {
+		vi.useRealTimers()
+	}
 })

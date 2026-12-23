@@ -2,9 +2,9 @@ import { projectFiles } from '@novelive/format/model'
 import type { DraftContent } from '../contract/drafts'
 import {
 	anchorDisplayLabel,
-	assetDisplayLabel,
 	chapterDisplayLabel,
 	volumeDisplayLabel,
+	workAssetLabel,
 } from './assets'
 import type {
 	AnchorKind,
@@ -98,7 +98,7 @@ export function historicalSessionTitle(
 					ORDER BY length(b.scope) DESC LIMIT 1`)
 				.get(workId, anchorKind, anchorId)?.name as string | undefined
 		}
-		if (anchorKind === 'cg') label = assetDisplayLabel(anchorId)
+		if (anchorKind === 'cg') label = workAssetLabel(project, workId, anchorId)
 	}
 	return defaultSessionTitle(role, anchorKind, label)
 }

@@ -6,13 +6,6 @@ export type Notice =
 	CommandOutput<'crew.alerts'>['groups'][number]['pending'][number]
 export const list = () => call('crew.alerts', {})
 export const markAll = () => call('crew.alert.read', { all: true })
-export const workCovers = async () =>
-	new Map(
-		(await call('library.list', {})).works.map((w) => [
-			w.workId,
-			coverImageUrl(w.mainVisual),
-		]),
-	)
 export async function locate(
 	workId: string,
 	alertId: string,

@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { IllustratedSource } from '../../contract/items'
 import {
 	type DomainProject,
@@ -141,6 +142,7 @@ export function illustrationFiles(project: DomainProject, workId: string) {
 			note: row.note,
 			category: row.category,
 			screenedBy: row.screenedBy,
+			subjects: row.subjects,
 		}
 		if (row.screenedBy !== 'archivist') {
 			current.source = source
@@ -271,6 +273,7 @@ interface ScreeningEntry {
 	decision: string
 	category?: string
 	note?: string
+	subjects?: IllustratedSource['subjects']
 }
 
 export function applyArchivistScreening(
@@ -306,6 +309,7 @@ export function applyArchivistScreening(
 				keep: entry.decision === 'keep',
 				category: entry.category ?? '未分类',
 				note: entry.note ?? '',
+				subjects: entry.subjects,
 				screenedBy: 'archivist',
 				visualDigest: entry.visualDigest,
 			}
@@ -313,7 +317,8 @@ export function applyArchivistScreening(
 				image.keep !== next.keep ||
 				image.note !== next.note ||
 				image.category !== next.category ||
-				image.screenedBy !== next.screenedBy
+				image.screenedBy !== next.screenedBy ||
+				!isDeepStrictEqual(image.subjects, next.subjects)
 			)
 				changed = true
 			return next

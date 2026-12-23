@@ -12,6 +12,7 @@ import {
 	type SourceIndexPort,
 	type WriterConfigStore,
 } from '../../crew'
+import { selectedPreset } from '../../crew/writer'
 import {
 	effectiveWork,
 	preferences,
@@ -211,7 +212,12 @@ export function createCrewToolContextFactory(deps: {
 		const prefs = () => preferences(ctx.project, ctx.workId)
 		const writerConfigStore: WriterConfigStore = {
 			read: async () =>
-				prefs().writerOverride ?? (await config.resolveWriterDefaults()),
+				selectedPreset(
+					await config.readWriterCatalog(),
+					prefs().writerPresetId,
+					prefs().writerOverride,
+					await config.resolveWriterDefaults(),
+				).writerSettings,
 			update: (change, options) =>
 				ctx.project.locks.withLock(`settings:${ctx.workId}`, async () => {
 					const before = await writerConfigStore.read()

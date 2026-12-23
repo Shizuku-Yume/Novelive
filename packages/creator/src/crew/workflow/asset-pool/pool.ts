@@ -4,13 +4,10 @@ import {
 	createConcurrencyPool,
 } from '../../../agent-runtime'
 import {
-	type AssetCardLabelNames,
-	assetCardLabelNamesFromBible,
-	assetDisplayLabel,
 	createAssetCandidateGroup,
 	DomainAssetError,
+	workAssetLabel,
 } from '../../../domain/assets'
-import { resolveInheritedBible } from '../../../domain/bible'
 import { unverifiedImageRequests } from '../../../domain/execution'
 import { type DomainProject, DomainProjectError } from '../../../domain/project'
 import { executeAssetTask } from './attempts'
@@ -32,7 +29,6 @@ import {
 } from './types'
 
 const targetLock = (workId: string, id: string) => `image-asset:${workId}:${id}`
-const chainLock = (workId: string, id: string) => `image-chain:${workId}:${id}`
 
 export class ConcurrentAssetPool {
 	private readonly defaultConcurrency: number
@@ -81,22 +77,19 @@ export class ConcurrentAssetPool {
 				'conflict',
 				'这张画面已在绘制中，请勿重复发起。',
 			)
-		return project.locks.withLocks(
-			[target, chainLock(workId, baseAssetId ?? assetId)],
-			async () => {
-				signal?.throwIfAborted()
-				if (
-					baseAssetId &&
-					unverifiedImageRequests(project, workId).has(baseAssetId)
+		return project.locks.withLock(target, async () => {
+			signal?.throwIfAborted()
+			if (
+				baseAssetId &&
+				unverifiedImageRequests(project, workId).has(baseAssetId)
+			)
+				throw new DomainProjectError(
+					'conflict',
+					'基准图还没有结果，暂时不能画差分。',
 				)
-					throw new DomainProjectError(
-						'conflict',
-						'基准图请求尚未核实，不能绘制差分。',
-					)
-				await this.configure()
-				return this.sharedPool.run(AsyncLocalStorage.bind(draw), { signal })
-			},
-		)
+			await this.configure()
+			return this.sharedPool.run(AsyncLocalStorage.bind(draw), { signal })
+		})
 	}
 
 	async runBatch(
@@ -122,15 +115,8 @@ export class ConcurrentAssetPool {
 		const workRecord = project.store.getWork(workId)
 		const volumeId = options.volumeId ?? workRecord?.volumeId ?? 'vol-1'
 
-		const assetNames: AssetCardLabelNames = assetCardLabelNamesFromBible(
-			await resolveInheritedBible(project, {
-				level: 'work',
-				volumeId,
-				workId,
-			}),
-		)
 		const labelAsset = (assetId: string): string =>
-			assetDisplayLabel(assetId, assetNames)
+			workAssetLabel(project, workId, assetId)
 		await this.configure(options.concurrency)
 		const taskByAssetId = new Map(requested.map((task) => [task.assetId, task]))
 		const tasks = [...taskByAssetId.values()]
@@ -249,7 +235,7 @@ export class ConcurrentAssetPool {
 							needsAttention: true,
 							attempts: 0,
 							baseAssetId: task.baseAssetId,
-							lastFeedback: `基准资产「${labelAsset(task.baseAssetId)}」尚未核实或采用，请先处理基准图。`,
+							lastFeedback: `基准资产「${labelAsset(task.baseAssetId)}」还没有定稿，先处理基准图。`,
 						})
 					}
 					if (baseResult.status !== 'approved') {
@@ -298,12 +284,8 @@ export class ConcurrentAssetPool {
 				})
 			}
 
-			// 同一基准的差分先排队，再占共享槽。独立造型和同章插画各自持有会话对。
-			return project.locks
-				.withLock(chainLock(workId, task.baseAssetId ?? task.assetId), () =>
-					runInPool(task, assetLabel),
-				)
-				.then(settle)
+			// 基准图定稿后，它的差分一起画；画的途中换了基准图，采用时会判过期。
+			return runInPool(task, assetLabel).then(settle)
 		}
 
 		const runInPool = async (
@@ -408,7 +390,8 @@ export class ConcurrentAssetPool {
 					needsAttention: true,
 					attempts: 0,
 					baseAssetId: task.baseAssetId,
-					lastFeedback: '画面正在绘制或有关请求尚未核实，本次未重复发起。',
+					lastFeedback:
+						'画面还在绘制，或上一次绘制没有结果；继续制作时会重新画。',
 				})
 			}
 

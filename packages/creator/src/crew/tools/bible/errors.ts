@@ -39,15 +39,16 @@ export function translateBibleError(error: unknown, fallback: string): string {
 	return fallback
 }
 
-const BIBLE_FIELD_LABELS: Record<string, string> = {
+export const BIBLE_FIELD_LABELS: Record<string, string> = {
 	id: '编号',
 	status: '状态',
 	name: '名称',
 	originalName: '原文名',
 	aliases: '别名',
 	identity: '身份',
+	stature: '身高比例',
 	personality: '性格',
-	speech: '口癖',
+	speech: '说话方式',
 	figure: '人物标签',
 	major: '主要角色标记',
 	appearance: '外形',

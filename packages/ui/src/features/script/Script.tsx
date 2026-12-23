@@ -104,9 +104,12 @@ function Book({ workId, back }: { workId: string; back: () => void }) {
 			(book) => {
 				if (!live) return
 				setSeries(book)
+				// 不改编的章节没有剧本，不在这里出现。
 				const chapters =
-					book.volumes.flatMap((v) => v.works).find((w) => w.workId === workId)
-						?.chapters ?? []
+					book.volumes
+						.flatMap((v) => v.works)
+						.find((w) => w.workId === workId)
+						?.chapters.filter((c) => c.participatesInAdaptation) ?? []
 				const first =
 					chapters.find((c) => c.chapterId === target) ??
 					chapters.find((c) => c.published) ??
@@ -238,14 +241,20 @@ function Nav({
 	collapseBelow?: 1440 | 1600
 }) {
 	const { t } = useTranslation('script')
-	const volumes = directory(series).map((v) => ({
-		...v,
-		chapters: v.chapters.map((ch) => ({
-			...ch,
-			status: ch.published ? t('已发布') : t('等待'),
-			statusTone: ch.published ? ('success' as const) : ('neutral' as const),
-		})),
-	}))
+	const volumes = directory(series)
+		.map((v) => ({
+			...v,
+			chapters: v.chapters
+				.filter((ch) => ch.participatesInAdaptation)
+				.map((ch) => ({
+					...ch,
+					status: ch.published ? t('已发布') : t('等待'),
+					statusTone: ch.published
+						? ('success' as const)
+						: ('neutral' as const),
+				})),
+		}))
+		.filter((v) => v.chapters.length > 0)
 	return (
 		<Pane
 			width={280}
@@ -266,7 +275,7 @@ function Nav({
 						choose({ workId: c.workId, chapterId: c.original })
 				}}
 				renderDetail={() =>
-					scenes && (
+					!!scenes?.length && (
 						<div className={s.nav}>
 							<SortableList
 								items={scenes}

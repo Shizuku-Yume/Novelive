@@ -719,7 +719,7 @@ it('72：两章共图时只列移动场的图片，保留其他使用处及两�
 			await h.idle()
 			await publishedAgain(h, p, receipt.batchIds[0], chapterId, 'p0002')
 			expect(h.requests).toHaveLength(calls + 2)
-			expect(h.requests[calls]).toContain('输出带出处的笔记')
+			expect(h.requests[calls]).toContain('输出带段落出处的工作笔记')
 			expect(h.requests[calls + 1]).toContain('原文段落范围：p0001-p0002')
 			expect(
 				p.database
@@ -906,11 +906,16 @@ it('81：合章后新稿漏段时真实校验失败，不用旧稿重发也不�
 			expect(batch.targets).toMatchObject([
 				{
 					targetId: chapterId,
-					status: 'failed',
+					status: 'queued',
 					outputRef: null,
 					errorRef: expect.any(String),
 				},
 			])
+			// 留着任务等人点继续，不会作废。
+			expect((await h.call('crew.queue', {})).entries[0]).toMatchObject({
+				state: 'needs_attention',
+				canResume: true,
+			})
 			expect(await releases(h)).toEqual(saved)
 		},
 		() => ({
@@ -967,8 +972,14 @@ it('81：确实交付过演出才调导演，并把新稿上的演出一并发�
 				if (last.role !== 'tool' && JSON.stringify(last).includes('art_direct'))
 					return kernelSse('art_direct', {
 						chapterId: JSON.stringify(last).includes(other) ? other : chapterId,
-						sceneId,
-						directives: [{ afterLineId: 'aaaa', op: 'cg', asset: 'cg-bridge' }],
+						scenes: [
+							{
+								sceneId,
+								directives: [
+									{ atLineId: 'aaaa', op: 'cg', asset: 'cg-bridge' },
+								],
+							},
+						],
 					})
 				return offlineTurn(n, raw)
 			},

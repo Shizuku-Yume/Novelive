@@ -377,6 +377,7 @@ export function completeAppliedReview(
 }
 
 // A signed recovered review is independent of the next turn in the same session.
+// 导演补舞台指令也会升版本号，所以由调用方按文字指纹核对，不比版本。
 export function completedReview(
 	project: DomainProject,
 	chapter: ChapterRecord,
@@ -386,10 +387,7 @@ export function completedReview(
 	const verdict =
 		gate?.status === 'completed'
 			? gateParts(project, gate).find(
-					(p) =>
-						p.kind === 'review_verdict' &&
-						p.status === 'accepted' &&
-						p.target.revision === chapter.revision,
+					(p) => p.kind === 'review_verdict' && p.status === 'accepted',
 				)
 			: undefined
 	if (verdict?.proposalId) {

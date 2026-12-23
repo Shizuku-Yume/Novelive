@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { arr, bool, obj, oneOf, str } from '@earendil-works/pi-schema'
-import { AgentRuntimeError } from '../../agent-runtime'
+import { AgentRuntimeError, createConcurrencyPool } from '../../agent-runtime'
 import type { TextConnection } from '../../models'
 import { SpendBudgetError } from '../../usage'
 import { effectiveDescription } from '../store'
@@ -20,6 +20,7 @@ import {
 	type StyleFillDesign,
 	type StyleReferenceRecord,
 	StyleStepError,
+	type StyleStepFailureDetail,
 } from '../types'
 import { spriteMargins } from './prompt-compiler'
 import { loadPrompt } from './prompts'
@@ -42,8 +43,8 @@ import { prepareVisionImage, runVisionStructured } from './vision'
  *    零模型调用。
  * 2. 非干净立绘的彩色立绘/CG 原图里列出的主要人物（按原图轮流取主人物优先，
  *    上限 12 张）：用 r3 转换提示词重画成站姿透明立绘，视觉模型铺白底对照原图
- *    审核（style.review-convert）；不通过时附带审核意见重画 1 次，二次不通过则
- *    放弃该张并在进度说明里提示（不失败整步）。
+ *    审核（style.review-convert）；不通过时附带审核意见重画 1 次，重画的一律留下，
+ *    由创作者自己取舍。
  * 3. 彩色场景原图（上限 4 张）重画为 16:9 无人空背景；彩色 CG 原图（上限 4 张）
  *    重画为 16:9 完整插画；均由视觉模型（style.review-scene）对照原图审核，
  *    同样最多重画 1 次。
@@ -261,11 +262,7 @@ async function reviewConversion(
 	kind: ConversionUnit['kind'],
 	source: { mimeType: string; bytes: Buffer },
 	candidate: { mimeType: string; bytes: Buffer },
-	unitKey: string,
-	attempt: number,
 ): Promise<ReviewVerdict> {
-	void unitKey
-	void attempt
 	const promptAsset =
 		kind === 'convert-sprite' ? reviewConvertPrompt : reviewScenePrompt
 	const promptVars =
@@ -583,6 +580,38 @@ async function persistSample(
 	}
 }
 
+/** 几张同时画。一张失败不耽误其余的，画完一起报，重试时只补没画出来的。 */
+async function drawAll<T>(
+	ctx: StepContext,
+	jobs: readonly T[],
+	draw: (job: T, position: number) => Promise<void>,
+) {
+	const lanes = createConcurrencyPool(ctx.imageConcurrency ?? 1)
+	const failures: StyleStepFailureDetail[] = []
+	let stopped: { error: unknown } | undefined
+	await Promise.all(
+		jobs.map((job, position) =>
+			lanes.run(async () => {
+				if (stopped || ctx.signal.aborted) return
+				try {
+					await draw(job, position)
+				} catch (error) {
+					if (error instanceof StyleStepError && error.details)
+						failures.push(...error.details)
+					else stopped ??= { error }
+				}
+			}),
+		),
+	)
+	ctx.signal.throwIfAborted()
+	if (stopped) throw stopped.error
+	if (failures.length)
+		throw new StyleStepError(
+			`有 ${failures.length} 张样本没有画出来，点重试可以只补没画出来的`,
+			failures.sort((a, b) => a.index - b.index),
+		)
+}
+
 export async function runSamples(ctx: StepContext): Promise<void> {
 	if (!ctx.render) renderUnavailable()
 	const render = ctx.render
@@ -604,14 +633,13 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				: [],
 		),
 	)
-	const droppedSlots = new Set(style.droppedSampleSlots ?? [])
 
 	const plan = buildPhaseOnePlan(usable)
 	const pendingPassThroughs = plan.passThroughs.filter(
 		(unit) => !existingSlots.has(unit.key),
 	)
 	const pendingConversions = plan.conversions.filter(
-		(unit) => !existingSlots.has(unit.key) && !droppedSlots.has(unit.key),
+		(unit) => !existingSlots.has(unit.key),
 	)
 
 	if (pendingConversions.length && !ctx.vision)
@@ -645,7 +673,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 	}
 
 	// 2. 非干净立绘人物转换 + 场景/CG 16:9 转换（先落盘候选字节再审核，最多重画 1 次）。
-	for (const [position, unit] of pendingConversions.entries()) {
+	await drawAll(ctx, pendingConversions, async (unit, position) => {
 		ctx.signal.throwIfAborted()
 		const current = await ctx.store.get(ctx.styleId)
 		const source = current.references.find(
@@ -657,7 +685,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				imagesDone: done,
 				imagesTotal: total,
 			})
-			continue
+			return
 		}
 
 		const assetType =
@@ -686,7 +714,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				imagesDone: done,
 				imagesTotal: total,
 			})
-			continue
+			return
 		}
 
 		if (!ctx.vision) throw new Error('视觉模型未配置，无法审核转换样本')
@@ -749,11 +777,16 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				}
 				// 已付费画出的候选图先落盘再检查中断，重跑只补审核而不重新付费画图。
 				await writeAtomicFile(pendingFile, renderResult.bytes)
-				await ctx.commitImageDelivery?.()
+				await ctx.commitImageDelivery?.(renderResult.bytes)
 				candidateBytes = renderResult.bytes
 			}
 			ctx.signal.throwIfAborted()
 
+			// 审核只换一次带意见的重画；重画后留给创作者自己取舍，不替他扔掉。
+			if (attempt === 2) {
+				acceptedBytes = candidateBytes
+				break
+			}
 			const candidateVision = await prepareVisionImage(
 				candidateBytes,
 				'candidate.png',
@@ -764,55 +797,31 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 				unit.kind,
 				sourceVision,
 				candidateVision,
-				unit.key,
-				attempt,
 			)
 			if (verdict.pass) {
 				acceptedBytes = candidateBytes
 				break
 			}
 			lastIssues = verdict.issues
-			if (attempt === 1) {
-				await ctx.store.update(ctx.styleId, (draft) => {
-					const rest = (draft.conversionPending ?? []).filter(
-						(entry) => entry.slot !== unit.key,
-					)
-					draft.conversionPending = [
-						...rest,
-						{ slot: unit.key, issues: [...lastIssues] },
-					]
-				})
-				await rm(pendingFile, { force: true })
-				ctx.progress({
-					detail: `样本未通过审核，正在重画：${unit.label}`,
-					imagesDone: done,
-					imagesTotal: total,
-				})
-				ctx.signal.throwIfAborted()
-			}
-		}
-
-		if (!acceptedBytes) {
 			await ctx.store.update(ctx.styleId, (draft) => {
-				const dropped = new Set(draft.droppedSampleSlots ?? [])
-				dropped.add(unit.key)
-				draft.droppedSampleSlots = [...dropped]
-				if (draft.conversionPending?.length) {
-					draft.conversionPending = draft.conversionPending.filter(
-						(entry) => entry.slot !== unit.key,
-					)
-				}
+				const rest = (draft.conversionPending ?? []).filter(
+					(entry) => entry.slot !== unit.key,
+				)
+				draft.conversionPending = [
+					...rest,
+					{ slot: unit.key, issues: [...lastIssues] },
+				]
 			})
-			await cleanupPendingConversionFiles(styleDir, unit.key)
-			done += 1
-			const reason = lastIssues.length ? `（${lastIssues.join('；')}）` : ''
+			await rm(pendingFile, { force: true })
 			ctx.progress({
-				detail: `样本重画后仍未通过审核，已跳过：${unit.label}${reason}`,
+				detail: `样本未通过审核，正在重画：${unit.label}`,
 				imagesDone: done,
 				imagesTotal: total,
 			})
-			continue
+			ctx.signal.throwIfAborted()
 		}
+
+		if (!acceptedBytes) return
 
 		await persistSample(ctx, acceptedBytes, metadata)
 		await cleanupPendingConversionFiles(styleDir, unit.key)
@@ -823,7 +832,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 			imagesDone: done,
 			imagesTotal: total,
 		})
-	}
+	})
 
 	// 3. 补画：立绘目标总计 ≥ 6 且男女各 ≥ 3。
 	const afterPhaseOne = await ctx.store.get(ctx.styleId)
@@ -916,7 +925,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 
 			const fillJobs = [...reusedFemale, ...reusedMale, ...newlyDesigned]
 			total += fillJobs.length
-			for (const [fillIndex, design] of fillJobs.entries()) {
+			await drawAll(ctx, fillJobs, async (design, fillIndex) => {
 				ctx.signal.throwIfAborted()
 				const current = await ctx.store.get(ctx.styleId)
 				const currentStyleText = effectiveDescription(current)
@@ -930,7 +939,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 						imagesDone: done,
 						imagesTotal: total,
 					})
-					continue
+					return
 				}
 				const refs = await readReferencePngs(ctx, picked)
 				const prompt = compileStylePrompt({
@@ -982,7 +991,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 						)
 					}
 					await persistSample(ctx, result.bytes, metadata)
-					await ctx.commitImageDelivery?.()
+					await ctx.commitImageDelivery?.(result.bytes)
 				}
 				ctx.signal.throwIfAborted()
 				done += 1
@@ -991,7 +1000,7 @@ export async function runSamples(ctx: StepContext): Promise<void> {
 					imagesDone: done,
 					imagesTotal: total,
 				})
-			}
+			})
 		}
 	}
 

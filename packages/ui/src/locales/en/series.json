@@ -6,7 +6,6 @@
 	"第 {{index}} 部": "Work {{index}}",
 	"共用角色": "Shared characters",
 	"出场 {{count}} 部": "In {{count}} works",
-	"暂无共用角色": "No shared characters yet",
 	"系列总览": "Series overview",
 	"书库": "Library",
 	"加入一部作品": "Add a work",
@@ -28,5 +27,6 @@
 	"已完成": "Completed",
 	"已停止": "Stopped",
 	"无法读取待确认项": "Could not load pending items",
-	"最近活动 {{date}}": "Active {{date}}"
+	"最近活动 {{date}}": "Active {{date}}",
+	"还没有角色设定": "No characters yet"
 }

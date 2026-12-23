@@ -40,6 +40,8 @@ export interface MessageListProps {
 	className?: string
 	testId?: string
 	viewportTestId?: string
+	/** 浮在消息流底边中央的操作，如「回到最新」 */
+	footer?: ReactNode
 }
 
 function metaLine(message: ChatMessageItem): string | null {
@@ -179,25 +181,29 @@ export function MessageList({
 	className,
 	testId,
 	viewportTestId,
+	footer,
 }: MessageListProps) {
 	return (
-		<ScrollArea
-			className={[styles.scroll, className].filter(Boolean).join(' ')}
-			viewportClassName={styles.viewport}
-			testId={testId}
-			viewportTestId={viewportTestId}
-		>
-			<div className={styles.column}>
-				{messages.length === 0
-					? empty
-					: messages.map((message) => {
-							if (message.sender === 'user')
-								return <UserMessage key={message.id} message={message} />
-							if (message.sender === 'system')
-								return <SystemMessage key={message.id} message={message} />
-							return <AssistantMessage key={message.id} message={message} />
-						})}
-			</div>
-		</ScrollArea>
+		<div className={styles.frame}>
+			<ScrollArea
+				className={[styles.scroll, className].filter(Boolean).join(' ')}
+				viewportClassName={styles.viewport}
+				testId={testId}
+				viewportTestId={viewportTestId}
+			>
+				<div className={styles.column}>
+					{messages.length === 0
+						? empty
+						: messages.map((message) => {
+								if (message.sender === 'user')
+									return <UserMessage key={message.id} message={message} />
+								if (message.sender === 'system')
+									return <SystemMessage key={message.id} message={message} />
+								return <AssistantMessage key={message.id} message={message} />
+							})}
+				</div>
+			</ScrollArea>
+			{footer && <div className={styles.footer}>{footer}</div>}
+		</div>
 	)
 }

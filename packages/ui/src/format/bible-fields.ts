@@ -18,6 +18,7 @@ const fieldLabels: Record<string, string> = {
 	addresses: msg('称呼'),
 	speakerId: msg('说话人'),
 	identity: msg('身份'),
+	stature: msg('身高比例'),
 	personality: msg('性格'),
 	speech: msg('说话方式'),
 	appearance: msg('外貌'),

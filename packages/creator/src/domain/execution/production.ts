@@ -147,21 +147,6 @@ type DemandRow = {
 	dependencies: string
 	retry: number
 }
-// 复审只挂起原制作任务。创作者刚批准的该轮返工不应再等一次全作「继续」。
-function isReviewRework(
-	project: DomainProject,
-	workId: string,
-	taskId: string,
-) {
-	return project.database
-		.prepare(`SELECT 1 FROM rework_target t JOIN rework_batch b USING(work_id,batch_id)
-			JOIN crew_item i ON i.work_id=b.work_id AND i.source_kind='review_recovery' AND i.status='open'
-			JOIN session s ON s.work_id=i.work_id AND s.session_id=i.session_id
-			JOIN json_each(s.progress_json,'$.reviewDownstreamProposalIds') ids ON ids.value=b.proposal_id
-			WHERE t.work_id=? AND t.task_id=? AND t.status='queued'`)
-		.get(workId, taskId)
-}
-
 export function assessTasks(
 	project: DomainProject,
 	workId: string,
@@ -236,7 +221,7 @@ export function assessTasks(
 		if (unknown.length || image) {
 			if (image) blockingItemIds.add(image)
 			for (const r of unknown) blockingItemIds.add(r.row.requestKey)
-			reason = '模型结果不明，请先核对交付凭据。'
+			reason = '有请求没拿到结果，继续制作会重新发送。'
 			continue
 		}
 		const deps = JSON.parse(row.dependencies) as string[]
@@ -256,8 +241,13 @@ export function assessTasks(
 		const guards = blocked.filter((b) => {
 			if (b.scope === 'work') return true
 			if (b.scope === 'production') return row.kind === 'production'
+			// 重画正是为了修好出错的图，不能反被这张图的出错提醒拦住。
 			if (b.scope === 'asset')
-				return Boolean(inputRef.assetId && b.ids.includes(inputRef.assetId))
+				return Boolean(
+					row.kind !== 'batch' &&
+						inputRef.assetId &&
+						b.ids.includes(inputRef.assetId),
+				)
 			if (b.scope === 'chapter')
 				return Boolean(inputRef.chapterId && b.ids.includes(inputRef.chapterId))
 			return b.ids.includes(row.taskId)
@@ -283,11 +273,10 @@ export function assessTasks(
 			state.manualStop ||
 			(state.resumeRequired &&
 				!row.retry &&
-				!(row.kind === 'asset' && row.status === 'queued') &&
+				// 创作者刚批准的重画和返工不用再等一次全作「继续」。
 				!(
-					row.kind === 'batch' &&
-					row.status === 'queued' &&
-					isReviewRework(project, workId, row.taskId)
+					(row.kind === 'asset' || row.kind === 'batch') &&
+					row.status === 'queued'
 				))
 		)
 			continue
@@ -390,7 +379,6 @@ export function queueEntry(
 	const {
 		state: s,
 		runnable,
-		resumable,
 		preempted,
 		activeTaskIds,
 		blockingItemIds,
@@ -403,8 +391,7 @@ export function queueEntry(
 	)
 	const resumeRefs = resumePoints(project, workId, requests)
 	const unknown = requests.some(
-		({ owner, ref, row }) =>
-			row.state === 'unknown' && (owner || ref.requestKind !== 'text'),
+		({ ref, row }) => row.state === 'unknown' && ref.requestKind !== 'text',
 	)
 	const state = s.manualStop
 		? 'paused'
@@ -420,7 +407,7 @@ export function queueEntry(
 	const detail = s.manualStop
 		? (s.reason ?? '已停止')
 		: unknown
-			? '模型结果不明，请核实或明确重试。'
+			? '有画面没拿到结果，继续制作会重新画。'
 			: s.resumeRequired
 				? (s.reason ?? '制作中断，请继续制作。')
 				: reason
@@ -435,9 +422,7 @@ export function queueEntry(
 		state,
 		revision: s.revision,
 		resumeRequired: Boolean(s.resumeRequired),
-		...((s.manualStop || s.resumeRequired) && (!unknown || resumable)
-			? { resumeAction: unknown ? 'others' : 'all' }
-			: {}),
+		canResume: Boolean(s.manualStop || s.resumeRequired || unknown),
 		productionRequested: Boolean(s.productionRequested),
 		activeTaskIds,
 		blockingItemIds,

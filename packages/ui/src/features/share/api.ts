@@ -2,7 +2,15 @@ import type { ExportPreview, ShareProgress } from '@novelive/creator/contract'
 import { coverImageUrl } from '../../hooks/coverImage'
 export type Scope = ExportPreview['scope']['level']
 export type Warning = ExportPreview['warnings'][number]
-export const choose = () => window.novelive.pickPackageDestination?.()
+export const choose = (title: string) =>
+	window.novelive.pickPackageDestination?.(title)
+export function reveal(file: string) {
+	const cut = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1
+	void window.novelive.host.revealPath?.({
+		root: file.slice(0, cut),
+		path: file.slice(cut),
+	})
+}
 export const desktop = () => window.novelive.host.share
 export async function inspect(
 	workId: string,

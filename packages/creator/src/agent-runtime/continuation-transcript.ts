@@ -154,8 +154,15 @@ export async function loadContinuationTranscript(
 	const index = pending.findIndex(
 		({ message }) => queuedInputId(message) === firstDispatched,
 	)
+	// 中断以后制片主动通报的话不属于这一轮，留在末尾会让人以为已经答完、没有可继续的。
+	const tail = ordered.findLastIndex(
+		(e) => e.executionId && resumeExecutionIds?.has(e.executionId),
+	)
+	const history = ordered.filter(
+		(e, i) => tail < 0 || i <= tail || e.executionId || e.actor !== 'assistant',
+	)
 	return {
-		messages: await loadSessionMessages(project, ordered),
+		messages: await loadSessionMessages(project, history),
 		pending,
 		replayFirst: index < 0 ? undefined : pending[index].message,
 	}

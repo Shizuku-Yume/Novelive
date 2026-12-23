@@ -134,6 +134,8 @@ const toolActivitySchema = obj({
 	),
 	title: str(),
 	proposalId: opt(nonEmptyId),
+	/** 改动所在的场，界面据此跳到剧本。 */
+	position: opt(obj({ chapterId: nonEmptyId, sceneId: nonEmptyId })),
 	rows: arr(
 		obj({
 			label: str(),
@@ -229,8 +231,8 @@ export const sessionDeltaEventSchema = obj({
 		recovery: opt(
 			obj({
 				state: oneOf(['retrying', 'recovered'] as const),
-				attempt: int({ minimum: 1, maximum: 2 }),
-				limit: int({ minimum: 2, maximum: 2 }),
+				attempt: int({ minimum: 1 }),
+				limit: int({ minimum: 1 }),
 				code: str(),
 			}),
 		),
@@ -345,6 +347,10 @@ export const sessionCommands = {
 			resumesExecutionId: nonEmptyId,
 			status: sessionStatusSchema,
 		}),
+	},
+	'session.resend': {
+		input: obj({ workId, sessionId: nonEmptyId }),
+		output: obj({ resent: bool() }),
 	},
 	'session.abort': {
 		input: obj({

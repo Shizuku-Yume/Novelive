@@ -67,6 +67,8 @@ export const configModelCommands = {
 		input: obj({ providerId: str({ minLength: 1 }) }),
 		output: obj({
 			models: arr(obj({ id: str(), label: opt(str()), ...capabilities })),
+			// 地址少写了 /v1 时，真正能用的那个地址。
+			baseUrl: opt(str()),
 		}),
 	},
 	'model.enrichModels': {

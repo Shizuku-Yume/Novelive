@@ -1,14 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import {
-	copyFile,
-	mkdir,
-	readFile,
-	rename,
-	rm,
-	stat,
-	writeFile,
-} from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { buffer } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
@@ -23,26 +15,18 @@ import {
 	type ShareRequest,
 } from '../contract/share'
 import {
+	type InstalledWork,
+	installationsDirectory,
 	loadPlayerChapter,
 	loadPlayerCompilation,
 	loadPlayerStatus,
-	optionalFile,
 	Project,
+	readInstallations,
 } from '../project'
 import { extractPackageContained } from './extract'
 import { indexRelease } from './index-release'
 import { resolveInstalledMainVisuals } from './installed-visuals'
 import { initializeExtractedProject } from './project'
-
-type InstalledWork = {
-	workId: string
-	version: number
-	title: string
-	installation: string
-	chapters: number
-	published: number
-	playableCount: number
-}
 
 type Updates = Extract<ShareRequest, { operation: 'import' }>['approvedUpdates']
 type Migration = Updates[number] & {
@@ -87,18 +71,15 @@ export class InstalledPackages {
 		private readonly archiveDir: string,
 		private works: InstalledWork[],
 	) {
-		this.directory = join(dataDir, 'installed-works')
+		this.directory = installationsDirectory(dataDir)
 		this.index = join(this.directory, 'library.json')
 	}
 
 	static async open(dataDir: string, documents: string) {
-		const saved = await optionalFile(() =>
-			readFile(join(dataDir, 'installed-works', 'library.json'), 'utf8'),
-		)
 		return new InstalledPackages(
 			dataDir,
 			join(documents, 'Novelive', '导入的作品'),
-			saved ? JSON.parse(saved) : [],
+			await readInstallations(dataDir),
 		)
 	}
 
@@ -436,6 +417,7 @@ export class InstalledPackages {
 						assets: registry.entries,
 						speakers,
 						customMarks: Object.keys(customMarks),
+						playback: true,
 					})
 					if (!result.ok)
 						throw new PackageCodecError(

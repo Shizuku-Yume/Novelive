@@ -29,6 +29,8 @@ import { seriesCommands } from './series'
 import { sessionCommands, sessionSummarySchema } from './sessions'
 import { settingsChangedSchema, settingsCommands } from './settings'
 import { sourceCommands } from './source-commands'
+import { storyCommands } from './story'
+import { tavernCommands } from './tavern'
 import {
 	crewRulesCommands,
 	workflowCommands,
@@ -193,4 +195,6 @@ export const crewCommands = {
 	...bibleAssetsCommands,
 	...attemptCommands,
 	...sourceCommands,
+	...tavernCommands,
+	...storyCommands,
 }

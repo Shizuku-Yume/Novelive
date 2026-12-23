@@ -13,6 +13,7 @@ import {
 } from '../../../contract/writer'
 import {
 	anchorDisplayLabel,
+	chapterHeading,
 	resolveInheritedAssetRegistry,
 } from '../../../domain/assets'
 import { executionReturn } from '../../../domain/decisions'
@@ -37,6 +38,7 @@ import { composeWriting, selectedPreset } from '../../writer'
 import { evaluateChapterPlan, isStepEnabled } from '../plan'
 import { canReusePipelineStep } from '../recovery'
 import { completedReview, requireReviewVersion } from '../review-recovery'
+import { chapterScriptText } from './brief'
 import {
 	checkStepGate,
 	computeStepInputHash,
@@ -59,10 +61,8 @@ export interface WriterRequest {
 	sourceIds?: readonly string[]
 	sampleText?: string
 	instruction?: string
-	reviewDraft?: string
 	preview?: boolean
 	inputHash?: string
-	gateReturn?: { decisionId: string; reason?: string }
 	inputRef?: import('../../../contract/refs').InputRef
 	signal?: AbortSignal
 	onUsage?: (turn: number, input: number, output: number) => void
@@ -70,34 +70,6 @@ export interface WriterRequest {
 export type PreparedWriterExecution = Awaited<
 	ReturnType<typeof prepareWriterExecution>
 >
-
-// 每次角色运行只定位一次初始请求。校正和备料工具结果不改变现稿的位置。
-function anchorReviewDraft(reviewDraft: string, instruction: string) {
-	const base: AgentMessage = {
-		role: 'user',
-		content: reviewDraft,
-		timestamp: Date.now(),
-	}
-	let task: AgentMessage | undefined
-	return (messages: AgentMessage[]) => {
-		task ??=
-			messages.find((message) => {
-				if (message.role !== 'user') return false
-				return (
-					(typeof message.content === 'string'
-						? message.content
-						: message.content
-								.filter((part) => part.type === 'text')
-								.map((part) => part.text)
-								.join('')) === instruction
-				)
-			}) ?? messages.findLast((m) => m.role === 'user')
-		const index = messages.findIndex((m) => m === task)
-		return index < 0
-			? messages
-			: [...messages.slice(0, index), base, ...messages.slice(index)]
-	}
-}
 
 // 备料和落笔共用任务；以笔记断点所在的备料执行及其前序为准。
 async function writerInput(
@@ -158,6 +130,37 @@ async function writerInput(
 	}
 }
 
+export async function writerToolContext(
+	ctx: StepExecutionContext,
+	{ workId, volumeId }: ChapterRef,
+	sessionId: string,
+) {
+	const { project, options } = ctx
+	return options.toolContextFactory
+		? await options.toolContextFactory({
+				project,
+				workId,
+				volumeId,
+				role: 'writer',
+				sessionId,
+			})
+		: { project, workId, volumeId }
+}
+
+export async function presetFor(
+	ctx: StepExecutionContext,
+	workId: string,
+	baseCtx: Awaited<ReturnType<typeof writerToolContext>>,
+) {
+	const prefs = preferences(ctx.project, workId)
+	return selectedPreset(
+		await ctx.options.readWriterCatalog?.(),
+		prefs.writerPresetId,
+		prefs.writerOverride,
+		await baseCtx.writerConfigStore?.read(),
+	)
+}
+
 export async function prepareWriterExecution(
 	ctx: StepExecutionContext,
 	workId: string,
@@ -165,39 +168,19 @@ export async function prepareWriterExecution(
 	writerSession: SessionRecord,
 	request: WriterRequest = {},
 ) {
-	const { project, runtime, options } = ctx
+	const { project, runtime } = ctx
 	const ref: ChapterRef = {
 		workId,
 		volumeId: chapter.volumeId,
 		chapterId: chapter.chapterId,
 	}
 
-	const baseCtx = options.toolContextFactory
-		? await options.toolContextFactory({
-				project,
-				workId,
-				volumeId: chapter.volumeId,
-				role: 'writer',
-				sessionId: writerSession.sessionId,
-			})
-		: { project, workId, volumeId: chapter.volumeId }
+	const baseCtx = await writerToolContext(ctx, ref, writerSession.sessionId)
 
 	const { signal, sceneId } = request
-	const prefs = preferences(project, workId)
-	const preset =
-		request.preset ??
-		selectedPreset(
-			await options.readWriterCatalog?.(),
-			prefs.writerPresetId,
-			prefs.writerOverride,
-			await baseCtx.writerConfigStore?.read(),
-		)
+	const preset = request.preset ?? (await presetFor(ctx, workId, baseCtx))
 	const { style, constraints, replacements } = preset.writerSettings
-	// 现稿只进入模型本轮上下文，不在会话历史重复落盘。
-	const { reviewDraft } = request
-	const revise = reviewDraft !== undefined
 	const draft = await buildWriterDraftContext(project, {
-		reviewRevision: revise,
 		...ref,
 		creationDefaults: baseCtx.creationDefaults,
 		customMarks: baseCtx.customMarks
@@ -241,8 +224,9 @@ export async function prepareWriterExecution(
 		replacements,
 		sceneId,
 		paragraphIds: draft.chapterParagraphIds ?? draft.paragraphIds,
+		paragraphTexts: draft.paragraphTexts,
+		context: draft.context,
 		trial: request.preview && !request.instruction,
-		reviewInstruction: revise ? request.instruction : undefined,
 		onInvalid: (errors) => {
 			issues = errors
 		},
@@ -275,7 +259,6 @@ export async function prepareWriterExecution(
 		bible: draft.bible,
 		context: draft.context,
 		userPrompt,
-		reviewDraft,
 		sceneId,
 		preview: request.preview,
 	}
@@ -322,9 +305,6 @@ export async function prepareWriterExecution(
 		taskId,
 		inputKey: key,
 		semanticKey,
-		...(request.gateReturn
-			? { gateReturnDecisionId: request.gateReturn.decisionId }
-			: {}),
 	}
 	if (!prior && !prepared) {
 		signal?.throwIfAborted()
@@ -335,7 +315,7 @@ export async function prepareWriterExecution(
 			})
 		})
 		const preparationPrompt = [
-			`请为「${chapter.title}」备料，输出带出处的笔记。`,
+			`请为「${chapter.title}」（${chapter.chapterId}）备料，输出带段落出处的工作笔记，供你接着写剧本用。本章原文、已揭示设定与上一章结尾都已附在下面，不用重读；只在需要核对其他章节时才调用工具。笔记只记写作时容易出错的地方：分场思路、说话人与称呼、伏笔和跨章呼应、容易误译的术语，不要复述剧情。`,
 			draft.source,
 			draft.bible,
 			draft.context,
@@ -347,18 +327,10 @@ export async function prepareWriterExecution(
 			...common,
 			preparation: true,
 			initialMessages: [],
-			writing: revise
-				? {
-						prefix: '',
-						inject: anchorReviewDraft(reviewDraft, preparationPrompt),
-					}
-				: undefined,
 			allowedTools: preset.preparationTools ?? writerPreparationTools,
 			prompt: {
 				text: preparationPrompt,
-				displaySummary: request.gateReturn?.reason
-					? `创作者退回意见：${request.gateReturn.reason}`
-					: `为第 ${chapter.seq} 章「${chapter.title}」备料`,
+				displaySummary: `为${chapterHeading(chapter)}备料`,
 			},
 			checkpoint: async () => {
 				const last = project.store.sessions.getEntry(sessionId)
@@ -388,9 +360,6 @@ export async function prepareWriterExecution(
 		})
 	signal?.throwIfAborted()
 	const writing = composeWriting(preset, draft, notes)
-	const injectReviewDraft = revise
-		? anchorReviewDraft(reviewDraft, userPrompt)
-		: undefined
 	// 旧预设默认带一次笔记；显式来源（含关闭）完全交给预设编排。
 	const initialMessages = steers
 	if (!preset.blocks.some((b) => b.source === 'notes'))
@@ -403,15 +372,7 @@ export async function prepareWriterExecution(
 		...common,
 		initialMessages,
 		allowedTools: [],
-		writing: {
-			...writing,
-			inject(messages) {
-				return writing.inject(
-					injectReviewDraft ? injectReviewDraft(messages) : messages,
-				)
-			},
-		},
-		promptVars: revise ? { writerMode: 'revision' } : undefined,
+		writing,
 		finishTurn,
 		prompt: {
 			text: userPrompt,
@@ -419,9 +380,7 @@ export async function prepareWriterExecution(
 				? sceneId
 					? '改写所选场次'
 					: '试写一段剧本'
-				: request.instruction
-					? '按审校意见返修剧本'
-					: `创作第 ${chapter.seq} 章「${chapter.title}」剧本`,
+				: `创作${chapterHeading(chapter)}剧本`,
 		},
 		systemAddendum: draft.systemAddendum,
 		checkpoint: () => ({
@@ -454,6 +413,16 @@ export async function prepareWriterExecution(
 	return { delivered: Boolean(saved), comparison }
 }
 
+const revisionTools = [
+	'edit_scene',
+	'source_read',
+	'source_search',
+	'bible_read',
+	'bible_search',
+	'script_read_chapter',
+] as const
+
+/** 按意见改现稿里的句子，不重新备料，也不重写整章。返回改后的版本与编剧的说明。 */
 export async function runWriterRevision(
 	ctx: StepExecutionContext,
 	input: {
@@ -461,37 +430,84 @@ export async function runWriterRevision(
 		chapter: ChapterRecord
 		writerSession: SessionRecord
 		revisionPrompt: string
-		gateReturn?: WriterRequest['gateReturn']
+		gateReturn?: { decisionId: string; reason?: string }
 		signal?: AbortSignal
 	},
-): Promise<void> {
+): Promise<{ revision: number; reply: string }> {
 	const { workId, chapter, writerSession, revisionPrompt, gateReturn, signal } =
 		input
-	const current =
-		ctx.project.store.getSession(writerSession.sessionId) ?? writerSession
-	const { scenes } = await readChapterScripts(ctx.project, chapter)
-	const result = await prepareWriterExecution(ctx, workId, chapter, current, {
-		instruction: revisionPrompt,
-		gateReturn,
-		reviewDraft: [
-			'### 本轮返修的完整现稿（返修前基准；场景与行号仅供定位）',
-			...scenes.map(
-				({ sceneId, parsed, source }) =>
-					`--- 场景 ${sceneId}：${parsed[0].title} ---\n${source.trimEnd()}`,
-			),
-		].join('\n\n'),
-		inputHash: await computeWorkflowStepHash(ctx, {
-			workId,
-			stepId: 'chapter_write',
-			chapterId: chapter.chapterId,
-			volumeId: chapter.volumeId,
-			role: 'writer',
-			plan: evaluateChapterPlan(ctx.project, workId, chapter),
-			...(gateReturn ? {} : { extra: { revisionPrompt } }),
-		}),
+	const { project } = ctx
+	const { chapterId, volumeId } = chapter
+	const ref: ChapterRef = { workId, volumeId, chapterId }
+	const baseCtx = await writerToolContext(ctx, ref, writerSession.sessionId)
+	const { writerSettings } = await presetFor(ctx, workId, baseCtx)
+	const draft = await buildWriterDraftContext(project, {
+		...ref,
+		revision: true,
+		creationDefaults: baseCtx.creationDefaults,
+		customMarks: baseCtx.customMarks && Array.from(baseCtx.customMarks),
+		writerStyle: writerSettings.style,
+		writerConstraints: writerSettings.constraints,
+	})
+	const inputHash = await computeWorkflowStepHash(ctx, {
+		workId,
+		stepId: 'chapter_write',
+		chapterId,
+		volumeId,
+		role: 'writer',
+		plan: evaluateChapterPlan(project, workId, chapter),
+		...(gateReturn ? {} : { extra: { revisionPrompt } }),
+	})
+	const result = await ctx.runRoleTurn({
+		project,
+		runtime: ctx.runtime,
+		workId,
+		volumeId,
+		session: project.store.getSession(writerSession.sessionId) ?? writerSession,
+		chapterId,
+		initialMessages: [],
+		allowedTools: revisionTools,
+		systemAddendum: draft.systemAddendum,
+		prompt: {
+			text: [
+				`请按意见修改章节「${chapter.title}」（${chapterId}）的现稿。`,
+				revisionPrompt,
+				'只改意见涉及的句子：用 edit_scene 的 replace_lines，同一场的修改合并成一次，各场在同一轮里一起提交；整场都要重写时才用 replace_scene。原文、设定和现稿都附在下面，不用重读。认为某条不该改就不改，最后用一两句话说明改了什么、哪条没改和原因。',
+				await chapterScriptText(project, ref),
+				draft.bible,
+				`### 本章原文\n${draft.source}`,
+			].join('\n\n'),
+			displaySummary: gateReturn?.reason
+				? `创作者退回意见：${gateReturn.reason}`
+				: '按审校意见修改剧本',
+		},
+		checkpoint: async () => {
+			const { chapter: saved } = await readChapterScripts(project, ref)
+			return {
+				status: 'done',
+				inputHash,
+				progress: {
+					...(gateReturn
+						? { gateReturnDecisionId: gateReturn.decisionId }
+						: {}),
+					phase: 'validated',
+					validatedOutputRef: {
+						chapterId,
+						sceneIds: saved.sceneIds,
+						revision: project.store.getChapter(workId, chapterId)?.revision,
+					},
+				},
+			}
+		},
 		signal,
 	})
-	if (!result.delivered) throw new Error('编剧未交付有效的返修剧本。')
+	return {
+		revision:
+			project.store.getChapter(workId, chapterId)?.revision ?? chapter.revision,
+		reply: result.lastAssistantMessage
+			? extractTextFromAssistantMessage(result.lastAssistantMessage)
+			: '',
+	}
 }
 
 export async function previewWriting(
@@ -518,33 +534,16 @@ export async function previewWriting(
 	return result.comparison
 }
 
-// 步骤版本是审校循环的起点。以同一制作任务最后实际审过的稿件为准，
-// 即使返修备料已覆盖编剧检查点，也不能把现稿当作未写的初稿。
-function hasInterruptedReview(
-	ctx: StepExecutionContext,
-	chapter: ChapterRecord,
-	planRevision: string,
-) {
-	if (!ctx.reuseReviewedWrite || !ctx.productionTaskId) return false
-	return ctx.project.database
-		.prepare(`SELECT 1 FROM workflow_step_state w JOIN work USING(work_id)
-			JOIN task_execution p ON p.execution_id=w.execution_id
-			JOIN task_execution e ON e.session_id=w.session_id
-			AND json_extract(e.input_ref,'$.productionExecutionId')=p.execution_id
-			WHERE w.work_id=? AND w.scope_id=? AND w.step_id='chapter_review'
-			AND w.status IN ('failed','interrupted','running')
-			AND w.plan_revision=? AND w.settings_revision=work.revision
-			AND p.task_kind='production' AND p.task_id=? AND p.status='resumed'
-			AND e.work_id=w.work_id AND e.status IN ('delivered','interrupted')
-			AND json_extract(e.input_ref,'$.chapterId')=w.scope_id
-			AND json_extract(e.input_ref,'$.inputChapterRevision')=?`)
-		.get(
-			chapter.workId,
-			chapter.chapterId,
-			planRevision,
-			ctx.productionTaskId,
-			chapter.revision,
-		)
+// 审稿或后面的步骤开始过，说明本章初稿已经写完：继续制作一律沿用现稿，
+// 只有创作者明确要求重做或返修才改写。
+function draftSettled(ctx: StepExecutionContext, chapter: ChapterRecord) {
+	if (!ctx.reuseReviewedWrite) return false
+	return Boolean(
+		ctx.project.database
+			.prepare(`SELECT 1 FROM workflow_step_state WHERE work_id=? AND scope_id=?
+			AND step_id IN ('chapter_review','chapter_direct','chapter_paint')`)
+			.get(chapter.workId, chapter.chapterId),
+	)
 }
 
 export const writeStepExecutor: StepExecutor = {
@@ -606,9 +605,7 @@ export const writeStepExecutor: StepExecutor = {
 		}
 		if (
 			input.appliedReview ||
-			(isStepEnabled(chapterPlan, 'chapter_review') &&
-				hasInterruptedReview(ctx, chapter, chapterPlan.planRevision) &&
-				(await hasScript()))
+			(draftSettled(ctx, chapter) && (await hasScript()))
 		) {
 			signal?.throwIfAborted()
 			requireReviewVersion(

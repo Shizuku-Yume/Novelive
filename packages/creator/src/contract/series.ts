@@ -41,7 +41,7 @@ export const seriesViewSchema = obj({
 	title: str(),
 	cover,
 	volumes: arr(volume),
-	sharedCharacters: arr(
+	characters: arr(
 		obj({
 			characterId: entityId,
 			name: str(),

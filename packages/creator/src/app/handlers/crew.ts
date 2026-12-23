@@ -10,7 +10,7 @@ import {
 import { boardOverview, runningAction } from '../../domain/board'
 import { expireStalePendingProposals } from '../../domain/items'
 import { isChildSession } from '../../domain/sessions'
-import { preferences, writePreferences } from '../../domain/settings'
+import { writePreferences } from '../../domain/settings'
 import {
 	ALL_MEMBER_MODEL_ROLES,
 	CREW_TOOL_DISPLAY_OPTIONS,
@@ -21,6 +21,7 @@ import {
 	toSessionSummaryDto,
 } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
+import { writerSettingsOf } from './writer'
 
 function computeRoleSummaries(
 	ctx: CrewHandlerContext,
@@ -137,12 +138,9 @@ export const crewHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 						...(input.enabledOnly ? { enabledOnly: input.enabledOnly } : {}),
 					})
 					.map(toRoleRuleDto)
-				const writerConfig =
-					preferences(project, input.workId).writerOverride ??
-					(await ctx.deps.readWriterConfig?.())
 				return {
 					rules,
-					...(writerConfig ? { writerConfig } : {}),
+					writerConfig: await writerSettingsOf(ctx.deps, project, input.workId),
 				}
 			}),
 		)

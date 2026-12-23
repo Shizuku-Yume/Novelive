@@ -16,7 +16,8 @@ import {
 
 import { call } from './api'
 import s from './Styles.module.css'
-export function Exclusions({
+
+function Exclusions({
 	tags,
 	change,
 }: {
@@ -34,19 +35,23 @@ export function Exclusions({
 	}
 	return (
 		<div className={s.tight}>
-			<h3>{t('排除要求')}</h3>
-			<p>{t('添加需要排除的画面元素，点击标签即可移除。')}</p>
-			<div className={s.wrap}>
-				{tags.map((tag) => (
-					<Chip key={tag} onClick={() => change(tags.filter((x) => x !== tag))}>
-						{tag}
-						<X size={12} />
-					</Chip>
-				))}
-			</div>
+			{tags.length > 0 && (
+				<div className={s.wrap}>
+					{tags.map((tag) => (
+						<Chip
+							key={tag}
+							onClick={() => change(tags.filter((x) => x !== tag))}
+						>
+							{tag}
+							<X size={12} />
+						</Chip>
+					))}
+				</div>
+			)}
 			<div className={s.inlineGroup}>
 				<TextInput
 					aria-label={t('排除要求')}
+					placeholder={t('再加一样不想要的')}
 					value={value}
 					onChange={set}
 					onKeyDown={(e) => {
@@ -120,6 +125,7 @@ export function Description({
 							aria-label={t('不要')}
 						/>
 					</Field>
+					<Exclusions tags={negativePrompts} change={change} />
 					<Field label={t('补充说明')}>
 						<Textarea
 							rows={2}
@@ -128,7 +134,6 @@ export function Description({
 							aria-label={t('补充说明')}
 						/>
 					</Field>
-					<Exclusions tags={negativePrompts} change={change} />
 				</div>
 			</ScrollArea>
 			<div className={s.detailActions}>

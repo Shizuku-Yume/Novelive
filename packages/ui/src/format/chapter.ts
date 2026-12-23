@@ -1,4 +1,4 @@
-import { headingNumber, headingOrdinal } from '@novelive/format/model'
+import { headingNumber } from '@novelive/format/model'
 import { scoped } from '../i18n'
 
 const t = scoped('format')
@@ -16,16 +16,24 @@ export function formatChapterNumeral(index: number): string {
 // 标题本身已带章节前缀（`第1章 …`、`第一章 …`、`序章`、`楔子`、`尾声`、`番外`）
 // 时不再叠加生成的「第 N 章 · 」，直接展示原标题。
 export const chapterPrefix = new RegExp(
-	`^\\s*(?:第\\s*(${headingNumber})\\s*[章节節回卷话話]|chapter\\s+(\\d+)|序章|楔子|尾声|尾聲|番外)`,
+	`^\\s*(?:第\\s*(${headingNumber})\\s*[章节節回卷话話]|chapter\\s+(\\d+)|序章|楔子|终章|終章|尾声|尾聲|后记|後記|番外)`,
 	'i',
 )
 
-/** 调序不改原题。仅当原题已表达当前序号时，才省略序号列。 */
-export function chapterNumberLabel(title: string, label: string): string {
-	const prefix = chapterPrefix.exec(title)
-	if (!prefix) return label
-	const number = prefix[1] ?? prefix[2]
-	return number && headingOrdinal(number) !== Number(label) ? label : ''
+/** 把标题拆成章号和章名，去掉章名外的括号；只有章号时章名就是整个标题。 */
+export function splitChapterTitle(title: string): {
+	number?: string
+	name: string
+} {
+	const number = chapterPrefix.exec(title)?.[0]
+	const name = title
+		.slice(number?.length ?? 0)
+		.replace(/^[\s:：·.、-]+/, '')
+		.replace(/^[『「《〈“](.+)[』」》〉”]$/, '$1')
+		.trim()
+	return number && name
+		? { number: number.trim(), name }
+		: { name: title.trim() }
 }
 
 /**

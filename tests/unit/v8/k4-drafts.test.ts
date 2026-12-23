@@ -196,7 +196,7 @@ it('G4/84：排除原第一章后，只有首个参与改编的章节会留下�
 			{
 				entryId,
 				card: {
-					change: { kind: 'text', before: `: ${initial}`, after: `: ${next}` },
+					change: { kind: 'text', before: initial, after: next },
 				},
 			},
 		])
@@ -821,12 +821,9 @@ it('K4 只采用勾选的场次改写，动作、独白、别名与标记保留�
 			...key,
 			impactRef: preview.impactRef,
 		})
-		expect(done.publicationId).toBeNull()
-		expect(
-			snapshot(p.database, workId, chapterId)?.publication.publicationId,
-		).toBe(pub)
-		expect(currentPublicationId(p, workId, chapterId)).toBeUndefined()
-		expect(chapterUpdates(h)).toEqual([])
+		// 画面齐全的改写直接上线，不用再走一遍制作。
+		expect(done.publicationId).not.toBe(pub)
+		expect(currentPublicationId(p, workId, chapterId)).toBe(done.publicationId)
 		expect(
 			(await p.readFile(projectFiles.scene(ref, sceneId))).toString(),
 		).toEqual(nvs)
@@ -1060,9 +1057,15 @@ it('S36：导演起步后两次应用，后继画师仍用同一原章和画风�
 				)
 					return kernelSse('art_direct', {
 						chapterId,
-						sceneId,
-						directives: [{ afterLineId: 'aaaa', op: 'cg', asset: 'cg-stage' }],
-						newAssets: [{ id: 'cg-stage', kind: 'cg', description: '雨' }],
+						scenes: [
+							{
+								sceneId,
+								directives: [{ atLineId: 'aaaa', op: 'cg', asset: 'cg-stage' }],
+								newAssets: [
+									{ id: 'cg-stage', kind: 'cg', name: '雨', description: '雨' },
+								],
+							},
+						],
 					})
 				return assistant(n, raw)
 			},

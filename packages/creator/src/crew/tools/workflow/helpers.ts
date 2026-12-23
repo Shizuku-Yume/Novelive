@@ -39,8 +39,9 @@ export const DENSITY_LABELS: Record<WorkSettings['stagingDensity'], string> = {
 
 export const DISPATCH_ACTION_LABELS = {
 	redo_chapter: '重做整章内容',
+	restage_chapter: '重排本章演出',
 	resynthesize_volume: '重新梳理整卷资料',
-	batch_redraw: '批量重绘美术资产',
+	repaint: '重画画面',
 	finalize_canvas: '收尾封版画布',
 } as const
 

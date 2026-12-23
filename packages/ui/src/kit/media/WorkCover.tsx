@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { FadeImage } from './FadeImage'
 import { type CoverMotif, GradientCover } from './GradientCover'
 import styles from './WorkCover.module.css'
 
@@ -58,7 +59,7 @@ export function WorkCover({
 				data-cover-surface={surface}
 			>
 				{coverUrl && failedUrl !== coverUrl ? (
-					<img
+					<FadeImage
 						src={coverUrl}
 						alt=""
 						aria-hidden="true"
@@ -70,7 +71,6 @@ export function WorkCover({
 						data-work-cover="image"
 						data-cover-surface={surface}
 						data-testid={testId}
-						decoding="async"
 						onError={() => setFailedUrl(coverUrl)}
 					/>
 				) : (
@@ -90,7 +90,7 @@ export function WorkCover({
 
 	if (coverUrl && failedUrl !== coverUrl) {
 		return (
-			<img
+			<FadeImage
 				src={coverUrl}
 				alt=""
 				aria-hidden="true"
@@ -100,7 +100,6 @@ export function WorkCover({
 				data-work-cover="image"
 				data-cover-surface={surface}
 				data-testid={testId}
-				decoding="async"
 				onError={() => setFailedUrl(coverUrl)}
 			/>
 		)

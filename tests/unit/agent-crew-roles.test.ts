@@ -72,6 +72,8 @@ import {
 	DomainProject,
 	saveSceneScript,
 } from '../../packages/creator/src/domain'
+import { adoptFormalAssetCandidate } from '../../packages/creator/src/domain/assets'
+import { resolveInheritedBible } from '../../packages/creator/src/domain/bible'
 import {
 	indexImportedSource,
 	SourceIndex,
@@ -516,6 +518,16 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				},
 			})
 			expect(validWriter.definition.id).toBe('writer')
+			const painter = (requirements?: string) =>
+				assembleRoleSession({
+					role: 'painter',
+					anchorKind: 'chapter',
+					anchorId: CHAPTER_1,
+					context: baseCtx,
+					requirements,
+				}).systemPrompt
+			expect(painter('故事搬到异世界王都')).toContain('故事搬到异世界王都')
+			expect(painter()).not.toContain('改编要求\n')
 			expect(validWriter.focusContext).toContain('[定位焦点]')
 			expect(validWriter.focusContext).toContain('女主初登场台词（a1b2）')
 			expect(validWriter.focusContext).toContain('#a1b2')
@@ -574,8 +586,9 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(byRole.reviewer.has('edit_scene')).toBe(false)
 			expect(byRole.reviewer.has('crew_propose_downstream')).toBe(true)
 
-			expect(byRole.producer.has('edit_scene')).toBe(false)
-			expect(byRole.producer.has('art_paint')).toBe(false)
+			expect(byRole.producer.has('edit_scene')).toBe(true)
+			expect(byRole.producer.has('art_paint')).toBe(true)
+			expect(byRole.producer.has('bible_write')).toBe(true)
 			expect(byRole.producer.has('art_direct')).toBe(false)
 			expect(byRole.producer.has('art_inspect')).toBe(false)
 			expect(byRole.producer.has('review_submit')).toBe(false)
@@ -978,7 +991,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					action: 'assign',
 					illustrationId: 'ill-01',
 					category: 'location',
-					targetEntityId: 'starport',
+					subjects: [{ id: 'starport' }],
 				},
 			)
 			expect(getDetails<{ ok: boolean }>(assignIll).ok).toBe(true)
@@ -1255,6 +1268,52 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			).toBe(true)
 		})
 
+		it('accepts Chinese entry ids and character names, and keeps them stable across writes', async () => {
+			const { project } = await makeTempProject('archivist-chinese-ids')
+			const session = createRoleSession(
+				project,
+				'archivist',
+				'volume',
+				VOLUME_ID,
+			)
+			const toolbox = makeToolbox({
+				project,
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				sessionId: session.sessionId,
+				role: 'archivist',
+			})
+			const write = async (args: Record<string, unknown>) => {
+				const result = await toolbox.tool('bible_write').execute('w', args)
+				expect(result.isError).not.toBe(true)
+			}
+			await write({
+				collection: 'character',
+				entries: [{ id: 'lin', name: '林晚' }, { name: '韩师父' }],
+			})
+			await write({
+				collection: 'relation',
+				entry: { id: '师徒', from: '韩师父', to: '林晚', description: '授艺' },
+			})
+			for (const event of ['归还徽章', '当众归还徽章'])
+				await write({
+					collection: 'timeline',
+					entry: { id: '徽章归还', chapterId: CHAPTER_1, event },
+				})
+			const bible = await resolveInheritedBible(project, {
+				level: 'work',
+				volumeId: VOLUME_ID,
+				workId: WORK_ID,
+			})
+			const han = bible.character.find((c) => c.name === '韩师父')
+			expect(bible.relation).toMatchObject([{ from: han?.id, to: 'lin' }])
+			expect(bible.timeline.map((t) => t.event)).toEqual(['当众归还徽章'])
+			const read = await toolbox
+				.tool('bible_read')
+				.execute('r', { collection: 'character', id: '林晚' })
+			expect(read.details).toMatchObject({ ok: true, returnedCount: 1 })
+		})
+
 		it('guides the archivist from a malformed timeline write through an identical retry to completion', async () => {
 			const { project } = await makeTempProject('archivist-write-receipt')
 			const session = createRoleSession(
@@ -1356,7 +1415,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 						expect(prior.isError).toBe(false)
 						expect(text).toContain('时间线（1 条）')
 						expect(text).toContain('尚缺类别：无')
-						expect(text).toContain('下一步是向制片汇报一次并结束本轮')
+						expect(text).toContain('用一两句话说明结果并结束本轮')
 						expect(text).toContain(
 							turn === 2 ? '已保存时间线条目' : '内容完全相同，未重复写入',
 						)
@@ -1584,6 +1643,62 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			).toBe(0)
 			expect(project.store.getSession(session.sessionId)?.status).toBe('idle')
 		})
+		it('只改一处时把正在用的图当底图，不再带画风参考重想一张', async () => {
+			const { project } = await makeTempProject('paint-change')
+			const session = createRoleSession(
+				project,
+				'painter',
+				'chapter',
+				CHAPTER_1,
+			)
+			const sent: { prompt: string; bytes: Buffer[] }[] = []
+			const box = makeToolbox({
+				project,
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				sessionId: session.sessionId,
+				role: 'painter',
+				imageEngine: {
+					async renderImage(req) {
+						sent.push({
+							prompt: req.prompt,
+							bytes: req.references.map((r) => r.bytes),
+						})
+						return {
+							bytes: await makeOpaquePng(320, 180),
+							mimeType: 'image/png',
+						}
+					},
+				},
+				targetDimensions: {
+					portrait: { width: 256, height: 384 },
+					landscape: { width: 320, height: 180 },
+				},
+			})
+			const draw = (change?: string) =>
+				box.exec('art_paint', 'paint', {
+					assetId: 'cg-change-probe',
+					kind: 'cg',
+					subject: '星港上的航船',
+					pose: '停泊在码头',
+					mood: '宁静',
+					...(change ? { change } : {}),
+				})
+			const first = getDetails<{ versionId: string }>(await draw())
+			await adoptFormalAssetCandidate(project, {
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				assetId: 'cg-change-probe',
+				candidateId: first.versionId,
+			})
+			await draw('船帆改成红色')
+			const path = project.store.getAsset(WORK_ID, 'cg-change-probe')
+				?.currentContent?.path
+			if (!path) throw new Error('采用后没有正式图')
+			expect(sent[1].bytes).toEqual([await project.readFile(path)])
+			expect(sent[1].prompt).toContain('Edit Image 1')
+			expect(sent[1].prompt).toContain('船帆改成红色')
+		})
 		it('script & review tools: targeted edit preserves #xxxx IDs, rejects bad NVS cleanly, detects downstream conflict, and review never modifies .nvs or revision', async () => {
 			const { project } = await makeTempProject('script-review')
 			const writerSession = createRoleSession(
@@ -1708,7 +1823,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				chapterId: CHAPTER_1,
 				sceneId: '00000001',
 				mode: 'replace_scene',
-				source: 'not a valid scene header',
+				script: 'not a valid scene header',
 			})
 			expect(badEditRes.isError).toBe(true)
 			const nvsAfterBadEdit = await readFile(
@@ -1948,13 +2063,18 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const badIdDirect = await directorBox.exec('art_direct', 'ad_bad', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				directives: [],
-				newAssets: [
+				scenes: [
 					{
-						id: 'invalid_character_id_without_slash',
-						kind: 'character',
-						description: '错误 ID',
+						sceneId: '00000001',
+						directives: [],
+						newAssets: [
+							{
+								id: 'invalid_character_id_without_slash',
+								kind: 'character',
+								name: '错误 ID',
+								description: '错误 ID',
+							},
+						],
 					},
 				],
 			})
@@ -1962,53 +2082,71 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const directRes = await directorBox.exec('art_direct', 'ad1', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				directives: [
-					{ afterLineId: 'aaaa', op: 'bg', asset: 'starport/day' },
+				scenes: [
 					{
-						afterLineId: 'aaaa',
-						op: 'show',
-						asset: 'lin/default/smile',
-						slot: 'center',
-					},
-					{
-						afterLineId: 'bbbb',
-						op: 'face',
-						target: 'lin',
-						asset: 'lin/default/happy',
-					},
-				],
-				merges: { 'lin/default/happy': 'lin/default/smile' },
-				newAssets: [
-					{
-						id: 'lin/default/neutral',
-						kind: 'character',
-						characterId: 'lin',
-						description: '林晚基准立绘',
-					},
-					{
-						id: 'lin/default/smile',
-						kind: 'expression',
-						characterId: 'lin',
-						description: 'gentle smile with bright eyes',
-					},
-					{
-						id: 'lin/default/warm_smile',
-						kind: 'expression',
-						characterId: 'lin',
-						description: '  Gentle   Smile With Bright Eyes ',
-					},
-					{
-						id: 'starport/day',
-						kind: 'location',
-						locationId: 'starport',
-						description: '星港清晨泊位',
-					},
-					{
-						id: 'starport/night',
-						kind: 'variant',
-						locationId: 'starport',
-						description: '星港夜间泊位',
+						sceneId: '00000001',
+						directives: [
+							{ atLineId: 'aaaa', op: 'bg', asset: 'starport/day' },
+							{
+								atLineId: 'aaaa',
+								op: 'show',
+								asset: 'lin/default/smile',
+								slot: 'center',
+							},
+							{
+								atLineId: 'bbbb',
+								op: 'face',
+								target: 'lin',
+								asset: 'lin/default/happy',
+							},
+						],
+						merges: { 'lin/default/happy': 'lin/default/smile' },
+						newAssets: [
+							{
+								id: 'lin/default/neutral',
+								kind: 'character',
+								characterId: 'lin',
+								name: '林晚基准立绘',
+								description: '林晚基准立绘',
+							},
+							{
+								id: 'lin/default/smile',
+								kind: 'expression',
+								characterId: 'lin',
+								name: 'gentle smile with bright eyes',
+								description: 'gentle smile with bright eyes',
+							},
+							{
+								// 造型编号写错的表情改挂到已有造型
+								id: 'lin/neutral/warm_smile',
+								kind: 'expression',
+								characterId: 'lin',
+								name: '  Gentle   Smile With Bright Eyes ',
+								description: '  Gentle   Smile With Bright Eyes ',
+							},
+							{
+								id: 'starport/day',
+								kind: 'location',
+								locationId: 'starport',
+								name: '星港清晨泊位',
+								description: '星港清晨泊位',
+							},
+							{
+								id: 'starport/night',
+								kind: 'variant',
+								locationId: 'starport',
+								name: '星港夜间泊位',
+								description: '星港夜间泊位',
+							},
+							{
+								// 同一地点只换时间：照白天那张改，不另起一处
+								id: 'starport/dusk',
+								kind: 'location',
+								locationId: 'starport',
+								name: '星港黄昏泊位',
+								description: '星港黄昏泊位',
+							},
+						],
 					},
 				],
 			})
@@ -2030,6 +2168,10 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(
 				project.store.getAsset(WORK_ID, 'starport/night')?.baseAssetId,
 			).toBe('starport/day')
+			expect(project.store.getAsset(WORK_ID, 'starport/dusk')).toMatchObject({
+				kind: 'variant',
+				baseAssetId: 'starport/day',
+			})
 
 			const artScene = projectFiles.scene(ch1Ref, '00000001')
 			const addedNvs = await readFile(join(project.root, artScene), 'utf8')
@@ -2038,13 +2180,17 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const moved = await directorBox.exec('art_direct', 'ad_move', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				directives: [
+				scenes: [
 					{
-						afterLineId: 'aaaa',
-						op: 'show',
-						asset: 'lin/default/smile',
-						slot: 'left',
+						sceneId: '00000001',
+						directives: [
+							{
+								atLineId: 'aaaa',
+								op: 'show',
+								asset: 'lin/default/smile',
+								slot: 'left',
+							},
+						],
 					},
 				],
 			})
@@ -2069,32 +2215,22 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			})
 
 			const original = await readFile(join(project.root, artScene), 'utf8')
-			const orphan = await directorBox.exec('art_direct', 'ad_orphan', {
-				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				replaceScene: true,
-				directives: [{ afterLineId: '', op: 'bg', asset: 'starport/night' }],
-			})
-			expect(orphan.isError).toBe(true)
-			expect(orphan.content).toContainEqual({
-				type: 'text',
-				text: expect.stringMatching(/@move left center.*@show/),
-			})
-			expect(await readFile(join(project.root, artScene), 'utf8')).toBe(
-				original,
-			)
 			const invalidHide = await directorBox.exec('art_direct', 'ad_hide', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				replaceScene: true,
-				directives: [
+				scenes: [
 					{
-						afterLineId: '',
-						op: 'show',
-						asset: 'lin/default/smile',
-						slot: 'left',
+						sceneId: '00000001',
+						replaceScene: true,
+						directives: [
+							{
+								atLineId: '',
+								op: 'show',
+								asset: 'lin/default/smile',
+								slot: 'left',
+							},
+							{ atLineId: '', op: 'hide', target: 'left ' },
+						],
 					},
-					{ afterLineId: '', op: 'hide', target: 'left ' },
 				],
 			})
 			expect(invalidHide.isError).toBe(true)
@@ -2103,15 +2239,19 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			)
 			const replaceRes = await directorBox.exec('art_direct', 'ad_replace', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				replaceScene: true,
-				directives: [
-					{ afterLineId: '', op: 'bg', asset: 'starport/night' },
+				scenes: [
 					{
-						afterLineId: '',
-						op: 'show',
-						asset: 'lin/default/neutral',
-						slot: 'left',
+						sceneId: '00000001',
+						replaceScene: true,
+						directives: [
+							{ atLineId: '', op: 'bg', asset: 'starport/night' },
+							{
+								atLineId: '',
+								op: 'show',
+								asset: 'lin/default/neutral',
+								slot: 'left',
+							},
+						],
 					},
 				],
 			})
@@ -2167,9 +2307,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			// replaceScene + directives: [] 应能真正清空舞台调度。
 			const clearRes = await directorBox.exec('art_direct', 'ad_clear', {
 				chapterId: CHAPTER_1,
-				sceneId: '00000001',
-				replaceScene: true,
-				directives: [],
+				scenes: [{ sceneId: '00000001', replaceScene: true, directives: [] }],
 			})
 			expect(clearRes.isError).toBeFalsy()
 			const clearedNvs = await readFile(join(project.root, artScene), 'utf8')
@@ -2188,8 +2326,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				(
 					await writerBox.exec('art_direct', 'ad_deny', {
 						chapterId: CHAPTER_1,
-						sceneId: '00000001',
-						directives: [],
+						scenes: [{ sceneId: '00000001', directives: [] }],
 					})
 				).isError,
 			).toBe(true)
@@ -3003,6 +3140,22 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					},
 				],
 			})
+			// 本章登场，名字到第三章才揭晓。
+			await project.write(projectFiles.character(scope, 'keeper'), {
+				formatVersion,
+				entries: [
+					{
+						id: 'keeper',
+						status: 'confirmed',
+						name: '沈砚',
+						aliases: [],
+						firstSeenChapter: CHAPTER_2,
+					},
+				],
+			})
+			new SourceIndex(project.database).updateChapter(WORK_ID, 'ch3', [
+				{ id: 'p0001', text: '「我叫沈砚。」守塔人说。' },
+			])
 			await project.write(projectFiles.character(scope, 'secret_boss'), {
 				formatVersion,
 				entries: [
@@ -3030,6 +3183,8 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(draftCtx.userPrompt).not.toContain('绝密批注')
 			expect(draftCtx.userPrompt).toContain('林晚')
 			expect(draftCtx.revealedCharacterIds).toContain('lin')
+			expect(draftCtx.userPrompt).toMatch(/沈砚｜称呼：读者此时还不知道/)
+			expect(draftCtx.userPrompt).not.toMatch(/林晚｜称呼/)
 			expect(draftCtx.userPrompt).toContain('港口归于寂静')
 			expect(draftCtx.revealedCharacterIds).not.toContain('secret_boss')
 			expect(draftCtx.userPrompt).not.toContain('secret_boss')
@@ -3079,6 +3234,9 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 							'scene 控制室微光',
 							'source p0001-p0001',
 							'unknown_speaker: 雷达灯在闪烁。',
+							'lin as 母亲: 你在做什么？',
+							'lin: 看灯。',
+							'lin as 母亲: 早点睡。',
 						].join('\n'),
 					)
 				}
@@ -3122,6 +3280,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(turn).toBe(2)
 			expect(turn2SawRepairSteer).toBe(true)
 			expect(steeredPrompts).toHaveLength(1)
+			expect(steeredPrompts[0]).toContain('「母亲」')
 			expect(steeredPrompts[0]).toMatch(/[\u4e00-\u9fff]/)
 			expect(steeredPrompts[0]).not.toMatch(/\bE_[A-Z_]+\b/)
 			expect(runRes.session.status).toBe('done')
@@ -3198,6 +3357,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				},
 				script_read_chapter: { chapterId: CHAPTER_1 },
 				script_read_context: { chapterId: CHAPTER_1 },
+				script_search: { query: '星港' },
 				edit_scene: {
 					chapterId: CHAPTER_1,
 					sceneId: '00000001',
@@ -3222,10 +3382,11 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					],
 				},
 				assets_read: { action: 'list' },
+				assets_adopt: { assetId: 'rin/coat/neutral' },
+				text_replace: { find: '凛', replace: '铃' },
 				art_direct: {
 					chapterId: CHAPTER_1,
-					sceneId: '00000001',
-					directives: [],
+					scenes: [{ sceneId: '00000001', directives: [] }],
 				},
 				art_paint: {
 					assetId: 'lin/default/neutral',
@@ -3382,6 +3543,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					returnedCount: 0,
 					hasMore: false,
 				},
+				script_search: { query: '星港', total: 0, hits: [] },
 				script_read_context: {
 					ok: true,
 					chapterId: CHAPTER_1,
@@ -3435,9 +3597,24 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					assets: [],
 					registryMatches: [],
 				},
+				assets_adopt: { assetId: 'rin/coat/neutral', versionId: 'v1' },
+				text_replace: {
+					find: '凛',
+					replace: '铃',
+					count: 1,
+					chapterIds: [CHAPTER_1],
+					chapters: [{ chapterId: CHAPTER_1, title: '第一章', count: 1 }],
+					entries: [],
+				},
 				art_direct: {
 					chapterId: CHAPTER_1,
-					sceneId: '00000001',
+					scenes: [
+						{
+							sceneId: '00000001',
+							directivesApplied: 0,
+							sceneUpdated: false,
+						},
+					],
 					directivesApplied: 0,
 					sceneUpdated: false,
 					plannedAssetIds: [],

@@ -150,7 +150,10 @@ export function Writer({
 			update({
 				writerSettings: {
 					...draft.writerSettings,
-					replacements: next.map(({ key: _, ...rule }) => rule),
+					// 刚添加、还没写匹配的那条不算数。
+					replacements: next
+						.filter((rule) => rule.find)
+						.map(({ key: _, ...rule }) => rule),
 				},
 			})
 	}

@@ -4,17 +4,20 @@ import {
 	sanitizeCardText,
 	type UiCard,
 } from '../../../agent-runtime'
-import { anchorDisplayLabel } from '../../../domain/assets'
+import { anchorDisplayLabel, chapterHeading } from '../../../domain/assets'
 import { executionReturn } from '../../../domain/decisions'
 import { ensureGate, offerResult, syncGate } from '../../../domain/gates'
 import { finishItem } from '../../../domain/items'
 import type { ChapterRecord, DomainProject } from '../../../domain/project'
 import { withChapterWriteLock } from '../../../domain/script'
 import { defaultSessionTitle } from '../../../domain/session-title'
-import type {
-	ReviewRequiredFix,
-	ReviewReturnToWriterDetails,
-	ReviewSubmitDetails,
+import {
+	type ReviewRequiredFix,
+	type ReviewReturnToWriterDetails,
+	type ReviewSubmitDetails,
+	reviewLineFixes,
+	type SceneLineFix,
+	saveLineFixes,
 } from '../../tools'
 import { evaluateChapterPlan, getStepReviewCap, isStepEnabled } from '../plan'
 import { revisionOf } from '../plan/policy'
@@ -28,6 +31,7 @@ import {
 	reviewDownstreamWaitReason,
 	reviewRecoveryReason,
 } from '../review-recovery'
+import { reviewBrief } from './brief'
 import {
 	checkStepGate,
 	computeWorkflowStepHash,
@@ -42,13 +46,17 @@ import type {
 	StepExecutionResult,
 	StepExecutor,
 } from './types'
-import { runWriterRevision } from './write'
+import { presetFor, runWriterRevision, writerToolContext } from './write'
 
 export interface ReviewRoundOutcome {
 	verdict: 'pass' | 'revise'
 	summary: string
 	returnSummary?: string
 	requiredFixes: ReviewRequiredFix[]
+	/** 审稿已给出改法、由程序直接写入的句子。 */
+	lineFixes: SceneLineFix[]
+	/** 还有没解决的严重问题，不能带着往下做。 */
+	critical: boolean
 	downstreamProposalIds: string[]
 }
 
@@ -117,6 +125,7 @@ export function extractLatestReviewVerdict(
 	// 正式判定来自审稿结论，退回单补充须修改的条目与出处。
 	const verdict = submission?.verdict ?? 'revise'
 	const requiredFixes = new Map<string, ReviewRequiredFix>()
+	const lineFixes = reviewLineFixes(submission?.issues ?? [])
 	if (verdict === 'revise') {
 		// 提交了下游确认提案时，审校已经把问题分流：编剧只接收
 		// review_return_to_writer 明确退回的修改项（没有退回单就一项也没有）。
@@ -126,13 +135,15 @@ export function extractLatestReviewVerdict(
 				? (returned?.requiredFixes ?? [])
 				: [
 						...(returned?.requiredFixes ?? []),
-						...(submission?.issues.map((issue) => ({
-							sceneId: issue.sceneId,
-							lineId: issue.lineId,
-							sourceParagraphId: issue.sourceParagraphId,
-							issue: issue.description,
-							guidance: issue.suggestion,
-						})) ?? []),
+						...(submission?.issues
+							.filter((issue) => !issue.fix)
+							.map((issue) => ({
+								sceneId: issue.sceneId,
+								lineId: issue.lineId,
+								sourceParagraphId: issue.sourceParagraphId,
+								issue: issue.description,
+								guidance: issue.suggestion,
+							})) ?? []),
 					]
 		for (const fix of fixes) {
 			const key = JSON.stringify([
@@ -157,6 +168,10 @@ export function extractLatestReviewVerdict(
 			? { returnSummary: returned.summary }
 			: {}),
 		requiredFixes: [...requiredFixes.values()],
+		lineFixes,
+		critical: submission
+			? submission.issues.some((i) => i.severity === 'critical' && !i.fix)
+			: true,
 		downstreamProposalIds: [...downstream],
 	}
 }
@@ -272,6 +287,38 @@ function offerVerdict(
 		})
 	return { status: 'waiting_confirm', detail: '等待你裁决本章的审稿意见。' }
 }
+const reviewTools = [
+	'review_submit',
+	'review_return_to_writer',
+	'crew_propose_downstream',
+	'source_read',
+	'source_search',
+	'bible_read',
+	'bible_search',
+	'script_read_chapter',
+	'script_read_context',
+	'rules_list',
+] as const
+
+function reviewPrompt(
+	chapter: ChapterRecord,
+	options: Record<string, unknown> | undefined,
+	brief: string,
+) {
+	const checks = [
+		options?.fidelityReview !== false && '忠实度',
+		options?.styleReview === true && '文风',
+		'连贯性',
+		'术语',
+		'剧本格式',
+	].filter(Boolean)
+	return [
+		`请审校章节「${chapter.title}」（${chapter.chapterId}）。原文、设定、上一章末尾和现稿都附在下面，不用重读；对照后核对${checks.join('、')}，一次列全问题。`,
+		'能改到句子的问题都在 review_submit 的对应条目里附上 fix，程序会直接写入，不再退给编剧；只有要重新编写的问题才不附。本章已有演出或画面要返工时，先提交下游提案和退回单，review_submit 放在最后；提交后本轮结束。',
+		brief,
+	].join('\n\n')
+}
+
 export const reviewStepExecutor: StepExecutor = {
 	id: 'chapter_review',
 
@@ -382,6 +429,80 @@ export const reviewStepExecutor: StepExecutor = {
 				role: 'writer',
 				plan: chapterPlan,
 			})
+		const reviewHashNow = () =>
+			withChapterWriteLock(ctx.project, workId, chapterId, async () => {
+				verifyVersion()
+				return computeWorkflowStepHash(ctx, {
+					stepId: 'chapter_review',
+					workId,
+					volumeId: chapter.volumeId,
+					chapterId,
+					role: 'reviewer',
+					plan: chapterPlan,
+				})
+			})
+		// 须在章节锁内调用：以核对过的版本结束审稿并放行。
+		const pass = async (
+			reviewed: ChapterRecord,
+			reviewHash: string,
+			reused: boolean,
+		) => {
+			const result = finishReview(reviewed, reused)
+			const session = ctx.project.store.getSession(reviewerSession.sessionId)
+			if (
+				input.appliedReview &&
+				session &&
+				(!result.haltOutcome || result.haltOutcome.status === 'waiting_confirm')
+			)
+				completeAppliedReview(
+					ctx.project,
+					input.appliedReview,
+					reviewed,
+					session,
+					{
+						writerInputHash: await writerInputHash(),
+						reviewInputHash: reviewHash,
+					},
+				)
+			return result
+		}
+		const verdictCard = async (
+			outcome: ReviewRoundOutcome,
+			reviewHash: string,
+			note?: string,
+		): Promise<StepExecutionResult> => ({
+			haltOutcome: offerVerdict(
+				ctx,
+				verifyVersion(),
+				chapterPlan,
+				reviewerSession.sessionId,
+				formatReviewRevisionPrompt(chapter, outcome),
+				[outcome.summary, ...outcome.requiredFixes.map((f) => f.guidance), note]
+					.filter(Boolean)
+					.join('\n'),
+				await writerInputHash(),
+				reviewHash,
+				input.appliedReview?.itemId,
+			),
+			ran: true,
+			session: reviewerSession,
+		})
+		// 现稿就此过审；没改的意见留在审稿会话里，重跑时不再审同一份稿。
+		const settle = async (reviewHash: string): Promise<StepExecutionResult> => {
+			const { store } = ctx.project
+			store.updateSessionStatus(reviewerSession.sessionId, 'done', {
+				progress: {
+					...store.getSession(reviewerSession.sessionId)?.progress,
+					fixedReviewHash: reviewHash,
+				},
+			})
+			return {
+				...(await withChapterWriteLock(ctx.project, workId, chapterId, () =>
+					pass(verifyVersion(), reviewHash, false),
+				)),
+				ran: true,
+			}
+		}
 		for (let round = 1; ; round++) {
 			if (signal?.aborted) {
 				return {
@@ -399,28 +520,16 @@ export const reviewStepExecutor: StepExecutor = {
 			const limit = returnedVerdict
 				? 1
 				: getStepReviewCap(chapterPlan, 'chapter_review')
-			const reviewHash = await withChapterWriteLock(
-				ctx.project,
-				workId,
-				chapterId,
-				async () => {
-					verifyVersion()
-					return computeWorkflowStepHash(ctx, {
-						stepId: 'chapter_review',
-						workId,
-						volumeId: chapter.volumeId,
-						chapterId,
-						role: 'reviewer',
-						plan: chapterPlan,
-					})
-				},
-			)
+			let reviewHash = await reviewHashNow()
 			verifyVersion()
 
 			const reuseReceipt =
 				round === 1 &&
-				receipt?.sessionId === reviewerSession.sessionId &&
-				receipt.reviewInputHash === reviewHash
+				((receipt?.sessionId === reviewerSession.sessionId &&
+					receipt.reviewInputHash === reviewHash) ||
+					// 上次的改法已经写入，这份现稿就是审过的稿子。
+					ctx.project.store.getSession(reviewerSession.sessionId)?.progress
+						?.fixedReviewHash === reviewHash)
 			const willReuse =
 				reuseReceipt ||
 				canReusePipelineStep(ctx.project, reviewerSession, reviewHash)
@@ -457,9 +566,29 @@ export const reviewStepExecutor: StepExecutor = {
 				handoffFrom: writerSession.sessionId,
 				// 复审只查当前稿，旧稿和历次结论留在会话时间线。
 				initialMessages: [],
+				allowedTools: reviewTools,
+				deliverWith: ['review_submit'],
 				prompt: {
-					text: `请审校章节「${chapter.title}」（${chapter.chapterId}，第 ${round} 轮审校，计划共 ${limit} 轮）：先调用 source_read 与 script_read_chapter 对照原文与剧本，核对${chapterPlan.stepMap.chapter_review.options?.fidelityReview === false ? '' : '忠实度、'}${chapterPlan.stepMap.chapter_review.options?.styleReview === true ? '文风、' : ''}连贯性、术语与剧本格式，然后调用 review_submit 提交结论；如需编剧修改，请同时调用 review_return_to_writer 说明具体修改项。达到计划轮数不是通过条件。`,
-					displaySummary: `审校第 ${chapter.seq} 章「${chapter.title}」剧本（第 ${round} 轮）`,
+					text: reviewPrompt(
+						chapter,
+						chapterPlan.stepMap.chapter_review.options,
+						await reviewBrief(
+							ctx.project,
+							{ workId, volumeId: chapter.volumeId, chapterId },
+							(
+								await presetFor(
+									ctx,
+									workId,
+									await writerToolContext(
+										ctx,
+										{ workId, volumeId: chapter.volumeId, chapterId },
+										reviewerSession.sessionId,
+									),
+								)
+							).writerSettings,
+						),
+					),
+					displaySummary: `审校${chapterHeading(chapter)}剧本${round > 1 ? `（第 ${round} 轮）` : ''}`,
 				},
 				chapterId: chapter.chapterId,
 				inputHash: reviewHash,
@@ -506,54 +635,56 @@ export const reviewStepExecutor: StepExecutor = {
 							reviewerSession.sessionId,
 							null,
 						)
-					if (outcome?.verdict !== 'pass') return { outcome }
-					const result = finishReview(reviewed, reviewResult.reused)
-					if (
-						input.appliedReview &&
-						(!result.haltOutcome ||
-							result.haltOutcome.status === 'waiting_confirm')
-					)
-						completeAppliedReview(
-							ctx.project,
-							input.appliedReview,
-							reviewed,
-							reviewResult.session,
-							{
-								writerInputHash: await writerInputHash(),
-								reviewInputHash: reviewHash,
-							},
-						)
-					return { result }
+					if (outcome?.verdict !== 'pass' || outcome.lineFixes.length)
+						return { outcome }
+					return {
+						result: await pass(reviewed, reviewHash, reviewResult.reused),
+					}
 				},
 			)
 			if (consumed.result) return consumed.result
 			const { outcome } = consumed
+			const manual = chapterPlan.stepMap.chapter_review.gate === 'manual'
+			// 审稿写明改法的句子由程序直接写入；剩下的才需要编剧或创作者处理。
+			if (
+				outcome?.lineFixes.length &&
+				(!manual || outcome.verdict === 'pass')
+			) {
+				verifyVersion()
+				await saveLineFixes(
+					ctx.project,
+					{ workId, volumeId: chapter.volumeId, chapterId },
+					outcome.lineFixes,
+					'reviewer',
+					signal,
+				)
+				const before = revision
+				revision = currentChapter()?.revision ?? revision
+				if (outcome.downstreamProposalIds.length && revision > before)
+					rebaseReviewBatches(
+						ctx.project,
+						new Set(outcome.downstreamProposalIds),
+						chapter,
+						before,
+						revision,
+					)
+				reviewHash = await reviewHashNow()
+				if (
+					!outcome.requiredFixes.length &&
+					!outcome.downstreamProposalIds.length
+				) {
+					return settle(reviewHash)
+				}
+			}
 			const downstream =
 				outcome?.downstreamProposalIds.length && !outcome.requiredFixes.length
 					? outcome.downstreamProposalIds
 					: undefined
 			const writerEnabled = isStepEnabled(chapterPlan, 'chapter_write')
-			if (
-				outcome &&
-				(chapterPlan.stepMap.chapter_review.gate === 'manual' ||
-					(!downstream && round >= limit))
-			) {
-				const inputHash = await writerInputHash()
-				const haltOutcome = offerVerdict(
-					ctx,
-					verifyVersion(),
-					chapterPlan,
-					reviewerSession.sessionId,
-					formatReviewRevisionPrompt(chapter, outcome),
-					[outcome.summary, ...outcome.requiredFixes.map((f) => f.guidance)]
-						.filter(Boolean)
-						.join('\n'),
-					inputHash,
-					reviewHash,
-					input.appliedReview?.itemId,
-				)
-				return { haltOutcome, ran: true, session: reviewerSession }
-			}
+			if (outcome && (manual || (!downstream && round >= limit)))
+				return manual || outcome.critical
+					? verdictCard(outcome, reviewHash)
+					: settle(reviewHash)
 			const equivalent =
 				outcome && writerEnabled && rejectedInputs.has(reviewHash)
 			if (!outcome || downstream || equivalent || !writerEnabled) {
@@ -594,17 +725,22 @@ export const reviewStepExecutor: StepExecutor = {
 			for (const id of outcome.downstreamProposalIds) pending.add(id)
 			verifyVersion()
 			const revisionPrompt = formatReviewRevisionPrompt(chapter, outcome)
-			await runWriterRevision(ctx, {
+			const saved = await runWriterRevision(ctx, {
 				workId,
 				chapter,
 				writerSession,
 				revisionPrompt,
 				signal,
 			})
-			const saved = ctx.project.store.getSession(writerSession.sessionId)
-				?.progress?.validatedOutputRef
-			if (!isPlainRecord(saved) || typeof saved.revision !== 'number')
-				throw new Error('未找到本轮编剧返修交付的剧本版本。')
+			// 编剧认为不用改：不再来回送审，只有严重问题才请创作者定。
+			if (saved.revision === revision)
+				return outcome.critical
+					? verdictCard(
+							outcome,
+							reviewHash,
+							saved.reply && `编剧说明：${saved.reply}`,
+						)
+					: settle(reviewHash)
 			// 后续纯文本轮也会推进章节版本，只跟随本次任务收过回执的待批卡。
 			if (pending.size && saved.revision > revision) {
 				requireReviewVersion(currentChapter(), saved.revision)

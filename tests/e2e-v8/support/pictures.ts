@@ -31,10 +31,14 @@ export async function pictureServer(page: Page) {
 		['awu-standing', 'awu-candidate-2', 'awu-candidate-3'].map(async (name) =>
 			(
 				await sharp(await picture(name))
-					.resize(708, 1280, { fit: 'contain', background: '#00000000' })
+					.resize(708, 1280, {
+						fit: 'contain',
+						position: 'bottom',
+						background: '#00000000',
+					})
 					.extend({
-						top: 128,
-						bottom: 128,
+						top: 256,
+						bottom: 0,
 						left: 158,
 						right: 158,
 						background: '#00000000',
@@ -70,7 +74,7 @@ export async function pictureServer(page: Page) {
 				if (
 					config.fail > 0 ||
 					(config.rejectBackground &&
-						raw.includes('Draw a location base background.'))
+						raw.includes('Draw a location base background'))
 				) {
 					if (config.fail > 0) config.fail--
 					res.writeHead(400, { 'content-type': 'application/json' }).end(
@@ -167,9 +171,10 @@ export async function pictureServer(page: Page) {
 						if (fn.name !== 'art_direct') continue
 						const direct = JSON.parse(fn.arguments)
 						if (direct.chapterId !== 'ch0002') continue
-						direct.directives = [
+						const [scene] = direct.scenes
+						scene.directives = [
 							{
-								afterLineId: direct.directives[0].afterLineId,
+								atLineId: scene.directives[0].atLineId,
 								op: 'cg',
 								asset: 'cg-ch0002-dawn',
 							},

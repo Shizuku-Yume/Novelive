@@ -337,12 +337,12 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 		const resolvedEntry = sessionGet.entries.find((entry) =>
 			entry.text?.includes('已读取'),
 		)
-		expect(resolvedEntry?.text).toContain(`第 ${chapter.seq} 章`)
+		expect(resolvedEntry?.text).toContain(chapter.title)
 		expect(resolvedEntry?.text).not.toContain(chapterId)
 		expect(resolvedEntry?.text).not.toContain('p0001')
 
 		const cardEntry = sessionGet.entries.find((entry) => entry.card)
-		expect(cardEntry?.card?.title).toContain(`第 ${chapter.seq} 章`)
+		expect(cardEntry?.card?.title).toContain(chapter.title)
 		const fieldValues = (cardEntry?.card?.fields ?? []).map((f) => f.value)
 		expect(fieldValues.some((v) => v.includes(chapterId))).toBe(false)
 		expect(fieldValues.some((v) => v.includes('p0001'))).toBe(false)
@@ -358,7 +358,7 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 			(entry) => entry.compactionSummary !== undefined,
 		)
 		expect(compactionEntry).toBeTruthy()
-		expect(compactionEntry?.compactionSummary).toContain(`第 ${chapter.seq} 章`)
+		expect(compactionEntry?.compactionSummary).toContain(chapter.title)
 		expect(compactionEntry?.compactionSummary).not.toContain(chapterId)
 		expect(compactionEntry?.compactionSummary).not.toContain('traveler/coat')
 		expect(compactionEntry?.compactionSummary).not.toContain(
@@ -374,7 +374,7 @@ describe('agent-crew 零外泄合约：会话/卡片/提案 DTO 只含创作者�
 		// 提案标题回退为中文动作名而非 actionKind
 		expect(sessionGet.proposals.length).toBeGreaterThan(0)
 		expect(sessionGet.proposals[0]?.title).toBe('场景精修')
-		expect(sessionGet.proposals[0]?.summary).toContain(`第 ${chapter.seq} 章`)
+		expect(sessionGet.proposals[0]?.summary).toContain(chapter.title)
 
 		// 全量 DTO 扫描：除机器句柄白名单字段外，所有字符串零泄漏
 		const scanned = [

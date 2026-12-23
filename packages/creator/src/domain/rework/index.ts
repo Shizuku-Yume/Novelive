@@ -130,6 +130,37 @@ export function scope(p: DomainProject, i: CommandInput<'crew.rework.scope'>) {
 	}
 	return { targets, selectedIds }
 }
+/** 这些章用到的图，连同表情照着画的那张立绘；不含主视觉。 */
+function chapterImages(
+	p: DomainProject,
+	workId: string,
+	chapterIds: readonly string[],
+	characterIds?: readonly string[],
+) {
+	const assets = new Map(p.store.listAssets(workId).map((a) => [a.assetId, a]))
+	const found = new Set<string>()
+	const add = (id: string) => {
+		const asset = assets.get(id)
+		if (!asset || asset.kind === 'style' || found.has(id)) return
+		if (
+			characterIds &&
+			!(
+				['character', 'expression'].includes(asset.kind) &&
+				characterIds.includes(id.split('/')[0])
+			)
+		)
+			return
+		found.add(id)
+		if (asset.baseAssetId) add(asset.baseAssetId)
+	}
+	for (const row of p.database
+		.prepare(
+			'SELECT DISTINCT asset_id FROM chapter_asset_ref WHERE work_id=? AND chapter_id IN (SELECT value FROM json_each(?))',
+		)
+		.all(workId, JSON.stringify(chapterIds)))
+		add(String(row.asset_id))
+	return [...found]
+}
 export function preview(
 	p: DomainProject,
 	i: CommandInput<'crew.rework.preview'>,
@@ -147,6 +178,19 @@ export function preview(
 	if (!reason.trim() || !ids.length) invalid('请选择返工对象并说明原因。')
 	const frozenTargets: ReworkTarget[] = []
 	const image = actionKind.includes('redraw')
+	const repaintIds =
+		actionKind === 'repaint'
+			? chapterImages(p, workId, ids, i.characterIds).filter(
+					(id) =>
+						!i.missingOnly || p.store.getAsset(workId, id)?.status !== 'drawn',
+				)
+			: undefined
+	if (repaintIds && !repaintIds.length)
+		invalid(
+			i.missingOnly
+				? '选中的章节里没有缺图，都已经画好了。'
+				: '选中的章节里没有可以重画的图。',
+		)
 	if (image) {
 		const byChapter = actionKind === 'redraw_chapter_assets'
 		const byCharacter = actionKind === 'redraw_character_sprites'
@@ -238,7 +282,7 @@ export function preview(
 			)
 		: actionKind === 'redo_chapter'
 			? ['chapter_review', 'chapter_direct', 'chapter_paint']
-			: actionKind === 'restage_chapter'
+			: actionKind === 'restage_chapter' || repaintIds
 				? ['chapter_paint', 'chapter_inspect']
 				: actionKind === 'resynthesize_volume'
 					? ['chapter_write']
@@ -252,7 +296,12 @@ export function preview(
 		count,
 		frozenTargets,
 		impact,
-		usageRef: { images: image ? n : 0, turns: n, preserveCurrent: true },
+		usageRef: {
+			images: repaintIds?.length ?? (image ? n : 0),
+			turns: repaintIds?.length ?? n,
+			preserveCurrent: true,
+		},
+		...(repaintIds ? { repaintIds } : {}),
 	}
 	return { ...result, previewRef: digest(result) }
 }
@@ -405,6 +454,12 @@ export function queueTargets(
 	)
 		invalid('只能重试本批中明确失败的目标。')
 	const demands: ProductionDemand[] = []
+	if (!retry)
+		for (const id of plan.repaintIds ?? []) {
+			const status = p.store.getAsset(workId, id)?.status
+			if (status && status !== 'stale' && status !== 'pending')
+				p.store.updateAssetStatus(workId, id, 'stale', { bumpRevision: true })
+		}
 	for (const t of pending) {
 		const target =
 			plan.frozenTargets.find((r) => r.targetId === t.targetId) ??
@@ -414,7 +469,7 @@ export function queueTargets(
 			t.inputRef.assetId &&
 			unverifiedImageRequests(p, workId).has(t.targetId)
 		)
-			invalid('该图有尚未核实的请求。')
+			invalid('这张图还有一次绘制没有结果，请先继续制作。')
 		const d = {
 			...productionDemand(workId),
 			batchId,
@@ -440,27 +495,64 @@ export function approveBatch(p: DomainProject, proposal: ProposalRecord) {
 		.get(proposal.workId, proposal.proposalId)?.batch_id
 	if (id) return queueTargets(p, proposal.workId, String(id))
 }
-export function freezeLegacy(p: DomainProject, proposal: ProposalRecord) {
-	const kind = actions.find((a) => a === proposal.actionKind)
+/** 制片派的活算成返工清单；范围不对时在这里就报出来，不留废卡。 */
+export function planDispatch(
+	p: DomainProject,
+	{
+		workId,
+		actionKind,
+		targetKind,
+		targetId,
+		reason,
+		payload,
+	}: Pick<
+		ProposalRecord,
+		'workId' | 'actionKind' | 'targetKind' | 'targetId'
+	> & {
+		reason: string
+		payload?: {
+			affectedTargets?: string[]
+			characterIds?: string[]
+			missingOnly?: boolean
+		}
+	},
+) {
+	const kind = actions.find((a) => a === actionKind)
 	if (!kind) return
-	const { workId, targetId, proposalId } = proposal
-	const id =
-		kind === 'resynthesize_volume'
-			? (p.store.getWork(workId) ?? invalid('找不到作品。')).volumeId
-			: targetId
-	const payload = proposal.summary.payload as
-		| { affectedTargets?: string[] }
-		| undefined
 	const targets =
-		kind === 'batch_redraw' && payload?.affectedTargets?.length
-			? payload.affectedTargets
-			: [id]
-	const plan = preview(p, {
+		kind === 'resynthesize_volume'
+			? [(p.store.getWork(workId) ?? invalid('找不到作品。')).volumeId]
+			: kind === 'repaint' && targetKind === 'work'
+				? p.store
+						.listChapters(workId)
+						.filter((c) => c.published)
+						.map((c) => c.chapterId)
+				: kind === 'batch_redraw' && payload?.affectedTargets?.length
+					? payload.affectedTargets
+					: [targetId]
+	return preview(p, {
 		workId,
 		targets,
-		reason: String(proposal.summary.summary ?? proposal.summary.title),
+		reason,
 		actionKind: kind,
+		...(payload?.characterIds ? { characterIds: payload.characterIds } : {}),
+		...(payload?.missingOnly ? { missingOnly: true } : {}),
 	})
+}
+export function freezeLegacy(p: DomainProject, proposal: ProposalRecord) {
+	const { proposalId } = proposal
+	const plan = planDispatch(p, {
+		...proposal,
+		reason: String(proposal.summary.summary ?? proposal.summary.title),
+		payload: proposal.summary.payload as
+			| {
+					affectedTargets?: string[]
+					characterIds?: string[]
+					missingOnly?: boolean
+			  }
+			| undefined,
+	})
+	if (!plan) return
 	createBatch(p, plan, proposalId, proposalId)
 	p.database
 		.prepare(

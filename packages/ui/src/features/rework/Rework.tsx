@@ -522,7 +522,7 @@ function Choose({
 									error={{ message: humanizeError(candidateError).message }}
 								/>
 							)}
-							{candidatesLoading && <Spinner />}
+							{single && candidatesLoading && <Spinner />}
 							{sources.length > 0 && (
 								<>
 									<h3>{t('基于候选修改')}</h3>

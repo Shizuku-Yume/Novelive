@@ -114,6 +114,7 @@
 }
 .name {
 	min-width: 0;
+	padding: 0;
 	overflow-wrap: anywhere;
 	color: var(--color-on-surface);
 	font-size: var(--text-16);

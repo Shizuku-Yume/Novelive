@@ -446,7 +446,7 @@ for (const mode of ['normal', 'reduced'] as const) {
 							},
 						})
 						await progress(100)
-						await expect(card).toContainText('待确认')
+						await expect(card).toContainText('需要处理')
 						await expect(namedButton(card, '去处理')).toBeEnabled()
 						if (reduced) {
 							expect(

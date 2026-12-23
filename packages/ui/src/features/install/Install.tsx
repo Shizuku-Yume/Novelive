@@ -11,6 +11,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { formatBytes } from '../../format/bytes'
+import { humanizeError, localizedMessage } from '../../format/errors'
 import {
 	Button,
 	Card,
@@ -33,6 +35,7 @@ import {
 	type Item,
 	inspect,
 	onOpen,
+	openProjects,
 	pathFor,
 	pending,
 	share,
@@ -84,7 +87,7 @@ function PackageWork({
 	project: boolean
 	locked: boolean
 }) {
-	const { t } = useTranslation('install')
+	const { t, i18n } = useTranslation('install')
 	const [open, setOpen] = useState(false)
 	const stats = w.assetStats
 	const labels = {
@@ -156,7 +159,8 @@ function PackageWork({
 					<div className={s.assets}>
 						{(Object.keys(labels) as Array<keyof typeof labels>).map((key) => (
 							<p key={key}>
-								{labels[key]} {stats[key].count} · {stats[key].bytes} B
+								{labels[key]} {stats[key].count} ·{' '}
+								{formatBytes(stats[key].bytes, i18n.language)}
 							</p>
 						))}
 					</div>
@@ -185,7 +189,8 @@ export function Install({
 	back: () => void
 	go: (path: string) => void
 }) {
-	const { t } = useTranslation('install')
+	const { t, i18n } = useTranslation('install')
+	const toast = useToast()
 	const [packs, setPacks] = useState<Pack[]>([])
 	const [mode, setMode] = useState<'install' | 'project'>('install')
 	const [folder, setFolder] = useState('')
@@ -209,7 +214,17 @@ export function Install({
 			try {
 				const next: Pack[] = []
 				for (const path of new Set(paths))
-					if (path) next.push({ ...(await inspect(path)), approved: new Set() })
+					if (path) {
+						const found = await inspect(path)
+						// 特意选了新版来装，默认就更新；不想更的再取消勾选。
+						const updates = found.preview?.works.filter(
+							(w) => w.relation === 'update',
+						)
+						next.push({
+							...found,
+							approved: new Set(updates?.map((w) => w.work.workId)),
+						})
+					}
 				setPacks((prev) =>
 					replace
 						? next
@@ -229,6 +244,25 @@ export function Install({
 			void add(entries)
 		}
 	}, [busy, location.key, entries, add])
+	const openFolder = async () => {
+		const directory = await destination()
+		if (!directory) return
+		setBusy(true)
+		setError('')
+		try {
+			const { added } = await openProjects(directory)
+			toast(
+				added
+					? t('已把 {{count}} 部作品放回书库', { count: added })
+					: t('这些作品已经在书库里'),
+			)
+			go('/')
+		} catch (cause) {
+			setError(localizedMessage(cause) ?? humanizeError(cause).message)
+		} finally {
+			setBusy(false)
+		}
+	}
 	const project = mode === 'project'
 	const waiting = packs.filter((p) => p.preview && !p.done)
 	const selected = waiting.flatMap(
@@ -342,6 +376,19 @@ export function Install({
 								onFiles={(files) => void add(files.map(pathFor))}
 							/>
 							{error && <p role="alert">{error}</p>}
+							<div className={s.folder}>
+								<p className={s.dropMeta}>
+									{t('换了电脑，或者书库里少了作品？')}
+								</p>
+								<Button
+									variant="ghost"
+									icon={FolderOpen}
+									disabled={busy}
+									onClick={openFolder}
+								>
+									{t('打开工程文件夹')}
+								</Button>
+							</div>
 						</div>
 					}
 				/>
@@ -483,7 +530,7 @@ export function Install({
 							<div role="status">
 								{stages[progress.stage]}{' '}
 								{progress.bytesDone !== null
-									? `${progress.bytesDone} / ${progress.bytesTotal ?? '…'} B`
+									? `${formatBytes(progress.bytesDone, i18n.language)} / ${progress.bytesTotal ? formatBytes(progress.bytesTotal, i18n.language) : '…'}`
 									: t('{{count}} / {{total}} 个文件', {
 											count: progress.entriesDone,
 											total: progress.entriesTotal ?? '…',

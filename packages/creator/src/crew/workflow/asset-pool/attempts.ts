@@ -248,7 +248,7 @@ export async function executeAssetTask(
 					: failAttempt(
 							project,
 							a,
-							'绘制中断，请核对后再处理。',
+							'绘制中断，没有拿到结果。',
 							signal.aborted ? 'interrupted' : 'failed',
 						)
 			report(final)

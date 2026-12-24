@@ -332,6 +332,8 @@ export function buildGateLabel(
 			return chapter ? `章节「${chapter.title}」美术绘制` : '章节美术绘制'
 		case 'chapter_inspect':
 			return chapter ? `章节「${chapter.title}」美术验收` : '章节美术验收'
+		case 'chapter_publish':
+			return chapter ? `「${chapter.title}」成品` : '本章成品'
 		default:
 			return '制作步骤'
 	}
@@ -374,6 +376,8 @@ export function buildGateSummary(input: {
 			return `画师已完成${chapterPart}的美术绘制，请验收后继续。`
 		case 'chapter_inspect':
 			return `美术监修已验收${chapterPart}的美术资产，请确认后继续。`
+		case 'chapter_publish':
+			return `${chapterPart}已经做好，可以游玩。看过没问题就继续做后面的章节。`
 		default:
 			return `「${workTitle}」的「${stepLabel}」已完成，请确认后继续。`
 	}

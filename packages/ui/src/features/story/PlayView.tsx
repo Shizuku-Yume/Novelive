@@ -567,7 +567,8 @@ export function PlayView({
 						label={t('先看看，让事情继续')}
 						onClick={() => {
 							if (!play) return
-							if (!play.turn) forward()
+							// 最后一句还在出字时，点一下只是把它显示完，不算跳过我的回合。
+							if (!turn) forward()
 							else if (play.diverged || play.finished) say('')
 							else play.keepOriginal()
 						}}

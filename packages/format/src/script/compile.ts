@@ -280,6 +280,8 @@ function compileScene(
 	find: ReturnType<typeof lookup>,
 	speakers: Set<string> | undefined,
 	report: Report,
+	/** 每一句出现时台上的情形。 */
+	onLine?: (line: ScriptLine, stage: Stage) => void,
 ): CompiledScene {
 	const beats: Beat[] = []
 	let actions: CompiledAction[] = []
@@ -332,6 +334,7 @@ function compileScene(
 			}
 			continue
 		}
+		onLine?.(line, stage)
 		if (!speakers) continue
 		if (line.type === 'text' && line.speaker && !speakers.has(line.speaker)) {
 			report(
@@ -361,6 +364,32 @@ export function castAfter(scenes: readonly Scene[], assets: readonly Asset[]) {
 	for (const scene of scenes)
 		compileScene(scene, stage, find, undefined, () => {})
 	return new Set([...stage.cast.values()].map((s) => s.character))
+}
+
+/** 每一句台词出现时，说话的人在不在台上。 */
+export function speakersOnStage(
+	scenes: readonly Scene[],
+	assets: readonly Asset[],
+) {
+	const stage: Stage = { cast: new Map() }
+	const find = lookup(assets)
+	const present = new Map<ScriptLine, boolean>()
+	for (const scene of scenes)
+		compileScene(
+			scene,
+			stage,
+			find,
+			undefined,
+			() => {},
+			(line, { cast }) => {
+				if (line.type === 'text' && line.speaker)
+					present.set(
+						line,
+						[...cast.values()].some((s) => s.character === line.speaker),
+					)
+			},
+		)
+	return present
 }
 
 // Validate only the stage track, with the same cross-scene cast and background

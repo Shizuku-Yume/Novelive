@@ -11,7 +11,12 @@ import {
 import type { AssetRecord, DomainProject } from '../../../domain/project'
 import { readChapterScripts } from '../../../domain/script'
 import { buildWriterDraftContext } from '../../roles'
-import { mentions, type WriterConfigSnapshot } from '../../tools'
+import {
+	mentions,
+	type WriterConfigSnapshot,
+	withDrawnGuests,
+	wornOutfit,
+} from '../../tools'
 import type { AssetPoolTask } from '../asset-pool'
 
 // 流程步骤的派发资料：成员要用的原文、剧本和设定由程序备好，不让模型自己逐页去翻。
@@ -69,7 +74,8 @@ export async function reviewBrief(
 	)
 }
 
-function characterText(c: Character) {
+function characterText(c: Character, outfitId?: string) {
+	const worn = c.costumes?.find((x) => x.id === outfitId)
 	const { appearance } = c
 	const colors = appearance?.keyColors
 	return [
@@ -78,8 +84,11 @@ function characterText(c: Character) {
 		appearance?.anchorFeatures?.length &&
 			`  视觉锚点：${appearance.anchorFeatures.join('、')}`,
 		colors &&
-			`  主色：发 ${colors.hair}、瞳 ${colors.eyes}、服饰 ${colors.clothing}`,
-		c.costumes?.length &&
+			`  主色：发 ${colors.hair}、瞳 ${colors.eyes}${worn ? '' : `、服饰 ${colors.clothing}`}`,
+		worn &&
+			`  这张图里穿：${worn.id}（${worn.description}）。外貌和锚点里提到的别的衣着饰物属于其他时期，不算。`,
+		!worn &&
+			c.costumes?.length &&
 			`  造型：${c.costumes.map((x) => `${x.id}（${x.description}）`).join('；')}`,
 	]
 		.filter(Boolean)
@@ -104,20 +113,23 @@ const styleText = (bible: ResolvedBible) =>
 export async function assetBrief(
 	project: DomainProject,
 	{ workId, volumeId }: { workId: string; volumeId: string },
-	task: Pick<AssetPoolTask, 'assetId' | 'promptSummary' | 'depicts'>,
+	task: Pick<
+		AssetPoolTask,
+		'assetId' | 'promptSummary' | 'depicts' | 'metadata'
+	>,
 ) {
 	const bible = await resolveInheritedBible(project, {
 		level: 'work',
 		volumeId,
 		workId,
 	})
-	const head = task.assetId.split('/')[0]
+	const [head, look] = task.assetId.split('/')
 	const text = task.promptSummary ?? ''
 	const shown = (entry: { id: string; name: string; aliases?: string[] }) =>
 		entry.id === head || text.includes(entry.id) || mentions(entry, text)
 	const listed = task.depicts?.characters
-	const people = bible.character.filter((c) =>
-		listed ? listed.includes(c.id) : shown(c),
+	const people = withDrawnGuests(project, workId, bible.character).filter(
+		(c) => (listed ? listed.includes(c.id) : shown(c)),
 	)
 	const places = bible.location.filter(
 		(l) => l.id === task.depicts?.location || shown(l),
@@ -125,7 +137,7 @@ export async function assetBrief(
 	return join(
 		styleText(bible),
 		people.length + places.length > 0 &&
-			`### 相关设定\n${[...people.map(characterText), ...places.map(locationText)].join('\n')}`,
+			`### 相关设定\n${[...people.map((c) => characterText(c, c.id === head ? look : wornOutfit(task.metadata, c.id))), ...places.map(locationText)].join('\n')}`,
 	)
 }
 
@@ -186,7 +198,7 @@ export async function mainVisualBrief(
 		styleText(bible),
 		skeleton?.overview && `### 本卷概要\n${skeleton.overview}`,
 		bible.character.length > 0 &&
-			`### 主要角色\n${(majors.length ? majors : bible.character).map(characterText).join('\n')}`,
+			`### 主要角色\n${(majors.length ? majors : bible.character).map((c) => characterText(c)).join('\n')}`,
 		bible.location.length > 0 &&
 			`### 主要地点\n${bible.location.map(locationText).join('\n')}`,
 	)
@@ -260,7 +272,7 @@ export async function directBrief(project: DomainProject, ref: ChapterRef) {
 		known.set(asset.assetId, asset)
 	return join(
 		bible.character.length > 0 &&
-			`### 角色\n${bible.character.map(characterText).join('\n')}`,
+			`### 角色\n${bible.character.map((c) => characterText(c)).join('\n')}`,
 		bible.location.length > 0 &&
 			`### 地点\n${bible.location.map(locationText).join('\n')}`,
 		known.size > 0

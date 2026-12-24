@@ -1,5 +1,10 @@
 import type { ChapterRef } from '@novelive/format/model'
-import { castAfter, type Scene } from '@novelive/format/script'
+import {
+	castAfter,
+	type Scene,
+	type ScriptLine,
+	speakersOnStage,
+} from '@novelive/format/script'
 import { resolveInheritedAssetRegistry } from '../../../domain/assets'
 import { resolveInheritedBible } from '../../../domain/bible'
 import type { DomainProject } from '../../../domain/project'
@@ -9,6 +14,7 @@ const advice = {
 	flat: '台词不少，却始终是常态。情绪有起伏就补上表情；确实平淡可以不改。',
 	unseen:
 		'有好几句台词，却没有上台。给他登记立绘并 show 出来；只闻其声的不用改。',
+	away: '说话时不在台上（换地点会清场，之后要重新 show）。在他开口前 show 出来；只闻其声的不用改。',
 	idle: '从上一场留在台上，没有台词也没有动作。剧情里已经离开的，在开头补一条 hide；还在场就不用改。',
 	reverted:
 		'一开场又换回了先前的衣服，可上一场结尾已经换掉了。剧情里没有换回去的话，这一场接着穿上一场的造型。',
@@ -25,7 +31,9 @@ export function stagingDoubts(
 	castAtEnd: ReadonlySet<string>,
 	/** 本章开过口的人；知道时，全章没台词却上台的人也算可疑。 */
 	heard?: ReadonlySet<string>,
-): { doubt: Doubt; id: string }[] {
+	/** 每句台词出现时说话人在不在台上。 */
+	present?: ReadonlyMap<ScriptLine, boolean>,
+): { doubt: Doubt; id: string; at?: string }[] {
 	const spoken = new Map<string, number>()
 	for (const id of speakersOf(scene)) spoken.set(id, (spoken.get(id) ?? 0) + 1)
 	const directed = new Set<string>()
@@ -41,11 +49,33 @@ export function stagingDoubts(
 		if (expression && expression !== 'neutral') expressive.add(character)
 	}
 	const onStage = new Set([...directed, ...castAtEnd])
+	const away = Map.groupBy(
+		scene.lines.flatMap((line) =>
+			line.type === 'text' &&
+			line.speaker &&
+			onStage.has(line.speaker) &&
+			present?.get(line) === false
+				? [{ id: line.speaker, line: line.id }]
+				: [],
+		),
+		({ id }) => id,
+	)
 	const offStage = [...spoken].filter(([id]) => !onStage.has(id))
 	return [
 		...[...spoken].flatMap(([id, count]) =>
-			count >= 6 && onStage.has(id) && !expressive.has(id)
+			count - (away.get(id)?.length ?? 0) >= 6 &&
+			onStage.has(id) &&
+			!expressive.has(id)
 				? { doubt: 'flat' as const, id }
+				: [],
+		),
+		...[...away].flatMap(([id, lines]) =>
+			lines.length >= 3
+				? {
+						doubt: 'away' as const,
+						id,
+						at: `从 #${lines[0].line} 起有 ${lines.length} 句`,
+					}
 				: [],
 		),
 		...offStage.flatMap(([id, count]) =>
@@ -103,8 +133,8 @@ export const stagingAdvice = (
 	scene: Scene,
 ) =>
 	doubts.map(
-		({ doubt, id }) =>
-			`${nameIn(id, characters, [scene])} 在本场${advice[doubt]}`,
+		({ doubt, id, at = '' }) =>
+			`${nameIn(id, characters, [scene])} 在本场${at}${advice[doubt]}`,
 	)
 
 /** 整章排完后汇总可疑处，同一个人的几场并成一条；没有就不用再看。 */
@@ -140,10 +170,15 @@ export async function chapterStagingReview(
 	]
 	const heard = new Set(scenes.flatMap(speakersOf))
 	const reverted = revertedOutfits(scenes)
-	const found = scenes.flatMap((scene, i) =>
-		stagingDoubts(scene, castAfter(scenes.slice(0, i + 1), assets), heard).map(
-			(d) => ({ ...d, title: scene.title }),
-		),
+	const present = speakersOnStage(scenes, assets)
+	const found: { doubt: Doubt; id: string; title: string }[] = scenes.flatMap(
+		(scene, i) =>
+			stagingDoubts(
+				scene,
+				castAfter(scenes.slice(0, i + 1), assets),
+				heard,
+				present,
+			).map((d) => ({ ...d, title: scene.title })),
 	)
 	found.push(...reverted)
 	return [

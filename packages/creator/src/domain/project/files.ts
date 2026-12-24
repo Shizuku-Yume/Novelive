@@ -64,6 +64,8 @@ export async function writeProjectFileAtomic(
 	try {
 		await writeFile(temporary, value, {
 			flag: 'wx',
+			// 数据库已落盘而文件还在缓存里时断电，会留下空文件。
+			flush: true,
 			signal: options?.signal,
 		})
 		options?.signal?.throwIfAborted()

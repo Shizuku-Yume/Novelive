@@ -180,6 +180,7 @@ it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试
 					'bible_search',
 					'script_read_chapter',
 					'script_read_context',
+					'script_search',
 					'rules_list',
 					'writer_config_read',
 					'crew_delegate',

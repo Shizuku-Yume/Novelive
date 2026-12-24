@@ -226,6 +226,29 @@ export async function executeAssetTask(
 			: undefined,
 	}
 	let result: AssetPoolTaskResult
+	// 途中这张图已经换上正式版本（监修选了另一张，或创作者自己换的）：缺口已补上。
+	const alreadyDrawn = () => {
+		const asset = project.store.getAsset(workId, assetId)
+		return (
+			current &&
+			frozen.usage !== 'choose_outfit' &&
+			asset?.status === 'drawn' &&
+			asset.currentContent &&
+			asset.revision > (frozen.assetRevision ?? 0) &&
+			// 章节、画风、基准图都没变，变的只有这张图自己。
+			attemptIsCurrent(project, {
+				...current,
+				input: { ...current.input, assetRevision: asset.revision },
+			})
+		)
+	}
+	const drawn: AssetPoolTaskResult = {
+		assetId,
+		kind: task.kind,
+		status: 'approved',
+		attempts: 1,
+		needsAttention: false,
+	}
 	try {
 		result = await executeImage(
 			{ ...context, signal },
@@ -235,8 +258,11 @@ export async function executeAssetTask(
 			assetLabel,
 			hooks,
 		)
+		if (result.status === 'needs_attention' && alreadyDrawn())
+			result = { ...result, ...drawn }
 	} catch (error) {
-		if (current) {
+		if (current && !context.signal?.aborted && alreadyDrawn()) result = drawn
+		else if (current) {
 			const a = getAttempt(project, workId, current.attemptId)
 			const stale = !attemptIsCurrent(project, a)
 			const final = context.signal?.aborted
@@ -262,8 +288,8 @@ export async function executeAssetTask(
 					needsAttention: true,
 					lastFeedback: final.error ?? undefined,
 				}
-		}
-		throw error
+			throw error
+		} else throw error
 	}
 	if (!current) return result
 	const a = getAttempt(project, workId, current.attemptId)

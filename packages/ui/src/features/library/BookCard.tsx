@@ -177,6 +177,13 @@ export function BookCard({
 			.join(' · ')
 	const numbered = !data?.chapters.some((c) => chapterPrefix.test(c.title))
 	const doneCount = 'version' in book ? book.playableCount : book.published
+	const producing =
+		!multi &&
+		!('version' in book) &&
+		!book.reviewPending &&
+		(doneCount < book.chapters ||
+			entry?.state === 'needs_attention' ||
+			entry?.state === 'waiting_confirm')
 	useEffect(() => {
 		if (!open) return
 		let active = true
@@ -304,23 +311,20 @@ export function BookCard({
 							{t('简介与目录')}
 						</Button>
 					)}
-					{!multi &&
-						!('version' in book) &&
-						!book.reviewPending &&
-						doneCount < book.chapters && (
-							<Button
-								variant="ghost"
-								size="sm"
-								icon={Clapperboard}
-								onClick={() => {
-									select()
-									navigate('/studio')
-								}}
-							>
-								{t('去制作台')}
-							</Button>
-						)}
-					{!multi && doneCount > 0 && (
+					{producing && (
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={Clapperboard}
+							onClick={() => {
+								select()
+								navigate('/studio')
+							}}
+						>
+							{t('去制作台')}
+						</Button>
+					)}
+					{!multi && !producing && doneCount > 0 && (
 						<StoryLink
 							workId={book.workId}
 							version={'version' in book ? book.version : undefined}

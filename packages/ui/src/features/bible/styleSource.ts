@@ -36,10 +36,6 @@ export function styleSource(
 		(!style.references?.length && hasOriginals ? 'illustration' : undefined)
 	return {
 		label: t('参考来源'),
-		text: kind
-			? (kind === 'library' && chosen) || origins[kind]
-			: [level, !style.references?.length && t('未记录来源类型')]
-					.filter(Boolean)
-					.join(' · '),
+		text: kind ? (kind === 'library' && chosen) || origins[kind] : level,
 	}
 }

@@ -355,7 +355,6 @@ describe('Task 48 real-run contract fixes', () => {
 		)
 
 		const badCases = [
-			{ assetId: WORK_ID, kind: 'main-visual' },
 			{ assetId: 'jiang_xiaoman_base', kind: 'character' },
 			{ assetId: 'cangbo_workshop_day', kind: 'location' },
 			{ assetId: 'ch0001_cg_bamboo_tube', kind: 'cg', chapterId: CHAPTER_ID },
@@ -377,6 +376,19 @@ describe('Task 48 real-run contract fixes', () => {
 		}
 		expect(renderCalls).toBe(0)
 		expect(project.store.listAssets(WORK_ID)).toHaveLength(0)
+
+		// 一部作品只有一张主视觉：编号写成别的也落在同一份素材上。
+		const visual = await painter.exec('art_paint', {
+			assetId: 'main-visual',
+			kind: 'main-visual',
+			subject: '江小满在作坊中站立',
+			pose: '正面自然站立',
+			mood: '温暖静谧',
+		})
+		expect(visual.isError).not.toBe(true)
+		expect(project.store.listAssets(WORK_ID).map((a) => a.assetId)).toEqual([
+			'main_visual',
+		])
 	})
 
 	it('art_paint derives characterId/outfitId/locationId metadata when omitted, adopts cleanly, registers in assets.json, and passes visual reviewGate', async () => {
@@ -1110,7 +1122,6 @@ describe('Task 48 real-run contract fixes', () => {
 									failedChecks: ['anchors'],
 									feedback:
 										'江小满设定为齐耳短发扎靛蓝布带，候选图画成长辫，请改为齐耳短发并体现十指青黛色。',
-									retriesExhausted: false,
 								})
 							: await supervisor.exec('art_inspect', {
 									assetId: 'main_visual',
@@ -1254,7 +1265,6 @@ describe('Task 48 real-run contract fixes', () => {
 								styleItems: PASS_STYLE_ITEMS,
 								failedChecks: ['anchors'],
 								feedback: `第 ${supervisorCall} 轮仍缺少齐耳短发与青黛色手指锚点。`,
-								retriesExhausted: false,
 							})
 							project.store.appendSessionEntry({
 								sessionId: input.session.sessionId,
@@ -1564,7 +1574,6 @@ describe('71 首章主要角色造型', () => {
 								styleItems: PASS_STYLE_ITEMS,
 								failedChecks: ['anchors'],
 								feedback: '发色偏浅，请加深。',
-								retriesExhausted: false,
 							})
 						: offlineOutfitTurn(n, raw)
 				},

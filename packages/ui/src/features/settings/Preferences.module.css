@@ -83,6 +83,13 @@
 	font-size: var(--text-14);
 	font-weight: 500;
 }
+.settingName {
+	word-break: keep-all;
+	overflow-wrap: normal;
+}
+.settingRow > .grow {
+	min-width: min-content;
+}
 .settingIcon {
 	color: var(--color-on-surface-variant);
 	flex: none;

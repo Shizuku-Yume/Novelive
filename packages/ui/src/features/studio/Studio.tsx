@@ -51,6 +51,7 @@ import {
 import { ChapterChain } from './ChapterChain'
 import s from './Studio.module.css'
 import { type Destination, StudioDialog } from './StudioDialog'
+import { useCrewRoles } from './useCrewRoles'
 
 export const studioRoute = {
 	path: '/studio',
@@ -92,6 +93,9 @@ function BoardPage({
 	const { t } = useTranslation('studio')
 	const { open } = useSessions()
 	const go = useNavigate()
+	const reading = useCrewRoles(workId)?.roles?.find(
+		({ role }) => role === 'archivist',
+	)?.reading
 	const [data, setData] = useState<Board>()
 	const [error, setError] = useState<HumanizedError>()
 	const [loadError, setLoadError] = useState<HumanizedError>()
@@ -109,21 +113,6 @@ function BoardPage({
 	const [filter, setFilter] = useState('all')
 	const [dialog, setDialog] = useState<Destination>()
 	const refresh = useCallback(() => setVersion((n) => n + 1), [])
-	useEffect(() => {
-		if (!data) return
-		const { overview } = data
-		if (
-			work.published !== overview.totals.published ||
-			work.chapters !== overview.totals.total ||
-			work.title !== overview.title
-		)
-			onSelectWork({
-				...work,
-				published: overview.totals.published,
-				chapters: overview.totals.total,
-				title: overview.title,
-			})
-	}, [data, work, onSelectWork])
 	const producer = useCallback(
 		() => open({ workId, role: 'producer', page: { workId, view: 'studio' } }),
 		[workId, open],
@@ -704,6 +693,8 @@ function BoardPage({
 						{preparing && (
 							<p className={s.preparation}>
 								{t('准备中')} · {stageLabels[preparing.stepId]}
+								{reading &&
+									` · ${t('通读原文 {{done}} / {{total}} 章', reading)}`}
 							</p>
 						)}
 						<div className={s.chapters}>
@@ -758,7 +749,9 @@ function BoardPage({
 													? t('已中断')
 													: redrawing && row.status === 'needs_attention'
 														? t('制作中')
-														: states[row.status],
+														: row.status === 'illustrating' && row.paint.total
+															? `${states.illustrating} ${row.paint.done} / ${row.paint.total}`
+															: states[row.status],
 											statusTone:
 												stopped && cut.has(row.chapterId)
 													? 'danger'

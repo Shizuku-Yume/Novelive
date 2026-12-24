@@ -284,6 +284,18 @@ export class ConcurrentAssetPool {
 				})
 			}
 
+			// 事件图照着人物立绘画：同批里还没画好的立绘先等一等，画没画成都接着画。
+			if (task.kind === 'cg' && task.depicts?.characters?.length)
+				await Promise.all(
+					tasks
+						.filter(
+							({ assetId, baseAssetId }) =>
+								!baseAssetId &&
+								task.depicts?.characters?.includes(assetId.split('/')[0]),
+						)
+						.map(({ assetId }) => deferredByAssetId.get(assetId)?.promise),
+				)
+
 			// 基准图定稿后，它的差分一起画；画的途中换了基准图，采用时会判过期。
 			return runInPool(task, assetLabel).then(settle)
 		}

@@ -315,7 +315,7 @@ export async function prepareWriterExecution(
 			})
 		})
 		const preparationPrompt = [
-			`请为「${chapter.title}」（${chapter.chapterId}）备料，输出带段落出处的工作笔记，供你接着写剧本用。本章原文、已揭示设定与上一章结尾都已附在下面，不用重读；只在需要核对其他章节时才调用工具。笔记只记写作时容易出错的地方：分场思路、说话人与称呼、伏笔和跨章呼应、容易误译的术语，不要复述剧情。`,
+			`请为「${chapter.title}」（${chapter.chapterId}）备料，输出带段落出处的工作笔记，供你接着写剧本用。本章原文、已揭示设定与上一章结尾都已附在下面，不用重读；角色规则和文风配置也已经生效，不用查。只在需要核对其他章节时才调用工具：前文某句话、某个词当时怎么写的，用 script_search 查，不必读整章。笔记只记写作时容易出错的地方：分场思路、说话人与称呼、伏笔和跨章呼应、容易误译的术语，不要复述剧情。`,
 			draft.source,
 			draft.bible,
 			draft.context,
@@ -420,6 +420,7 @@ const revisionTools = [
 	'bible_read',
 	'bible_search',
 	'script_read_chapter',
+	'script_search',
 ] as const
 
 /** 按意见改现稿里的句子，不重新备料，也不重写整章。返回改后的版本与编剧的说明。 */

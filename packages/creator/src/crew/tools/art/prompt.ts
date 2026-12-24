@@ -67,12 +67,16 @@ export function buildAppearanceLock(character: Character): string {
 	return [base, anchors].filter(Boolean).join(' ')
 }
 
-export function buildColorLock(character: Character): string {
+export function buildColorLock(
+	character: Character,
+	/** 有单独的造型时，衣服颜色听造型的。 */
+	withClothing = true,
+): string {
 	const color = character.appearance?.keyColors
 	if (!color) {
 		return ''
 	}
-	return [color.hair, color.eyes, color.clothing]
+	return [color.hair, color.eyes, ...(withClothing ? [color.clothing] : [])]
 		.filter((value) => value && !/未明确|未知|不明|未提及/.test(value))
 		.join(', ')
 }
@@ -81,6 +85,7 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 	const firstReference = input.firstReference ?? 1
 	const characters = input.characters ?? []
 	const keep = input.keep ?? []
+	const outfit = input.outfit?.trim()
 	const spriteLight = input.kind === 'character' || input.kind === 'expression'
 	const slotParts = [
 		stripNegativePhrasing(input.slots.subject),
@@ -107,6 +112,8 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 		return [
 			`Edit Image ${base}. Change only this: ${input.change.trim()}`,
 			...others,
+			input.references.some(({ role }) => role === 'identity') &&
+				'The design references only show how each person looks, for the change above; take nothing else from them.',
 			feedback,
 			`Everything else stays exactly as it is in Image ${base}: the same faces, hairstyles, clothing, accessories, pose, position, scale, framing, colors, shading and linework${spriteLight ? ', and the same transparent background' : ''}. Do not add or remove anything else.`,
 		]
@@ -118,7 +125,7 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 		const cue =
 			stripNegativePhrasing(input.slots.expressionCue ?? '') ||
 			input.description
-		const preservation = [input.characterDescriptionFallback, ...keep]
+		const preservation = [outfit || input.characterDescriptionFallback, ...keep]
 			.filter(Boolean)
 			.join('；')
 		return [
@@ -157,10 +164,26 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 		const locked = buildAppearanceLock(character)
 		return locked ? [`${character.name}: ${locked}`] : []
 	})
+	for (const { name, look } of input.worn ?? [])
+		appearance.push(
+			`In this scene ${name} wears: ${look}. Garments, headwear and accessories mentioned elsewhere that are not part of this look belong to another time and are absent here.`,
+		)
+	// 外貌里常混着别的时期的穿戴（成佛前的石猴也写着金箍），要说清听谁的。
+	if (outfit && input.kind === 'character')
+		appearance.push(
+			`This drawing shows one specific look: ${outfit}. It decides everything worn; garments, headwear and accessories mentioned elsewhere that are not part of this look belong to another time and are absent here. Face, hair, fur and build stay as described.`,
+		)
+	else if (identity && appearance.length)
+		appearance.push(
+			'Clothing and accessories follow each design reference wherever these words differ.',
+		)
 	const colors =
 		input.kind === 'character' || input.kind === 'cg'
 			? characters.flatMap((character) => {
-					const locked = buildColorLock(character)
+					const locked = buildColorLock(
+						character,
+						!outfit && !input.worn?.some((w) => w.name === character.name),
+					)
 					return locked
 						? [
 								`${character.name}: ${locked}. These colors come from the description, not from the style references; in a monochrome style, show them as tones.`,
@@ -174,7 +197,7 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 					(characters[0]?.stature ?? 1) < 0.5
 						? 'Center the whole body of this small character, from the top of the head to the feet or tail; nothing is cut by any edge.'
 						: 'Center the character from the top of the head to above the knees, with the legs cut by the bottom edge above the knees.'
-				} ${ART_SPRITE_MARGINS} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
+				} The face and eyes are turned to the viewer and the body at most slightly to one side, so the same picture works on either side of the stage. ${ART_SPRITE_MARGINS} Use a transparent background without a floor or shadow. Match semitransparent edges to adjacent clothing or skin.`
 			: input.kind === 'variant'
 				? `Keep everything else aligned to Image ${firstReference}: ${keep.join('；')}.`
 				: `Keep the subject in the central 4:3 safe area of the 16:9 canvas; extend only the surroundings to the left and right. The scene fills the canvas to every edge like a film frame; page borders, corner flowers, emblems and lettering on reference pages belong to the print layout and stay out.${input.kind === 'location' ? ' Show an empty scene without people.' : ''}`
@@ -194,7 +217,7 @@ export function compileArtPrompt(input: ArtPromptInput): string {
 			content,
 			...(input.kind === 'character' ? [ART_SPRITE_LIGHTING] : []),
 			feedback,
-			input.characterDescriptionFallback,
+			characters.length ? undefined : input.characterDescriptionFallback,
 			...appearance,
 			framing,
 		]

@@ -89,16 +89,23 @@ export async function defaultPaintAsset(
 
 	const versions = listAssetCandidates(project, workId, input.task.assetId)
 	// 绘制已经落盘、监修尚未完成时，恢复同一候选，不重复发图像请求。
-	if (
-		input.attempt === 1 &&
-		!input.fresh &&
-		input.task.metadata?.initialVisual === true
-	) {
+	if (input.attempt === 1 && !input.fresh) {
 		const asset = project.store.getAsset(workId, input.task.assetId)
 		const style = primaryStyle(project, workId)?.currentContent
+		const base =
+			input.task.baseAssetId &&
+			project.store.getAsset(workId, input.task.baseAssetId)?.currentContent
+		// 只认流程为同一画面要求画的那张；对话里另画的由创作者定，点了重试的就真的重画。
+		const asked = project.database.prepare(
+			"SELECT 1 FROM asset_attempt WHERE work_id=? AND candidate_id=? AND json_extract(input_ref,'$.description')=?",
+		)
 		const candidate = versions.find(
 			(c) =>
 				c.state === 'pending' &&
+				(input.task.metadata?.initialVisual === true ||
+					(!input.task.requestedAttemptId &&
+						asked.get(workId, c.candidateId, input.task.promptSummary ?? '') &&
+						(!base || c.baseRef?.contentId === base.contentId))) &&
 				c.targetRevision === asset?.revision &&
 				c.styleRef?.contentId === style?.contentId &&
 				!c.inspectionSummary,

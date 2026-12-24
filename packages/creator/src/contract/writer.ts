@@ -20,6 +20,7 @@ export const writerPreparationTools = [
 	'bible_search',
 	'script_read_chapter',
 	'script_read_context',
+	'script_search',
 	'rules_list',
 	'writer_config_read',
 	'crew_delegate',

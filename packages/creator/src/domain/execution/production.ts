@@ -393,13 +393,23 @@ export function queueEntry(
 	const unknown = requests.some(
 		({ ref, row }) => row.state === 'unknown' && ref.requestKind !== 'text',
 	)
+	// 收工时留下的「需要处理」：图后来都补上、章节都发布了，就算完成。
+	const attention =
+		s.status === 'needs_attention' &&
+		Boolean(
+			project.database
+				.prepare(`SELECT 1 FROM chapter WHERE work_id=:id AND participates_in_adaptation=1
+				AND (published=0 OR status='needs_attention')
+				UNION ALL SELECT 1 FROM crew_item WHERE work_id=:id AND status='open' LIMIT 1`)
+				.get({ id: workId }),
+		)
 	const state = s.manualStop
 		? 'paused'
 		: active
 			? 'running'
 			: eligible || (preempted && !s.resumeRequired)
 				? 'queued'
-				: s.resumeRequired || unknown || s.status === 'needs_attention'
+				: s.resumeRequired || unknown || attention
 					? 'needs_attention'
 					: blockingItemIds.length || s.status === 'waiting_confirm'
 						? 'waiting_confirm'
@@ -410,7 +420,9 @@ export function queueEntry(
 			? '有画面没拿到结果，继续制作会重新画。'
 			: s.resumeRequired
 				? (s.reason ?? '制作中断，请继续制作。')
-				: reason
+				: s.status === 'needs_attention' && !attention
+					? undefined
+					: reason
 	return {
 		workId,
 		title: s.title,

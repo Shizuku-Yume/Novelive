@@ -49,5 +49,52 @@ it('表情以基准的轮廓为准：画外杂线清掉，稍微画小画偏放�
 	expect(await check(await figure([40, 100, 120, 200]), base)).toMatchObject({
 		ok: false,
 		issue: expect.stringContaining('对不上'),
+		usable: false,
 	})
+	// 轮廓鼓出来一圈：先要求重画，次数用完还能用。
+	expect(
+		await check(
+			await figure([60, 40, 80, 60], [30, 100, 140, 200], [170, 180, 28, 120]),
+			person,
+		),
+	).toMatchObject({ ok: false, usable: true })
+})
+
+it('腿平切在半空的立绘落到底边；带脚的全身像原样保留', async () => {
+	const bottomGap = async (...boxes: [number, number, number, number][]) => {
+		const checked = await runDeterministicImageChecks(
+			await figure(...boxes),
+			size,
+			{ transparent: true },
+		)
+		if (!checked.ok) throw new Error(checked.issue)
+		const { info } = await sharp(checked.png).trim().toBuffer({
+			resolveWithObject: true,
+		})
+		return size.height + (info.trimOffsetTop ?? 0) - info.height
+	}
+	expect(await bottomGap([60, 40, 80, 230])).toBe(0)
+	expect(await bottomGap([60, 40, 80, 200], [90, 240, 20, 30])).toBe(30)
+})
+
+it('画上去的棋盘格要退回，刀剑反光那样的细纹不算', async () => {
+	const board = async (cell: number) => {
+		const data = Buffer.alloc(size.width * size.height * 4)
+		for (let y = 0; y < size.height; y++)
+			for (let x = 0; x < 120; x++) {
+				const at = (y * size.width + x) * 4
+				const light = (Math.floor(x / cell) + Math.floor(y / cell)) % 2
+				data.fill(light ? 255 : 200, at, at + 3)
+				data[at + 3] = 255
+			}
+		const input = await sharp(data, { raw: { ...size, channels: 4 } })
+			.png()
+			.toBuffer()
+		const result = await runDeterministicImageChecks(input, size, {
+			transparent: true,
+		})
+		return result.ok ? '' : result.issue
+	}
+	expect(await board(12)).toContain('棋盘格')
+	expect(await board(4)).not.toContain('棋盘格')
 })

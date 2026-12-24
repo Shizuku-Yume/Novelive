@@ -15,7 +15,17 @@ import { queuedInputId, rewriteMessage } from './session'
 import { persistCompactionEntry, storedMessageSeq } from './session-store'
 import { producerState, workIndex } from './work-state'
 
-const CHARS_PER_TOKEN = 2.5
+// 汉字、假名、谚文一个字就要一个多 token，和西文放在一起按字符平均会低估好几倍。
+const CJK =
+	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/gu
+const TOKENS_PER_CJK = 1.3
+const CHARS_PER_TOKEN = 3
+
+function textTokens(text: string) {
+	const wide = text.match(CJK)?.length ?? 0
+	return wide * TOKENS_PER_CJK + (text.length - wide) / CHARS_PER_TOKEN
+}
+
 const IMAGE_TOKENS_ESTIMATE = 1000
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
 const DEFAULT_SOFT_CLEANUP_RATIO = 0.65
@@ -64,16 +74,16 @@ export interface WriterFinishTurnOptions {
 }
 
 function countMessageBlocks(message: AgentMessage): {
-	chars: number
+	tokens: number
 	images: number
 } {
-	let chars = 0
+	let tokens = 0
 	let images = 0
 	const record = message as unknown as Record<string, unknown>
 	const content = record.content
 
 	if (typeof content === 'string') {
-		chars += content.length
+		tokens += textTokens(content)
 	} else if (Array.isArray(content)) {
 		for (const block of content) {
 			if (!block || typeof block !== 'object') continue
@@ -81,20 +91,20 @@ function countMessageBlocks(message: AgentMessage): {
 			switch (typed.type) {
 				case 'text':
 					if (typeof typed.text === 'string') {
-						chars += typed.text.length
+						tokens += textTokens(typed.text)
 					}
 					break
 				case 'thinking':
 					if (typeof typed.thinking === 'string') {
-						chars += typed.thinking.length
+						tokens += textTokens(typed.thinking)
 					}
 					break
 				case 'toolCall':
 					if (typeof typed.name === 'string') {
-						chars += typed.name.length
+						tokens += textTokens(typed.name)
 					}
 					if (typed.arguments !== undefined) {
-						chars += JSON.stringify(typed.arguments).length
+						tokens += textTokens(JSON.stringify(typed.arguments))
 					}
 					break
 				case 'image':
@@ -107,26 +117,23 @@ function countMessageBlocks(message: AgentMessage): {
 	if (message.role === 'system' && message.sections) {
 		for (const value of Object.values(message.sections)) {
 			if (typeof value === 'string') {
-				chars += value.length
+				tokens += textTokens(value)
 			}
 		}
 	}
 
-	return { chars, images }
+	return { tokens, images }
 }
 
 function estimateTokensFromMessages(messages: readonly AgentMessage[]): number {
-	let totalChars = 0
+	let total = 0
 	let totalImages = 0
 	for (const message of messages) {
 		const counts = countMessageBlocks(message)
-		totalChars += counts.chars
+		total += counts.tokens
 		totalImages += counts.images
 	}
-	return (
-		Math.ceil(totalChars / CHARS_PER_TOKEN) +
-		totalImages * IMAGE_TOKENS_ESTIMATE
-	)
+	return Math.ceil(total) + totalImages * IMAGE_TOKENS_ESTIMATE
 }
 
 function escapeRegExp(value: string): string {
@@ -263,10 +270,33 @@ function appendState(
 	])
 }
 
-function stubOldToolResults(
-	convo: AgentMessage[],
+/**
+ * pi 按最近一次回复记下的用量算还能输出多少。前面的内容归档以后那个数偏大，
+ * 会把输出额度压到一个 token，改按现存内容估算。
+ */
+export function anchorUsage<T extends AgentMessage>(messages: T[]): T[] {
+	const index = messages.findLastIndex((m) => m.role === 'assistant')
+	const last = messages[index]
+	if (last?.role !== 'assistant') return messages
+	const totalTokens = estimateTokensFromMessages(messages.slice(0, index + 1))
+	if (last.usage.totalTokens <= totalTokens) return messages
+	return messages.with(index, {
+		...last,
+		usage: {
+			...last.usage,
+			input: totalTokens,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens,
+		},
+	})
+}
+
+export function stubOldToolResults<T extends AgentMessage>(
+	convo: T[],
 	keepRecent: number,
-	stubThresholdChars: number,
+	stubThresholdChars = DEFAULT_TOOL_STUB_THRESHOLD_CHARS,
 ): AgentMessage[] {
 	const cutoff = Math.max(0, convo.length - keepRecent)
 	return convo.map((msg, idx) => {
@@ -521,7 +551,18 @@ export function createRoleContextTransform(
 		// 3. Tier 1: Soft cleanup of older verbose tool results.
 		if (estimateTokensFromMessages(working) > softTokens) {
 			convo = stubOldToolResults(convo, keepRecent, stubThresholdChars)
-			working = [...leadingSystem, ...convo]
+			working = anchorUsage([...leadingSystem, ...convo])
+		}
+
+		// 单个结果就占去大半时（长卷核读汇总），模型读过一遍就归档，留出写的余地。
+		if (estimateTokensFromMessages(working) > hardTokens) {
+			const answered = convo.findLastIndex((m) => m.role === 'assistant')
+			convo = stubOldToolResults(
+				convo,
+				Math.min(keepRecent, convo.length - answered),
+				stubThresholdChars,
+			)
+			working = anchorUsage([...leadingSystem, ...convo])
 		}
 
 		// 4. Tier 2: Hard compaction when still above compaction ratio.
@@ -567,7 +608,11 @@ export function createRoleContextTransform(
 					],
 					timestamp: Date.now(),
 				}
-				working = [...leadingSystem, summaryUserMessage, ...tailMessages]
+				working = anchorUsage([
+					...leadingSystem,
+					summaryUserMessage,
+					...tailMessages,
+				])
 			}
 		}
 

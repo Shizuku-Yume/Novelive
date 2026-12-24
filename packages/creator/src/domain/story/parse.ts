@@ -32,6 +32,14 @@ function find({ cast }: StoryVocabulary, label: string) {
 	)
 }
 
+/** 之前就叫得出的名字：提到它的台词早已不在这次发来的记录里，也不能退回初见的叫法。 */
+export function recall(v: StoryVocabulary, names: readonly string[]) {
+	for (const name of names) {
+		const known = find(v, name)
+		if (known?.alias) known.alias = name
+	}
+}
+
 /** 台词里报出名字以后，名牌和旁白都改用它：真名谁说都算，化名要本人说。 */
 export function introduce(v: StoryVocabulary, beat: StoryBeat) {
 	if (!beat.name && !beat.me) return

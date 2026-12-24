@@ -33,7 +33,7 @@ import { toSessionSummaryDto, toWorkflowPlanDto } from './dto'
 import { requireProductionReady } from './preflight'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
-function refreshReview(
+export function refreshReview(
 	ctx: CrewHandlerContext,
 	project: DomainProject,
 	workId: string,
@@ -41,13 +41,14 @@ function refreshReview(
 	if (retireChangedReviews(project, workId)) carryOn(ctx, project, workId)
 }
 
-/** 确认卡等着的图换过或过时了，就接着往下做，不再空等那张卡。 */
+/** 确认卡等着的图换过、过时了，或流程已经改过，就接着往下做，不再空等那张卡。 */
 export function continueMovedPictures(
 	ctx: CrewHandlerContext,
 	project: DomainProject,
 	workId: string,
 ) {
 	if (settleMovedPictures(project, workId)) carryOn(ctx, project, workId)
+	else refreshReview(ctx, project, workId)
 }
 
 function carryOn(

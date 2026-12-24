@@ -435,8 +435,9 @@ async function writeFormalAssetLocked(
 			input.assetId,
 		)
 	}
+	// 旧图坏了正是要换它的理由，缺一张「之前」的小图不拦。
 	const beforeThumbnail = previousBytes
-		? await assetThumbnail(previousBytes)
+		? await assetThumbnail(previousBytes).catch(() => null)
 		: null
 	const assetStatus =
 		input.origin === 'placeholder'

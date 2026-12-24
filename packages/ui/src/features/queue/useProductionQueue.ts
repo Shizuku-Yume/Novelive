@@ -32,7 +32,11 @@ export function useProductionQueue(ready: boolean) {
 				setSnapshot({ queue: event.payload })
 				return
 			}
-			if (crewSummaryEvent.check(event) || crewAlertEvent.check(event))
+			if (
+				event.type === 'crew.boardChanged' ||
+				crewSummaryEvent.check(event) ||
+				crewAlertEvent.check(event)
+			)
 				void load()
 		})
 		void load()

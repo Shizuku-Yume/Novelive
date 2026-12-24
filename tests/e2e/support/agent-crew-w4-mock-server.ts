@@ -689,8 +689,6 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 							args: {
 								chapterId,
 								verdict: 'pass',
-								fidelityScore: 95,
-								continuityScore: 96,
 								summary: '忠实还原原作段落与角色台词，剧本格式规范，准予放行。',
 								issues: [],
 							},

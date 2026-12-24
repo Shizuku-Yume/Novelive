@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	introduce,
 	parseStoryLine,
+	recall,
 	storyMessages,
 	turnPrompt,
 } from '../../../packages/creator/src/domain/story'
@@ -67,6 +68,15 @@ describe('互动故事', () => {
 		expect(shown('莎缇拉：好。')).toBe('爱蜜莉雅')
 	})
 
+	it('早就报过的名字，过了很久也不退回初见的叫法', () => {
+		const v = structuredClone(vocabulary)
+		Object.assign(v.cast[1], { aliases: ['银发少女'] })
+		recall(v, ['爱蜜莉雅'])
+		expect(parseStoryLine('银发少女：走吧。', v)).toMatchObject([
+			{ type: 'say', name: '爱蜜莉雅' },
+		])
+	})
+
 	it('旁白里的“你”是我，引号里别人的话不动', () => {
 		expect(parse('旁白：他朝你走来，喊道：“你站住！”')).toEqual([
 			{ type: 'say', text: '他朝我走来，喊道：“你站住！”' },
@@ -74,7 +84,7 @@ describe('互动故事', () => {
 	})
 
 	it('同一个人纠缠满五轮才催着了结，换了人重新算', () => {
-		const now = { cast: [], facts: [], items: [], people: [] }
+		const now = { cast: [], facts: [], items: [], people: [], called: [] }
 		const role = { name: '菜月昴' }
 		const round = (name: string) => [
 			{ me: true as const, text: '让开！' },
@@ -100,6 +110,7 @@ describe('互动故事', () => {
 			facts: [],
 			items: [],
 			people: [],
+			called: [],
 		}).at(-1)?.content
 		expect(said).toContain('时地：清晨 · 庭院')
 		expect(said).toContain('我的处境：右手刚包扎好')

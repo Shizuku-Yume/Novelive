@@ -31,7 +31,7 @@ import {
 } from '../../../domain/project'
 import { prepareLlmImage } from '../../../models'
 import { artError } from './errors'
-import { workScope } from './helpers'
+import { readOptionalProjectBytes, workScope } from './helpers'
 import {
 	ASSET_KIND_LABELS,
 	ASSET_STATUS_LABELS,
@@ -83,13 +83,15 @@ interface AssetsReadDetails {
 
 /** 换下来的图没有验收意见：它是以前用过的那张，随时能换回。 */
 function candidateNote({ state, inspectionSummary }: AssetCandidate) {
-	return state === 'pending'
-		? '待选'
-		: !inspectionSummary
-			? '以前用过'
-			: inspectionSummary.startsWith('用户放弃')
-				? '已放弃'
-				: `监修退回：${inspectionSummary}`
+	return state === 'adopted'
+		? '正在用'
+		: state === 'pending'
+			? '待选'
+			: !inspectionSummary
+				? '以前用过'
+				: inspectionSummary.startsWith('用户放弃')
+					? '已放弃'
+					: `监修退回：${inspectionSummary}`
 }
 
 export function createAssetsReadTool(ctx: ArtToolsContext) {
@@ -107,51 +109,59 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 		)
 		const seen: {
 			label: string
-			path: string
+			bytes: Buffer
 			asset?: AssetRecord
 			candidate?: AssetCandidate
 			original?: OriginalPicture
 		}[] = []
 		const catalog = originalCatalog(ctx.project, ctx.workId)
 		const missing: string[] = []
+		const broken: string[] = []
 		for (const id of ids ?? (assetId ? [assetId] : [])) {
 			const original = catalog.find((row) => row.id === id)
-			if (original) {
-				seen.push({
-					label: `${id}（原书插图${original.chapterTitle ? `，${original.chapterTitle}` : ''}）`,
-					path: original.path,
-					original,
-				})
-				continue
-			}
 			const asset = ctx.project.store.getAsset(ctx.workId, id)
 			const candidate = asset ? undefined : getAssetCandidate(ctx.project, id)
 			const path =
+				original?.path ??
 				candidate?.filePath ??
 				asset?.currentContent?.path ??
 				registry.entries.find((e) => e.id === id && e.status !== 'pending')
 					?.path
-			if (path && (await ctx.project.exists(path)))
+			const bytes = path && (await readOptionalProjectBytes(ctx.project, path))
+			if (!bytes) {
+				;(path ? broken : missing).push(id)
+				continue
+			}
+			if (original) {
 				seen.push({
-					label: workAssetLabel(
-						ctx.project,
-						ctx.workId,
-						candidate?.assetId ?? id,
-					),
-					path,
-					...(asset ? { asset } : {}),
-					...(candidate ? { candidate } : {}),
+					label: `${id}（原书插图${original.chapterTitle ? `，${original.chapterTitle}` : ''}）`,
+					bytes,
+					original,
 				})
-			else missing.push(id)
+				continue
+			}
+			seen.push({
+				label: workAssetLabel(
+					ctx.project,
+					ctx.workId,
+					candidate?.assetId ?? id,
+				),
+				bytes,
+				...(asset ? { asset } : {}),
+				...(candidate ? { candidate } : {}),
+			})
 		}
+		const damage = broken.length
+			? `图片文件丢失或损坏，重画一张换上就好：${broken.join('、')}`
+			: ''
 		if (!seen.length)
 			return artError<AssetsReadDetails>(
-				'这些编号还没有画好的图，先用 list 或 search 查编号。',
+				damage || '这些编号还没有画好的图，先用 list 或 search 查编号。',
 				base,
 			)
 		const images = await Promise.all(
-			seen.map(async ({ path }) => {
-				const image = await prepareLlmImage(await ctx.project.readFile(path), {
+			seen.map(async ({ bytes }) => {
+				const image = await prepareLlmImage(bytes, {
 					maxEdge: 1024,
 					flattenAlpha: true,
 					background: '#8c9098',
@@ -167,7 +177,7 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			content: [
 				{
 					type: 'text' as const,
-					text: `${seen.map(({ label }, i) => `图 ${i + 1}：${label}`).join('\n')}${missing.length ? `\n没有图：${missing.join('、')}` : ''}\n（立绘的灰底是垫上去的，实际透明。只说看得见的。）`,
+					text: `${seen.map(({ label }, i) => `图 ${i + 1}：${label}`).join('\n')}${missing.length ? `\n没有图：${missing.join('、')}` : ''}${damage && `\n${damage}`}\n（立绘的灰底是垫上去的，实际透明。只说看得见的。）`,
 				},
 				...images,
 			],
@@ -287,7 +297,6 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 				if (params.action === 'list_candidates') {
 					const candidates = params.assetId
 						? listAssetCandidates(ctx.project, ctx.workId, params.assetId)
-								.filter((candidate) => candidate.state !== 'adopted')
 								.toReversed()
 								.slice(0, limit)
 						: ctx.project.store

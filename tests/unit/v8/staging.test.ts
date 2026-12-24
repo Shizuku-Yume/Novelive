@@ -1,4 +1,4 @@
-import { parseScript } from '@novelive/format/script'
+import { parseScript, speakersOnStage } from '@novelive/format/script'
 import { expect, it } from 'vitest'
 import {
 	revertedOutfits,
@@ -31,6 +31,33 @@ it('死人站在台上、说话的人没上台、忘了退场，各有提醒；�
 			new Set(['king', 'elder']),
 		),
 	).toEqual([])
+})
+
+it('半途换地点清了场，之后没重新上台就开口的人要提醒从哪句起', () => {
+	const asset = (id: string, type: 'character' | 'location') => ({
+		id,
+		type,
+		path: id,
+		status: 'drawn' as const,
+		aliases: [],
+	})
+	const before = scene(
+		'@bg tree/day\n@show elder/gown/neutral center\nelder: 走吧。',
+	)
+	const cleared = scene(
+		`elder: 到了。 #aaaa\n@bg house/day\n${[1, 2, 3].map((n) => `elder: 第${n}句。 #000${n}`).join('\n')}`,
+	)
+	const present = speakersOnStage(
+		[before, cleared],
+		[
+			asset('tree/day', 'location'),
+			asset('house/day', 'location'),
+			asset('elder/gown/neutral', 'character'),
+		],
+	)
+	expect(
+		stagingDoubts(cleared, new Set(['elder']), undefined, present),
+	).toEqual([{ doubt: 'away', id: 'elder', at: '从 #0001 起有 3 句' }])
 })
 
 it('换过装的人下一场一开场又穿回旧衣服时提醒，场内换装和接着穿不提醒', () => {

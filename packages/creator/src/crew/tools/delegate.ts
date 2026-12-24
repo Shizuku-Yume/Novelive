@@ -14,6 +14,13 @@ const parameters = obj({
 			task: str({ minLength: 1 }),
 			summary: str({ minLength: 1 }),
 			chapterId: opt(str({ minLength: 1 })),
+			chapterIds: opt(
+				arr(str({ minLength: 1 }), {
+					minItems: 1,
+					description:
+						'同一件事要逐章核读时填：每章各派一个子助手，task 只写一遍，不用逐章抄。',
+				}),
+			),
 		}),
 		{ minItems: 1 },
 	),
@@ -34,6 +41,9 @@ const readOnly = new Set([
 	'workflow_read_plan',
 	'writer_config_read',
 ])
+
+/** 一批核读结论约占七万 token；再多，汇总时上下文就装不下了。 */
+const CHAPTERS_PER_BATCH = 30
 
 export interface DelegateScope {
 	project: DomainProject
@@ -85,7 +95,7 @@ export function createDelegateTool(scope?: DelegateScope) {
 		name: 'crew_delegate',
 		label: '委派子助手',
 		description:
-			'将独立查阅任务一次交给同职务的只读子助手。tasks 每项必填 task（完整任务及范围）和 summary（给创作者看的简短中文概述），整章核读另填 chapterId。按输入顺序返回结论与出处，由你核对并写入。',
+			'将独立查阅任务一次交给同职务的只读子助手。tasks 每项必填 task（完整任务及范围）和 summary（给创作者看的简短中文概述），核读一章另填 chapterId，逐章核读多章填 chapterIds。按输入顺序返回结论与出处，由你核对并写入。',
 		parameters,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -96,7 +106,25 @@ export function createDelegateTool(scope?: DelegateScope) {
 				scope.project.store.getSession(scope.sessionId)?.status !== 'running'
 			)
 				throw new Error('当前会话不允许委派子助手。')
-			const tasks = args.tasks.map((item) => {
+			const titles = new Map(
+				scope.project.store
+					.listChapters(
+						scope.project.store.getSession(scope.sessionId)?.workId ?? '',
+					)
+					.map((c) => [c.chapterId, c.title]),
+			)
+			const items = args.tasks.flatMap(({ chapterIds, ...item }) =>
+				chapterIds
+					? [...new Set(chapterIds)].map((chapterId) => ({
+							...item,
+							chapterId,
+							summary: sanitizeCardText(
+								`核读「${titles.get(chapterId) ?? chapterId}」`,
+							),
+						}))
+					: item,
+			)
+			const requested = items.map((item) => {
 				const task = item.task?.trim()
 				const summary = item.summary?.trim()
 				const chapterId = item.chapterId?.trim()
@@ -117,6 +145,11 @@ export function createDelegateTool(scope?: DelegateScope) {
 					chapterId,
 				}
 			})
+			let chapters = 0
+			const cut = requested.findIndex(
+				({ chapterId }) => chapterId && ++chapters > CHAPTERS_PER_BATCH,
+			)
+			const tasks = cut < 0 ? requested : requested.slice(0, cut)
 			const evidence = tasks.map(({ chapterId }) =>
 				chapterId ? chapterEvidence(chapterId) : undefined,
 			)
@@ -254,8 +287,16 @@ export function createDelegateTool(scope?: DelegateScope) {
 					)
 				})
 				.join('\n')
+			const rest = requested.length - tasks.length
 			return {
-				content: [{ type: 'text', text }],
+				content: [
+					{
+						type: 'text',
+						text: rest
+							? `${text}\n\n这一批只读了前 ${tasks.length} 项。先把这批的大纲和设定都写入，再从「${requested[cut].summary}」起委派余下的 ${rest} 项；写入以后这批结论可能会被归档，不要留到最后再写。`
+							: text,
+					},
+				],
 				details: { children },
 				isError: children.some((item) => item.error),
 			}
@@ -277,7 +318,7 @@ export function createDelegateTool(scope?: DelegateScope) {
 						: context.status === 'running'
 							? '正在分别查阅资料。'
 							: '已汇总子助手结论。',
-				fields: args.tasks?.map(({ summary }, index) => ({
+				fields: (children ?? args.tasks)?.map(({ summary }, index) => ({
 					label: `任务 ${index + 1}`,
 					value: sanitizeCardText(summary ?? ''),
 				})),

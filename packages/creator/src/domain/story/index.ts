@@ -9,7 +9,12 @@ import type { StoryExtras } from './shelf'
 import { lineCounts, readWorld, type World } from './world'
 
 export { guestFaces } from './faces'
-export { introduce, parseStoryLine, type StoryVocabulary } from './parse'
+export {
+	introduce,
+	parseStoryLine,
+	recall,
+	type StoryVocabulary,
+} from './parse'
 export {
 	type PictureBrief,
 	parsePicture,

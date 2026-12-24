@@ -69,9 +69,9 @@ function offline(
 		return reply(kernelRequest(await request.json()), request.signal)
 	}
 }
-async function book() {
+async function book(count = 10, length?: number) {
 	const root = await mkdtemp(join(tmpdir(), 'nl-f15-'))
-	const project = await makeProject(join(root, 'book'), workId, 10)
+	const project = await makeProject(join(root, 'book'), workId, count)
 	cleanup.push(async () => {
 		project.close()
 		await rm(root, { recursive: true, force: true })
@@ -81,10 +81,13 @@ async function book() {
 		.map(({ chapterId, title }, i) => ({
 			chapterId,
 			title,
-			paragraphs: Array.from({ length: i < 7 ? 326 : 325 }, (_, j) => ({
-				id: `p${String(j + 1).padStart(4, '0')}`,
-				text: `正文标记${chapterId}段落${j + 1}。`,
-			})),
+			paragraphs: Array.from(
+				{ length: length ?? (i < 7 ? 326 : 325) },
+				(_, j) => ({
+					id: `p${String(j + 1).padStart(4, '0')}`,
+					text: `正文标记${chapterId}段落${j + 1}。`,
+				}),
+			),
 		}))
 	indexImportedSource(project.database, [{ workId, volumeId, chapters }])
 	return { root, project, chapters }
@@ -122,8 +125,10 @@ function openChat(
 	return { app, call, settled: settled.promise }
 }
 
-async function chat(transport: typeof fetch) {
-	const { root, project, chapters } = await book()
+async function chat(transport: typeof fetch, ...size: Parameters<typeof book>) {
+	const { root, project, chapters } = await book(...size)
+	if (size.length)
+		await rm(join(project.root, projectFiles.skeleton(volumeId).path))
 	const { app, call, settled } = openChat(transport, root, project)
 	const { session } = await call('session.open', { workId, ...address })
 	const sessionId = session.sessionId
@@ -134,6 +139,65 @@ async function chat(transport: typeof fetch) {
 	})
 	return { root, sessionId, project, chapters, app, call, settled }
 }
+
+it('长卷分批核读：一批写进大纲再读下一批，读过的结论归档后不撑满上下文', async () => {
+	const all = Array.from({ length: 40 }, (_, i) => ({
+		chapterId: `ch-${i + 1}`,
+		task: '核对人物经历',
+		summary: `核读第${i + 1}章`,
+	}))
+	const outline = (part: typeof all, rest = {}) =>
+		kernelSse('bible_write', {
+			collection: 'outline',
+			entry: {
+				...rest,
+				chapters: part.map(({ chapterId }) => ({
+					chapterId,
+					progress: '相逢。',
+				})),
+			},
+		})
+	const parent: string[] = []
+	let read = 0
+	const { project, settled } = await chat(
+		offline(({ text, toolResults }) => {
+			if (!text.includes('仅父会话的委托')) {
+				if (!toolResults) {
+					read++
+					return kernelSse('source_read', {
+						chapterId: /完整核读章节：(ch-\d+)/.exec(text)?.[1],
+					})
+				}
+				return textSse(
+					Array.from({ length: 400 }, (_, i) => `本章结论第${i}条。`).join(
+						'\n',
+					),
+				)
+			}
+			parent.push(text)
+			if (toolResults === 0) return kernelSse('crew_delegate', { tasks: all })
+			if (toolResults === 1) return outline(all.slice(0, 30))
+			if (toolResults === 2)
+				return kernelSse('crew_delegate', { tasks: all.slice(30) })
+			if (toolResults === 3)
+				return outline(all.slice(30), { overview: '全卷', summary: '雨停。' })
+			return textSse('大纲已写完。')
+		}),
+		40,
+		1,
+	)
+	await settled
+	expect(read).toBe(40)
+	expect(parent[1]).toContain('再从「核读第31章」起委派余下的 10 项')
+	expect(parent[2]).toContain('大纲还差 10 章，从「雨中庭院 31」起')
+	expect(parent[2]).toContain('已归档的较早工具结果')
+	expect(parent[2]).not.toContain('本章结论')
+	expect(
+		(await project.read(projectFiles.skeleton(volumeId))).chapters.map(
+			({ chapterId }) => chapterId,
+		),
+	).toEqual(all.map(({ chapterId }) => chapterId))
+}, 60_000)
 
 it('F15 直聊 · 10 章 3257 段按并发 2 核读，父按序收取带出处的结论并独立写入', async () => {
 	const barrier = Promise.withResolvers<void>()

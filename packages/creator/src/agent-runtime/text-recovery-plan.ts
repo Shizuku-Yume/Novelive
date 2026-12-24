@@ -4,6 +4,7 @@ import {
 	type TranscriptContext,
 } from '@earendil-works/pi-ai'
 import type { AgentRuntimeError, RuntimeErrorCode } from './errors'
+import { anchorUsage, stubOldToolResults } from './hooks'
 import { looksLikeScriptText } from './presentation'
 
 const transient = new Set<RuntimeErrorCode>([
@@ -76,7 +77,15 @@ export function planRecovery(
 		)
 		if (lastUser >= 0 && messages.length < context.messages.length)
 			return { replayable: true, context: normalizeContext({ messages }) }
-		return { replayable: false }
+		// 整轮都要留时，只归档模型已经读过的大段工具结果。
+		const answered = messages.findLastIndex((m) => m.role === 'assistant')
+		const archived = stubOldToolResults(messages, messages.length - answered)
+		return archived.some((message, i) => message !== messages[i])
+			? {
+					replayable: true,
+					context: normalizeContext({ messages: anchorUsage(archived) }),
+				}
+			: { replayable: false }
 	}
 	if (
 		error.code === 'model_repetition_stall' ||

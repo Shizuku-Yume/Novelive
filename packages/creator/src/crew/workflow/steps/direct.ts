@@ -48,6 +48,7 @@ const directionTools = [
 	'art_direct',
 	'script_read_chapter',
 	'script_read_context',
+	'script_search',
 	'bible_read',
 	'bible_search',
 	'assets_read',

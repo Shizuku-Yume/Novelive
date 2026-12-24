@@ -134,6 +134,8 @@ const storyNow = obj({
 	facts: arr(text),
 	items: arr(text),
 	people: arr(obj({ name: text, relation: str(), view: text })),
+	/** 名牌上最后用的称呼：台词只带最近的，名字不能跟着忘。 */
+	called: arr(text),
 })
 export type StoryNow = Static<typeof storyNow>
 

@@ -14,6 +14,7 @@ import {
 	formatScript,
 	prepareStageEdit,
 	type Scene,
+	speakersOnStage,
 } from '@novelive/format/script'
 import {
 	defineCrewTool,
@@ -70,13 +71,13 @@ const plannedAssetItemSchema = obj({
 		}),
 	),
 	id: str({ minLength: 1 }),
-	kind: oneOf([
-		'character',
-		'expression',
-		'location',
-		'variant',
-		'cg',
-	] as const),
+	kind: oneOf(
+		['character', 'expression', 'location', 'variant', 'cg'] as const,
+		{
+			description:
+				'character 一套造型的常态立绘（新造型、变身也用它，编号以 neutral 结尾）；expression 同一造型的其他表情；location 地点；variant 同一地点换时间或状态，只用于地点；cg 事件插画。',
+		},
+	),
 	name: str({
 		minLength: 1,
 		description:
@@ -152,7 +153,17 @@ function rebaseExpressions(
 	assetIds: string[],
 	characters: readonly Character[],
 ) {
-	const planned = params.newAssets ?? []
+	// 类型由编号就能认出来：带表情段的是立绘，不为填错类型退回整场。
+	const planned = (params.newAssets ?? []).map((asset) => {
+		const face = asset.id.split('/')[2]
+		if (!face || asset.kind === 'character' || asset.kind === 'expression')
+			return asset
+		return {
+			...asset,
+			kind:
+				face === 'neutral' ? ('character' as const) : ('expression' as const),
+		}
+	})
 	const outfits = (character: string) => [
 		...new Set([
 			...[...assetIds, ...planned.map((a) => a.id)]
@@ -536,6 +547,8 @@ async function directScene(
 	let sceneUpdated = false
 	let clearedDirectives = 0
 	let notes: string[] = []
+	/** 演到这一场为止的各场，用来查当时穿的是哪套。 */
+	let staged: Scene[] = []
 	if (merged.directives.length > 0 || params.replaceScene === true) {
 		const ref = {
 			volumeId: ctx.volumeId,
@@ -614,22 +627,24 @@ async function directScene(
 					nextScene,
 					[...assets.values()],
 				)
+				const played = [
+					...chapter.scenes.slice(0, index).map((s) => s.parsed[0]),
+					arranged,
+				]
+				staged = played
+				const known = [...assets.values()]
 				notes = stagingAdvice(
 					stagingDoubts(
 						arranged,
-						castAfter(
-							[
-								...chapter.scenes.slice(0, index).map((s) => s.parsed[0]),
-								arranged,
-							],
-							[...assets.values()],
-						),
+						castAfter(played, known),
+						undefined,
+						speakersOnStage(played, known),
 					),
 					bible.character,
 					arranged,
 				)
 				// 编号只写「某处/白天」，看不出画的是哪间房：把画面摆在场名旁边让导演核对。
-				const pictured = backgroundPictures(ctx, arranged)
+				const pictured = backgroundPictures(ctx, arranged, merged.newAssets)
 				if (pictured)
 					notes.unshift(`「${arranged.title}」的背景画的是${pictured}。`)
 				if (index === 0 && opensBlack(placed))
@@ -683,6 +698,17 @@ async function directScene(
 		}
 	}
 
+	const wornAt = (cg: string) => {
+		const worn: Record<string, string> = {}
+		for (const line of staged.flatMap((scene) => scene.lines)) {
+			if (line.type !== 'action') continue
+			const [id, outfit, face] = String(line.args.asset ?? '').split('/')
+			if (line.name === 'cg' && id === cg) break
+			if (line.name === 'show' && outfit) worn[id] = outfit
+			else if (outfit && (face || line.name === 'costume')) worn[id] = outfit
+		}
+		return worn
+	}
 	const plannedAssetIds: string[] = []
 	for (const asset of samePlace(
 		merged.newAssets,
@@ -738,6 +764,7 @@ async function directScene(
 				...(resolvedLocationId ? { locationId: resolvedLocationId } : {}),
 				name: asset.name,
 				description: asset.description,
+				...(asset.kind === 'cg' ? { outfits: wornAt(asset.id) } : {}),
 				...(asset.reason ? { reason: asset.reason } : {}),
 				chapterId: params.chapterId,
 				sceneId: params.sceneId,
@@ -777,6 +804,7 @@ async function directScene(
 function backgroundPictures(
 	{ project, workId }: ArtToolsContext,
 	{ lines }: Scene,
+	fresh: readonly { id: string; name?: string; description?: string }[],
 ) {
 	const ids = lines.flatMap((line) =>
 		line.type === 'action' && line.name === 'bg' ? String(line.args.asset) : [],
@@ -784,9 +812,11 @@ function backgroundPictures(
 	return [...new Set(ids)]
 		.flatMap((id) => {
 			const { name, description } =
-				project.store.getAsset(workId, id)?.metadata ?? {}
+				fresh.find((asset) => asset.id === id) ??
+				project.store.getAsset(workId, id)?.metadata ??
+				{}
 			return name
-				? `${name}${description ? `（${String(description).slice(0, 40)}）` : ''}`
+				? `${name}${description ? `（${String(description).slice(0, 90)}）` : ''}`
 				: []
 		})
 		.join('、')

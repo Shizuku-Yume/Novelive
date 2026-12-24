@@ -93,7 +93,14 @@ export function createSourceReadTool(ctx: SourceToolsContext) {
 					)
 					const lastVolumeChapterId = volumeChapterIds.at(-1)
 					const lastWorkChapterId = availableChapterIds.at(-1)
+					const language = await resolveWorkTargetLanguage(
+						ctx.project,
+						ctx.volumeId,
+						ctx.workId,
+					)
 					const text = [
+						language &&
+							`目标语言：${language}。章名、作品名的语言或字形和它不同时要改。`,
 						`本卷章节清单：${volumeChapterIds.join('、') || '无'}`,
 						`全书章节清单：\n${listing.join('\n') || '无'}`,
 						lastVolumeChapterId

@@ -393,7 +393,6 @@ it('表情差分监修一直不过：按配置重绘后先用最后一张并发�
 					assetId,
 					versionId,
 					verdict: 'reject',
-					retriesExhausted: true,
 					feedback,
 					failedChecks: ['identity'],
 					scores: {

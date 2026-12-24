@@ -742,6 +742,8 @@ export const toolActivities = {
 			set_priority: '已调整队列优先级',
 			approve: '已替你确认',
 			return: '已替你退回',
+			stop_after: '做完这章停下',
+			cancel_stop_after: '做完这章不再停',
 		}[d.action],
 		rows: [
 			...(d.card ? [row('卡片', d.card)] : []),

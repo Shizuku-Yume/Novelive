@@ -6,11 +6,10 @@ import {
 	ChevronLeft,
 	MessageCircle,
 	Palette,
-	Play,
 	SlidersHorizontal,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { withoutOwner } from '../../format/asset'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
@@ -48,6 +47,7 @@ import {
 } from './api'
 import s from './Bible.module.css'
 import { Originals, useOriginals } from './Originals'
+import { PlannedLooks } from './PlannedLooks'
 import { useBibleSelection } from './selection'
 import { styleSource } from './styleSource'
 
@@ -88,32 +88,7 @@ const withoutMarkup = (value: string) =>
 	value.replace(/\{\/?(?:ruby|speed|em)(?:[:= ][^}]*)?\}/g, '')
 type Person = Archive['bible']['character'][number]
 
-export function BibleLink() {
-	const go = useNavigate()
-	const { pathname } = useLocation()
-	return (
-		<Button
-			icon={BookOpen}
-			variant="navigation"
-			aria-current={pathname === '/bible' ? 'page' : undefined}
-			onClick={() => go('/bible')}
-		>
-			{t('设定集')}
-		</Button>
-	)
-}
-export function PlayLink({ workId }: { workId: string }) {
-	const go = useNavigate()
-	return (
-		<Button
-			icon={Play}
-			variant="navigation"
-			onClick={() => go('/player', { state: { player: { workId } } })}
-		>
-			{t('试玩')}
-		</Button>
-	)
-}
+export { BibleLink, PlayLink } from './links'
 
 type Switcher = { onSelectWork: (work: LibrarySelection) => void }
 export function Bible({
@@ -938,6 +913,12 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			const c = person
 			const colors = c.appearance?.keyColors
 			const source = data.provenance.character[c.id]
+			const planned = (c.costumes ?? []).filter(
+				({ id }) =>
+					!visual.some(
+						(a) => a.currentContent && a.assetId.startsWith(`${c.id}/${id}/`),
+					),
+			)
 			return (
 				<>
 					<div className={s.profile}>
@@ -1037,7 +1018,10 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 											)}
 										</section>
 									)}
-									{!visual.some((a) => a.currentContent) && emptySection}
+									<PlannedLooks looks={planned} chapter={title} />
+									{!visual.some((a) => a.currentContent) &&
+										!planned.length &&
+										emptySection}
 									{originalsOf(c.id)}
 								</div>
 								{compact && candidates}
@@ -1472,7 +1456,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				</Pane>
 				{profile && split && hasAside && <Pane width={300}>{aside}</Pane>}
 				{tab === 'gallery' && art && (
-					<Pane width={300} contentClassName={s.main}>
+					<Pane width={300} contentClassName={`${s.main} ${s.pictureDetail}`}>
 						<h2>{artName(art)}</h2>
 						{art.cachePath && (
 							<ZoomTile

@@ -136,7 +136,8 @@ export function Reader({
 				setSeries(book)
 				const chapterId = book.volumes
 					.flatMap((v) => v.works)
-					.find((w) => w.workId === workId)?.chapters[0]?.chapterId
+					.find((w) => w.workId === workId)
+					?.chapters.find((c) => c.participatesInAdaptation)?.chapterId
 				if (result) {
 					setHits(result.highlights)
 					const h = result.highlights[0]

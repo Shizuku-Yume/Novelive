@@ -21,7 +21,8 @@ export async function readOptionalProjectBytes(
 		if (!(await project.exists(relativePath))) {
 			return undefined
 		}
-		return await project.readFile(relativePath)
+		const bytes = await project.readFile(relativePath)
+		return bytes.length ? bytes : undefined
 	} catch {
 		return undefined
 	}

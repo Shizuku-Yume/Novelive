@@ -95,5 +95,6 @@
 	"预览编排": "Preview prompts",
 	"预设名称": "Preset name",
 	"默认": "Default",
-	"让子助手并行查阅资料，汇总带出处的结论。": "Have subagents check sources in parallel and summarize their findings with citations."
+	"让子助手并行查阅资料，汇总带出处的结论。": "Have subagents check sources in parallel and summarize their findings with citations.",
+	"查找前文里某句话的写法。": "Find how a line was written in earlier chapters."
 }

@@ -13,6 +13,7 @@ import {
 	parseStoryLine,
 	readRun,
 	readStory,
+	recall,
 	removeRun,
 	StoryShelf,
 	type StorySource,
@@ -312,6 +313,8 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					const source = await readStory(project, ref)
 					const extras = await shelf.extras()
 					const vocabulary = vocabularyOf(source, role, anchor, extras)
+					if (role.about) introduce(vocabulary, { me: true, text: role.about })
+					recall(vocabulary, now.called)
 					for (const beat of beats) introduce(vocabulary, beat)
 					const messages = storyMessages(role, beats, now, opening)
 					const writer = await writerSettingsOf(ctx.deps, project, workId)

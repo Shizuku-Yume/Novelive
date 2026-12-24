@@ -81,7 +81,7 @@ export function delegationPrompt(
 	if (role === 'archivist' && tools.some((tool) => tool.name === 'source_read'))
 		return (
 			general +
-			'\n长卷先用 source_read 取本卷目录，再用 crew_delegate 分章并行核读，一章一项并填 chapterId。要求逐页读到正文末尾，提取本章进展、人物、设定和伏笔，标明章节和段落出处。按目录核对覆盖数，父会话只补缺失或冲突处。不以抽样冒充通读；有遗漏必须注明未核实范围。'
+			'\n长卷先用 source_read 取本卷目录，再用 crew_delegate 分章并行核读，全部章节写成一项、用 chapterIds 列出。要求逐页读到正文末尾，提取本章进展、人物、设定和伏笔，标明章节和段落出处。一次最多读 30 章，章数更多时分批：读完一批就把这批的大纲和设定写入，再委派下一批，后面出现的新信息补进已有条目。按目录核对覆盖数，父会话只补缺失或冲突处。不以抽样冒充通读；有遗漏必须注明未核实范围。'
 		)
 	if (role === 'writer')
 		return (

@@ -102,7 +102,15 @@ export const workflowControlSchema = obj({
 		'set_priority',
 		'approve',
 		'return',
+		'stop_after',
+		'cancel_stop_after',
 	] as const),
+	chapterId: opt(
+		str({
+			minLength: 1,
+			description: 'stop_after、cancel_stop_after 必填：做完哪一章停下。',
+		}),
+	),
 	priority: opt(int({ minimum: 0, maximum: 100 })),
 	proposalId: opt(
 		str({

@@ -236,6 +236,25 @@ export function runningAction(
 	return action && String(action.action)
 }
 
+/** 分章通读长卷时，这一轮已经读完的章数。 */
+export function readingProgress(
+	project: DomainProject,
+	workId: string,
+	sessionId: string,
+) {
+	const row = project.database
+		.prepare(`SELECT count(*) AS started,
+ count(*) FILTER (WHERE json_extract(c.progress_json,'$.delegateTaskId')=e.task_id) AS done,
+ (SELECT count(*) FROM chapter WHERE work_id=e.work_id AND participates_in_adaptation=1) AS total
+ FROM task_execution e JOIN session p ON p.session_id=e.session_id AND p.anchor_kind='import'
+ JOIN session c ON c.linked_session_id=e.session_id
+ WHERE e.work_id=? AND e.session_id=? AND e.status='running'`)
+		.get(workId, sessionId)
+	if (!row?.started) return
+	const total = Number(row.total)
+	return { done: Math.min(Number(row.done), total), total }
+}
+
 export function stepRows(
 	project: DomainProject,
 	chapter: ChapterRecord,

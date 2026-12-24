@@ -17,6 +17,9 @@ const schema = obj({
 				'把 query 当正则。可以匹配台词本身（^\\d+$ 找只有数字的旁白），也可以匹配整行（^emilia: 找她的台词）。',
 		}),
 	),
+	spokenOnly: opt(
+		bool({ description: '只查台词和旁白，不看 @ 演出指令和场名。' }),
+	),
 	chapterIds: opt(
 		arr(str({ minLength: 1 }), { description: '只查这几章；不填就是全书。' }),
 	),
@@ -45,7 +48,7 @@ export function createScriptSearchTool(ctx: ScriptToolsContext) {
 		parameters: schema,
 		executionMode: 'parallel',
 		replay: 'safe',
-		async execute(_id, { query, regex, chapterIds }) {
+		async execute(_id, { query, regex, chapterIds, spokenOnly }) {
 			let pattern: RegExp | undefined
 			try {
 				pattern = regex ? new RegExp(query, 'iu') : undefined
@@ -65,6 +68,7 @@ export function createScriptSearchTool(ctx: ScriptToolsContext) {
 			const others: typeof hits = []
 			// 合计由程序数：模型对着几十行数，经常数错。
 			const speakers = new Map<string, number>()
+			const seenAs = new Map<string, string>()
 			const chapters = new Map<string, number>()
 			const tally = (counts: Map<string, number>, key: string) =>
 				counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -82,15 +86,22 @@ export function createScriptSearchTool(ctx: ScriptToolsContext) {
 						if (!line.trim() || /^source\s/.test(line)) continue
 						const [, text = line, lineId] =
 							/^(.*?)(?:\s+#([\da-f]{4}))?\s*$/.exec(line) ?? []
-						const body = /^@|^scene\s/.test(text)
+						const staging = /^@|^scene\s/.test(text)
+						if (staging && spokenOnly) continue
+						const body = staging
 							? text
 							: text.slice(text.indexOf(':') + 1).trim()
 						if (!found(body) && !found(text)) continue
 						if (into === hits) {
 							total += 1
 							tally(chapters, chapter.chapterId)
-							const speaker = /^([\w-]+)(?:\s[^:]*)?:/.exec(text)?.[1]
-							if (speaker) tally(speakers, label(speaker))
+							const [, speaker, shownAs] =
+								/^([\w-]+)(?:\s+as\s+([^:]+?))?(?:\s[^:]*)?:/.exec(text) ?? []
+							if (speaker) {
+								tally(speakers, speaker)
+								if (shownAs && !seenAs.has(speaker))
+									seenAs.set(speaker, shownAs)
+							}
 						}
 						if (into.length < MAX_HITS)
 							into.push({
@@ -113,7 +124,10 @@ export function createScriptSearchTool(ctx: ScriptToolsContext) {
 				speakers.size > 0 &&
 					`按说话人（含独白）：${[...speakers]
 						.sort((a, b) => b[1] - a[1])
-						.map(([name, count]) => `${name} ${count}`)
+						.map(
+							([id, count]) =>
+								`${seenAs.get(id) ?? label(id)}（${id}）${count}`,
+						)
 						.join('、')}`,
 				chapters.size > 1 &&
 					`按章：${[...chapters]

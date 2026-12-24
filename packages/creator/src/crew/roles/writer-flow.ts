@@ -536,6 +536,7 @@ function unnamedCharacters(
 	chapterId: string,
 	bible: ResolvedBible,
 	chapterSeqMap: ReadonlyMap<string, number>,
+	source: string,
 ): Map<string, string> {
 	const names = new Map(
 		bible.character
@@ -563,14 +564,20 @@ function unnamedCharacters(
 		names,
 		here,
 	)) {
-		const how = `对白写成「${id} as 原文当时的叫法: 」，旁白和别人的台词也不提真名`
+		const { name, aliases = [] } = bible.character.find((c) => c.id === id) ?? {
+			name: id,
+		}
+		const used = aliases.filter((alias) => source.includes(alias))
+		const how = used.length
+			? `不要写「${name}」，照原文叫「${used.join('」「')}」：对白写成「${id} as ${used[0]}: 」，旁白也这样称呼`
+			: `对白写成「${id} as 原文当时的叫法: 」，旁白和别人的台词也不提真名`
 		if (at.chapterId === chapterId)
 			notes.set(
 				id,
 				`原文到 ${at.paragraphId} 才出现这个名字，在那之前${how}（故事跟随的主角自己除外）`,
 			)
 		else if ((chapterSeqMap.get(at.chapterId) ?? 0) > here)
-			notes.set(id, `读者此时还不知道这个名字，本章${how}`)
+			notes.set(id, `本章原文还没出现「${name}」这个名字，${how}`)
 	}
 	return notes
 }
@@ -679,6 +686,7 @@ export async function buildWriterDraftContext(
 								chapterId,
 								bible,
 								chapterSeqMap,
+								selected.map((p) => p.text).join('\n'),
 							),
 						) +
 						(await earlierStory(project, ref)) +

@@ -90,7 +90,7 @@
 	min-width: 0;
 	min-height: 0;
 }
-@media (max-width: 960px) {
+@media (max-width: 720px) {
 	.layout {
 		display: flex;
 		flex-direction: column;

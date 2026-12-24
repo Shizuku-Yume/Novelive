@@ -7,7 +7,11 @@ import {
 	type DomainProject,
 	DomainProjectError,
 } from '../../domain'
-import { boardOverview, runningAction } from '../../domain/board'
+import {
+	boardOverview,
+	readingProgress,
+	runningAction,
+} from '../../domain/board'
 import { expireStalePendingProposals } from '../../domain/items'
 import { isChildSession } from '../../domain/sessions'
 import { writePreferences } from '../../domain/settings'
@@ -86,11 +90,16 @@ function computeRoleSummaries(
 			status === 'running' &&
 			activeSessionId &&
 			runningAction(project, workId, activeSessionId)
+		const reading =
+			role === 'archivist' && status === 'running' && activeSessionId
+				? readingProgress(project, workId, activeSessionId)
+				: undefined
 		return {
 			role,
 			status,
 			activeSessionId,
 			...(action ? { detail: resolve(action) } : {}),
+			...(reading ? { reading } : {}),
 			activities: latest ? [toSessionSummaryDto(project, latest)] : [],
 			activeCount,
 			pendingConfirmCount,

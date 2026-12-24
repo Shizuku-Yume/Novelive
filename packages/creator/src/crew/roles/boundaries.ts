@@ -71,6 +71,7 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 		'bible_search',
 		'script_read_chapter',
 		'script_read_context',
+		'script_search',
 		'edit_scene',
 		'rules_list',
 		'crew_delegate',
@@ -88,6 +89,7 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 		'bible_search',
 		'script_read_chapter',
 		'script_read_context',
+		'script_search',
 		'review_submit',
 		'review_return_to_writer',
 		'rules_list',
@@ -100,6 +102,7 @@ export const ROLE_TOOL_NAMES: Readonly<Record<CrewRole, readonly string[]>> = {
 	director: [
 		'script_read_chapter',
 		'script_read_context',
+		'script_search',
 		'bible_read',
 		'bible_search',
 		'assets_read',

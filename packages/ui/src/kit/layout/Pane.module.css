@@ -82,6 +82,13 @@
 	width: var(--pane-w-form);
 }
 
+/* 窄窗先收目录和侧栏，正文留够宽度。 */
+@media (max-width: 1100px) {
+	:is(.w240, .w260, .w280, .w300, .w320) {
+		width: calc(var(--pane-w-240) - var(--space-6));
+	}
+}
+
 .scroll {
 	flex: 1;
 	min-width: 0;

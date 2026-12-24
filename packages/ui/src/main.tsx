@@ -116,9 +116,9 @@ function App() {
 											changeTheme={settings.changeTheme}
 										/>
 									}
-									renderWork={(work) => (
+									renderWork={(work, _, onChange) => (
 										<>
-											<Crew key={work.workId} workId={work.workId} />
+											<Crew key={work.workId} work={work} onChange={onChange} />
 											<div data-work-links="">
 												<BibleLink />
 												<DocumentNav />

@@ -374,3 +374,60 @@ test('encoding errors do not write source files or mutate the series', async () 
 	expect((await project.read(projectFiles.series)).volumeIds).toEqual([])
 	await expect(project.readFile(projectFiles.original('txt'))).rejects.toThrow()
 })
+
+test('英文硬换行 TXT：目录不算章，章名取下一行，段内换行接回，诗句保留', () => {
+	const prose = Array.from(
+		{ length: 8 },
+		() =>
+			`Now Alice was beginning to get very tired of sitting by her sister\non the bank, and of having nothing to do: once or twice she had peeped\ninto the book her sister was reading, but it had no pictures or\nconversations in it.`,
+	).join('\n\n')
+	const text = `Produced by volunteers.
+*** START OF THE PROJECT GUTENBERG EBOOK ALICE ***
+
+Alice’s Adventures
+
+Contents
+
+ CHAPTER I.     Down the Rabbit-Hole
+ CHAPTER II.    The Pool of Tears
+ CHAPTER III.   A Caucus-Race
+
+CHAPTER I.
+Down the Rabbit-Hole
+
+${prose}
+
+CHAPTER II.
+The Pool of Tears
+
+“How doth the little crocodile
+    Improve his shining tail,
+
+${prose}
+
+CHAPTER III.
+A Caucus-Race
+
+${prose}
+
+*** END OF THE PROJECT GUTENBERG EBOOK ALICE ***
+License text`
+	const { volumes, findings } = parseTxt(text)
+	const [preface, first, second, third, ...rest] = volumes[0].chapters
+	expect(rest).toEqual([])
+	expect(preface.paragraphs.map((p) => p.text)).toEqual(['Alice’s Adventures'])
+	expect([first, second, third].map((c) => c.title)).toEqual([
+		'CHAPTER I. Down the Rabbit-Hole',
+		'CHAPTER II. The Pool of Tears',
+		'CHAPTER III. A Caucus-Race',
+	])
+	expect(first.paragraphs).toHaveLength(8)
+	expect(first.paragraphs[0].text).toBe(
+		'Now Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it.',
+	)
+	expect(second.paragraphs.slice(0, 2).map((p) => p.text)).toEqual([
+		'“How doth the little crocodile',
+		'Improve his shining tail,',
+	])
+	expect(findings).toEqual([])
+})

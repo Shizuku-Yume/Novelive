@@ -225,25 +225,25 @@ async function hydrateBlock(
 		}
 		return textBlock
 	}
-	if (isAttachmentRef(block)) {
-		const data = await readAttachment(project, block.attachmentPath)
-		const imageBlock: ImageContent = {
-			type: 'image',
-			data: data.toString('base64'),
-			mimeType: block.mimeType,
-		}
-		return imageBlock
-	}
-	if (isAssetRef(block)) {
-		const data = await project.readFile(block.filePath)
-		const imageBlock: ImageContent = {
-			type: 'image',
-			data: data.toString('base64'),
-			mimeType: block.mimeType,
-		}
-		return imageBlock
-	}
+	if (isAttachmentRef(block))
+		return hydrateImage(
+			readAttachment(project, block.attachmentPath),
+			block.mimeType,
+		)
+	if (isAssetRef(block))
+		return hydrateImage(project.readFile(block.filePath), block.mimeType)
 	return block
+}
+
+/** 历史里的图丢了或成了空文件：留一句说明，不让整段对话再也发不出去。 */
+async function hydrateImage(
+	file: Promise<Buffer>,
+	mimeType: string,
+): Promise<ImageContent | TextContent> {
+	const data = await file.catch(() => undefined)
+	return data?.length
+		? { type: 'image', data: data.toString('base64'), mimeType }
+		: { type: 'text', text: '（这里原有一张图，文件已丢失。）' }
 }
 
 async function hydrateAgentMessage(

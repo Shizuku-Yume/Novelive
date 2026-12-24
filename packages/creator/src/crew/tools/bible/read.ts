@@ -205,6 +205,7 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 					)
 					const summary = entrySummaryText(item.collection, typedEntry)
 					const scopeLabel = SCOPE_LABELS[item.provenance]
+					if (params.id !== undefined) return JSON.stringify(typedEntry)
 					return `- [${COLLECTION_LABELS[item.collection]} | ${scopeLabel}] ${label} (${typedEntry.id})${summary ? `：${summary}` : ''}`
 				})
 

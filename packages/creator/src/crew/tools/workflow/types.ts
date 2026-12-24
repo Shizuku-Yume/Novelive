@@ -14,6 +14,8 @@ import type { WorkflowControlArgs, WorkflowDispatchArgs } from './params'
 export interface WorkflowControlHooks {
 	onPause?: (workId: string, reason?: string) => Promise<void> | void
 	onResume?: (workId: string, reason?: string) => Promise<void> | void
+	/** 流程改过之后，等着的确认卡按新流程重来：不用停了就接着做。 */
+	onPlanChange?: (workId: string) => void
 	onAnswer?: (workId: string, answer: CardAnswer) => Promise<void>
 	onPriorityChange?: (
 		workId: string,

@@ -1,5 +1,5 @@
 import type { AgentToolResult } from '@earendil-works/pi-agent-core'
-import { arr, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import { projectFiles } from '@novelive/format/model'
 import {
 	defineCrewTool,
@@ -73,8 +73,6 @@ export interface ReviewVerdictRecord {
 	chapterTitle: string
 	chapterRevision: number
 	verdict: 'pass' | 'revise'
-	fidelityScore?: number
-	continuityScore?: number
 	summary: string
 	issues: ReviewIssue[]
 	submittedAt: number
@@ -312,18 +310,6 @@ function buildReviewSubmitCard(record: ReviewVerdictRecord): UiCard {
 				)
 			: comment
 	const fields: UiCardField[] = []
-	if (record.verdict === 'pass' && record.fidelityScore !== undefined) {
-		fields.push({
-			label: '忠实度评分',
-			value: `${Math.round(record.fidelityScore)} / 100`,
-		})
-	}
-	if (record.verdict === 'pass' && record.continuityScore !== undefined) {
-		fields.push({
-			label: '连贯性评分',
-			value: `${Math.round(record.continuityScore)} / 100`,
-		})
-	}
 	for (const [idx, issue] of record.issues.entries()) {
 		const loc = issue.location ? `${issue.location} · ` : ''
 		fields.push({
@@ -373,8 +359,6 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 	const reviewSubmitParams = obj({
 		chapterId: str({ minLength: 1 }),
 		verdict: oneOf(['pass', 'revise']),
-		fidelityScore: opt(num({ minimum: 0, maximum: 100 })),
-		continuityScore: opt(num({ minimum: 0, maximum: 100 })),
 		summary: str({ minLength: 1 }),
 		issues: arr(issueSchema),
 	})
@@ -478,12 +462,6 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 					chapterTitle: chapter.title,
 					chapterRevision: chapter.revision,
 					verdict: params.verdict,
-					...(params.fidelityScore !== undefined
-						? { fidelityScore: params.fidelityScore }
-						: {}),
-					...(params.continuityScore !== undefined
-						? { continuityScore: params.continuityScore }
-						: {}),
 					summary: params.summary,
 					issues,
 					submittedAt: Date.now(),
@@ -515,9 +493,12 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 					`总评：${params.summary}`,
 					...issues.map(
 						(item, idx) =>
-							`${idx + 1}. [${CATEGORY_LABELS[item.category]}/${SEVERITY_LABELS[item.severity]}] ${formatLocationTag(item)}${item.description} -> 建议：${item.suggestion}`,
+							`${idx + 1}. [${CATEGORY_LABELS[item.category]}/${SEVERITY_LABELS[item.severity]}] ${formatLocationTag(item)}${item.description} -> ${item.fix ? `已核对可写入：${[...(item.fix.insertBefore ?? []), item.fix.remove ? '（删去本句）' : item.fix.newLine, ...(item.fix.insertAfter ?? [])].filter(Boolean).join(' / ')}` : `交编剧改：${item.suggestion}`}`,
 					),
-				].join('\n')
+					issues.some((item) => item.fix) && '以上改法在本轮结束后写入剧本。',
+				]
+					.filter(Boolean)
+					.join('\n')
 
 				return {
 					content: [{ type: 'text', text }],

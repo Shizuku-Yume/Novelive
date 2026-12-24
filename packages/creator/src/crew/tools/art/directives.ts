@@ -199,12 +199,7 @@ export function validatePaintAssetId(
 	id: string,
 	kind: ArtPromptInput['kind'],
 ): string | null {
-	if (kind === 'main-visual') {
-		if (id !== 'main_visual' && id !== 'main-visual' && id !== 'style') {
-			return `资产编号「${id}」格式无效：主视觉必须使用 "main_visual"（请勿使用作品编号或自定义名称）。`
-		}
-		return null
-	}
+	if (kind === 'main-visual') return null
 	if (kind === 'character') {
 		if (!TWO_SEGMENT_ID_RE.test(id) && !THREE_SEGMENT_ID_RE.test(id)) {
 			return `资产编号「${id}」格式无效：角色立绘基准必须为「角色/造型/表情」或「角色/造型」小写标识（如 jiang_xiaoman/default/neutral）。`

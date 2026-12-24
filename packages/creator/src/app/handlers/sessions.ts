@@ -74,7 +74,7 @@ import type {
 	CrewHandlerContext,
 	WorkTurn,
 } from './types'
-import { continueMovedPictures } from './workflow'
+import { continueMovedPictures, refreshReview } from './workflow'
 
 async function loadAttachmentImages(
 	project: DomainProject,
@@ -259,6 +259,7 @@ async function prepareSessionTurn(
 				onResume: async (w) => {
 					await scheduler.resumeWork(w)
 				},
+				onPlanChange: (w) => refreshReview(ctx, project, w),
 				onAnswer: (w, answer) =>
 					answerCard(ctx, project, w, session.sessionId, answer),
 				onPriorityChange: async (w, priority) => {

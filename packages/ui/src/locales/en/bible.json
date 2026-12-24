@@ -44,7 +44,6 @@
 	"新造型候选": "New look candidates",
 	"时间线": "Timeline",
 	"未核对": "Unchecked",
-	"未记录来源类型": "Source type not recorded",
 	"本作所选画风": "Style selected for this work",
 	"来源": "Source",
 	"本作品": "This work",
@@ -97,5 +96,7 @@
 	"老年": "Older adult",
 	"画风描述": "Style description",
 	"不想要的写法": "Avoid",
-	"、": ", "
+	"、": ", ",
+	"还没画的造型": "Outfits not drawn yet",
+	"{{chapter}}起": "From {{chapter}}"
 }

@@ -456,6 +456,7 @@ export class ProductionSlotQueue {
 					).run(result.detail ?? null, workId)
 					return
 				} else store.deliver(task.executionId, result.status)
+				indexInterruptions(project, workId)
 				db.prepare(
 					'UPDATE work SET resume_chapter_id=NULL,queue_reason=? WHERE work_id=?',
 				).run(result.detail ?? null, workId)

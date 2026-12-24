@@ -38,7 +38,41 @@ export async function readArchive(scope: Scope) {
 		data.citations = [...(data.citations ?? []), ...(page.citations ?? [])]
 		data.nextCursor = page.nextCursor
 	}
+	// 接口按编号翻页；看的人要按书里出现的先后。
+	const { character, location, timeline, foreshadowing } = data.bible
+	character.sort(inOrder((c) => c.firstSeenChapter))
+	location.sort(inOrder((l) => l.firstSeenChapter))
+	timeline.sort(inOrder((e) => e.chapterId))
+	foreshadowing.sort(inOrder((f) => f.plantedChapter))
+	// 造型照设定里换装的先后，不按编号字母。
+	const looks = new Map(
+		character.flatMap((c) =>
+			(c.costumes ?? []).map((x, i) => [`${c.id}/${x.id}`, i] as const),
+		),
+	)
+	const place = ({ assetId }: Art) => {
+		const [owner, look] = assetId.split('/')
+		return { owner, at: looks.get(`${owner}/${look}`) ?? Infinity }
+	}
+	data.assets.sort((a, b) => {
+		const [x, y] = [place(a), place(b)]
+		if (x.owner !== y.owner) return x.owner < y.owner ? -1 : 1
+		return x.at === y.at
+			? a.assetId.localeCompare(b.assetId, 'en')
+			: x.at - y.at
+	})
+	const drawn = new Set(
+		data.assets.flatMap((a) => (a.currentContent ? place(a).owner : [])),
+	)
+	location.sort((a, b) => Number(drawn.has(b.id)) - Number(drawn.has(a.id)))
 	return { ...data, revision }
+}
+
+function inOrder<T>(chapter: (entry: T) => string | undefined) {
+	return (a: T, b: T) =>
+		(chapter(a) ?? '~').localeCompare(chapter(b) ?? '~', 'en', {
+			numeric: true,
+		})
 }
 
 export type Original = NonNullable<

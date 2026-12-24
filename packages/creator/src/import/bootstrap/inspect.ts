@@ -11,12 +11,17 @@ import type { ParsedSource } from './types'
 const digest = (bytes: Uint8Array) =>
 	createHash('sha256').update(bytes).digest('hex')
 const file = (dir: string, ref: string) => join(dir, 'import-parses', ref)
+// 按哪种文字占多数判断：开头的版权说明、夹带的外文词句不能代表全书。
 function languageOf(text: string) {
-	if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja'
-	if (/\p{Script=Han}/u.test(text)) return 'zh'
-	if (/\p{Script=Hangul}/u.test(text)) return 'ko'
-	if (/\p{Script=Latin}/u.test(text)) return 'en'
-	return 'und'
+	const count = (pattern: RegExp) => text.match(pattern)?.length ?? 0
+	const kana = count(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu)
+	const han = count(/\p{Script=Han}/gu)
+	const hangul = count(/\p{Script=Hangul}/gu)
+	const latin = count(/\p{Script=Latin}+/gu)
+	const most = Math.max(kana + han, hangul, latin)
+	if (!most) return 'und'
+	if (most === kana + han) return kana > han / 10 ? 'ja' : 'zh'
+	return most === hangul ? 'ko' : 'en'
 }
 function describe(source: ParsedSource) {
 	const { book, encoding, sourcePath, format } = source
@@ -27,6 +32,15 @@ function describe(source: ParsedSource) {
 			.map((p) => p.text)
 			.join('\n')
 			.slice(0, 300) ?? ''
+	const longest = chapters.reduce<(typeof chapters)[number] | undefined>(
+		(a, b) => (a && a.paragraphs.length >= b.paragraphs.length ? a : b),
+		undefined,
+	)
+	const sample =
+		longest?.paragraphs
+			.map((p) => p.text)
+			.join('\n')
+			.slice(0, 5000) ?? ''
 	const scores = encoding ? detectTxtEncoding(source.bytes) : []
 	const total = scores.reduce((sum, item) => sum + Math.exp(item.score), 0)
 	const candidates = scores.map((c) => ({
@@ -55,7 +69,7 @@ function describe(source: ParsedSource) {
 			header.match(/^(?:书名|Title)[ \t]*[：:][ \t]*(.+)$/im)?.[1]?.trim() ??
 			fileStem(sourcePath),
 		author: author || null,
-		language: book?.metadata.language ?? languageOf(preview),
+		language: book?.metadata.language ?? languageOf(sample),
 		preview,
 		chapterCount: chapters.length,
 		imageCount: book && 'illustrations' in book ? book.illustrations.length : 0,

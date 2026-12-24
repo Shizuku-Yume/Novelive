@@ -3,7 +3,9 @@ import {
 	sanitizeCardText,
 	type UiCardField,
 } from '../../../agent-runtime'
-import { listItems } from '../../../domain/items'
+import { chapterDisplayLabel } from '../../../domain/assets'
+import { decisionRefFor, listItems } from '../../../domain/items'
+import { evaluateWorkflowPlan } from '../../../domain/settings'
 import { WORK_STATUS_LABELS, workflowError } from './helpers'
 import { type WorkflowControlArgs, workflowControlSchema } from './params'
 import type {
@@ -20,7 +22,7 @@ export function createWorkflowControlTool(
 		name: 'workflow_control',
 		label: '工作流硬控制',
 		description:
-			'直接暂停、恢复当前作品制作流程，或调整队列优先级（立即生效）。创作者在对话里对一张待确认卡表了态（“没问题”“就第二张”“重做，眼睛太大”），用 approve 或 return 替他点卡，不让他再去点一次；没表态的卡不能点。',
+			'直接暂停、恢复当前作品制作流程，或调整队列优先级（立即生效）。创作者说先做到某章为止，用 stop_after 填那一章：它发布后停下等他看过再继续；不想停了用 cancel_stop_after。创作者在对话里对一张待确认卡表了态（“没问题”“就第二张”“重做，眼睛太大”），用 approve 或 return 替他点卡，不让他再去点一次；没表态的卡不能点。',
 		parameters: workflowControlSchema,
 		executionMode: 'sequential',
 		replay: 'never',
@@ -72,6 +74,9 @@ export function createWorkflowControlTool(
 						'没有找到这张卡。先用 crew_show_card 的 list 查当前待办和编号。',
 						{ action },
 					)
+				const choices =
+					decisionRefFor(ctx.project, ctx.workId, proposalId)
+						?.orderedCandidateIds?.length ?? 0
 				signal?.throwIfAborted()
 				await ctx.controlHooks.onAnswer(ctx.workId, {
 					proposalId,
@@ -85,7 +90,7 @@ export function createWorkflowControlTool(
 							type: 'text',
 							text:
 								action === 'approve'
-									? `已替创作者确认「${card}」，制作接着往下走。`
+									? `已替创作者确认「${card}」${choices ? `，用的是${choices > 1 ? `${choices} 张里的` : ''}第 ${pick ?? 1} 张` : ''}，制作接着往下走：后面该写的、该画的由成员自动做，做好会送来确认，不要自己再做一份。`
 									: `已按创作者的意见退回「${card}」重做。`,
 						},
 					],
@@ -95,6 +100,88 @@ export function createWorkflowControlTool(
 						reason,
 						card,
 					},
+				}
+			}
+
+			if (
+				params.action === 'stop_after' ||
+				params.action === 'cancel_stop_after'
+			) {
+				const { action, chapterId } = params
+				const stop = action === 'stop_after'
+				const chapter =
+					chapterId && ctx.project.store.getChapter(ctx.workId, chapterId)
+				if (!chapter)
+					return workflowError<WorkflowControlDetails>(
+						'没有找到这一章，请填 <current-state> 目录里的章节编号。',
+						{ action },
+					)
+				if (stop && chapter.published)
+					return workflowError<WorkflowControlDetails>(
+						'这一章已经发布了，要停在后面的章就填那一章，要现在停就用 pause。',
+						{ action },
+					)
+				const scope = {
+					workId: ctx.workId,
+					scopeKind: 'chapter' as const,
+					scopeId: chapter.chapterId,
+				}
+				const { stepMap, planRevision } = evaluateWorkflowPlan(ctx.project, {
+					workId: ctx.workId,
+					volumeId: chapter.volumeId,
+					chapterId: chapter.chapterId,
+				})
+				// 默认流程发布后不停，没有单列这一步。
+				const {
+					stepId,
+					role,
+					enabled,
+					label = '章末复核',
+				} = stepMap.chapter_publish ?? {
+					stepId: 'chapter_publish',
+					role: 'producer',
+					enabled: true,
+				}
+				signal?.throwIfAborted()
+				ctx.project.store.upsertWorkflowPlan({
+					...scope,
+					steps: [
+						...(
+							ctx.project.store.getWorkflowPlan(
+								scope.workId,
+								scope.scopeKind,
+								scope.scopeId,
+							)?.steps ?? []
+						).filter((step) => step.stepId !== stepId),
+						{
+							stepId,
+							role,
+							enabled,
+							gate: stop ? 'manual' : 'auto',
+							options: { label, pauseAfter: stop },
+						},
+					],
+					updatedBy: ctx.role,
+				})
+				ctx.onPreferenceChange?.(ctx.workId, planRevision, planRevision, [
+					'workflow',
+				])
+				ctx.controlHooks?.onPlanChange?.(ctx.workId)
+				const place = chapterDisplayLabel(
+					ctx.project,
+					ctx.workId,
+					chapter.chapterId,
+				)
+				return {
+					content: [
+						{
+							type: 'text',
+							text: stop
+								? `已设好：${place}发布后停下，等创作者看过再继续。制作现在照常进行。`
+								: `已取消：${place}做完不再停下。`,
+						},
+					],
+					details: { action, work: existing, card: place },
 				}
 			}
 
@@ -196,6 +283,8 @@ export function createWorkflowControlTool(
 				set_priority: '已调整调度优先级',
 				approve: '已替你确认',
 				return: '已替你退回',
+				stop_after: '做完这章停下',
+				cancel_stop_after: '做完这章不再停',
 			}[action]
 			const fields: UiCardField[] = [
 				{ label: '当前状态', value: WORK_STATUS_LABELS[work.status] },

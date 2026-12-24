@@ -29,6 +29,10 @@ export interface ArtPromptInput {
 	references: readonly ArtPaintReference[]
 	characters?: readonly Character[]
 	characterDescriptionFallback?: string
+	/** 这张立绘画的是哪一套造型；与外貌里写的衣着不一致时以它为准。 */
+	outfit?: string
+	/** 事件图里每个人这一刻穿的造型。 */
+	worn?: readonly { name: string; look: string }[]
 	keep?: readonly string[]
 	retryNote?: string
 	/** 只改底图的这一处，其余照旧。 */

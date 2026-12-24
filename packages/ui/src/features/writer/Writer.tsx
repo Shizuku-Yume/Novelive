@@ -198,6 +198,7 @@ export function Writer({
 		bible_search: t('按名称或关键词检索设定。'),
 		script_read_chapter: t('查看当前章已交付的剧本。'),
 		script_read_context: t('读取上一章结尾与下一章开头。'),
+		script_search: t('查找前文里某句话的写法。'),
 		rules_list: t('读取当前适用的创作规则。'),
 		writer_config_read: t('查看当前编剧预设与约束。'),
 		crew_delegate: t('让子助手并行查阅资料，汇总带出处的结论。'),

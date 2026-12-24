@@ -74,6 +74,7 @@ import {
 } from '../../packages/creator/src/domain'
 import { adoptFormalAssetCandidate } from '../../packages/creator/src/domain/assets'
 import { resolveInheritedBible } from '../../packages/creator/src/domain/bible'
+import { evaluateWorkflowPlan } from '../../packages/creator/src/domain/settings'
 import {
 	indexImportedSource,
 	SourceIndex,
@@ -1892,8 +1893,6 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			const submitRes = await submitTool.execute('rev1', {
 				chapterId: CHAPTER_1,
 				verdict: 'revise',
-				fidelityScore: 82,
-				continuityScore: 90,
 				summary: '节奏偏快，建议补足环境描写。',
 				issues: [
 					{
@@ -1961,7 +1960,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			).toBe(true)
 		})
 
-		it('art tools: art_direct merges expressions & guards IDs, art_paint compiles prompt & checks PNG, art_inspect handles pass/reject-placeholder/desensitize_proposal', async () => {
+		it('art tools: art_direct merges expressions & guards IDs, art_paint compiles prompt & checks PNG, art_inspect handles pass/reject/desensitize_proposal', async () => {
 			const { project } = await makeTempProject('art-tools')
 			const producerSession = createRoleSession(
 				project,
@@ -2355,6 +2354,17 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				],
 				characters: [character],
 			})
+			const lookOnly = compileArtPrompt({
+				kind: 'character',
+				description: '林晚睡衣',
+				style: '赛璐璐平涂',
+				slots: { subject: '银白短发少女', pose: '站姿', mood: '安静' },
+				references: [],
+				characters: [character],
+				outfit: '白色棉睡衣',
+			})
+			expect(lookOnly).toContain('one specific look: 白色棉睡衣')
+			expect(lookOnly).not.toContain('navy coat')
 			expect(compiled).toContain('Image 1 is a style reference only')
 			expect(compiled).toContain('silver-white hair, amber eyes, navy coat')
 			expect(compiled).toContain('Leave clear empty space above the head')
@@ -2552,13 +2562,10 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				feedback: '多次重试仍偏离设定',
 				retriesExhausted: true,
 			})
-			expect(
-				getDetails<{ placeholderGenerated?: boolean }>(inspectReject)
-					.placeholderGenerated,
-			).toBe(true)
+			expect(inspectReject.isError).toBeFalsy()
 			expect(
 				project.store.getAsset(WORK_ID, 'lin/default/neutral')?.status,
-			).toBe('needs_attention')
+			).toBe('drawn')
 
 			const inspectDesensitize = await supervisorBox.exec(
 				'art_inspect',
@@ -2611,6 +2618,60 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(paintVariant.isError).toBeFalsy()
 			expect(capturedRefs[0]?.role).toBe('base')
 			expect(capturedRefs[0]?.label).toContain('starport/day')
+
+			// 阿诺只画过立绘、没有设定条目；插图也得照他的立绘画，改图时同样带上。
+			const guestPath = `volumes/${VOLUME_ID}/works/${WORK_ID}/assets/arno/war/neutral.webp`
+			await project.writeFile(guestPath, validSprite)
+			project.store.upsertAsset({
+				workId: WORK_ID,
+				assetId: 'arno/war/neutral',
+				kind: 'character',
+				scopeLevel: 'work',
+				scopeId: WORK_ID,
+				filePath: guestPath,
+				status: 'drawn',
+				currentContent: { contentId: 'a'.repeat(64), path: guestPath },
+				metadata: { name: '阿诺' },
+			})
+			const scenePath = `volumes/${VOLUME_ID}/works/${WORK_ID}/assets/cg-duel.webp`
+			await project.writeFile(scenePath, nextBytes)
+			project.store.upsertAsset({
+				workId: WORK_ID,
+				assetId: 'cg-duel',
+				kind: 'cg',
+				scopeLevel: 'work',
+				scopeId: WORK_ID,
+				filePath: scenePath,
+				status: 'drawn',
+				currentContent: { contentId: 'b'.repeat(64), path: scenePath },
+				depicts: { characters: ['lin', 'arno'] },
+				metadata: { characterId: 'lin', chapterId: CHAPTER_1 },
+			})
+			const duel = {
+				assetId: 'cg-duel',
+				kind: 'cg',
+				subject: '两人对峙',
+				pose: '拔剑相向',
+				mood: '紧张',
+			}
+			expect(
+				(await painterBox.exec('art_paint', 'cg1', duel)).isError,
+			).toBeFalsy()
+			expect(capturedRefs.map((r) => r.label)).toContain(
+				'阿诺 design reference',
+			)
+			expect(
+				(
+					await painterBox.exec('art_paint', 'cg2', {
+						...duel,
+						change: '阿诺的衣服改成和立绘一样',
+					})
+				).isError,
+			).toBeFalsy()
+			expect(capturedRefs[0]?.role).toBe('base')
+			expect(capturedRefs.map((r) => r.label)).toContain(
+				'阿诺 design reference',
+			)
 
 			const inspectDesensitizeNoVersion = await supervisorBox.exec(
 				'art_inspect',
@@ -2743,6 +2804,24 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(workAfter.settings.adaptation).toBe('faithful')
 			expect(workAfter.language).toBe('繁體中文')
 			expect(workAfter.settings.outputResolution).toBe('4K')
+
+			const pauses = () =>
+				evaluateWorkflowPlan(project, {
+					workId: WORK_ID,
+					volumeId: VOLUME_ID,
+					chapterId: CHAPTER_2,
+				}).stepMap.chapter_publish?.pauseAfter
+			for (const [action, expected] of [
+				['stop_after', true],
+				['cancel_stop_after', false],
+			] as const) {
+				const set = await producerBox.exec('workflow_control', action, {
+					action,
+					chapterId: CHAPTER_2,
+				})
+				expect(set.isError).toBeFalsy()
+				expect(pauses()).toBe(expected)
+			}
 
 			await producerBox.exec('workflow_control', 'wf5', {
 				action: 'pause',
@@ -3183,7 +3262,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(draftCtx.userPrompt).not.toContain('绝密批注')
 			expect(draftCtx.userPrompt).toContain('林晚')
 			expect(draftCtx.revealedCharacterIds).toContain('lin')
-			expect(draftCtx.userPrompt).toMatch(/沈砚｜称呼：读者此时还不知道/)
+			expect(draftCtx.userPrompt).toMatch(/沈砚｜称呼：本章原文还没出现/)
 			expect(draftCtx.userPrompt).not.toMatch(/林晚｜称呼/)
 			expect(draftCtx.userPrompt).toContain('港口归于寂静')
 			expect(draftCtx.revealedCharacterIds).not.toContain('secret_boss')

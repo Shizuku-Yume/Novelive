@@ -1411,8 +1411,6 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 										args: {
 											chapterId,
 											verdict: 'revise',
-											fidelityScore: 76,
-											continuityScore: 88,
 											summary: '需补充雨夜环境细节后复审。',
 											issues: [
 												{
@@ -1430,8 +1428,6 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						return kernelSse('review_submit', {
 							chapterId,
 							verdict: 'pass',
-							fidelityScore: 95,
-							continuityScore: 96,
 							summary: '忠实还原原作氛围与角色台词，格式规范，审校通过。',
 							issues: [],
 						})

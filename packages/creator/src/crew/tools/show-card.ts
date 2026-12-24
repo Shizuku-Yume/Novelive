@@ -16,8 +16,11 @@ import type { CrewItem } from '../../contract/items'
 import {
 	chapterDisplayLabel,
 	createDisplayTextResolver,
+	getAssetCandidate,
+	listAssetCandidates,
+	workAssetLabel,
 } from '../../domain/assets'
-import { listItems } from '../../domain/items'
+import { decisionRefFor, listItems } from '../../domain/items'
 import type { DomainProject } from '../../domain/project'
 import { WORK_STATUS_LABELS } from './workflow/helpers'
 
@@ -132,8 +135,12 @@ function lookup({ project, workId }: Context, args: Args) {
 					}
 				: undefined
 		const reason = resolve(item.reason)
+		const picture =
+			item.sourceKind === 'asset_failure' &&
+			workAssetLabel(project, workId, target.id)
 		const label = [
 			item.chapterId && chapterDisplayLabel(project, workId, item.chapterId),
+			picture && !reason.includes(picture) && picture,
 			readable(reason) ? reason : '待处理事项',
 		]
 			.filter(Boolean)
@@ -149,8 +156,29 @@ function lookup({ project, workId }: Context, args: Args) {
 			value,
 			...(args.action === 'reopen' && jump ? { jump } : {}),
 		})
+		// 创作者说「这张」「第二张」时，得知道卡上摆着哪几张。
+		const shown = (
+			(proposalId &&
+				decisionRefFor(project, workId, proposalId)?.orderedCandidateIds) ||
+			[]
+		).map((id, i, all) => {
+			const said = getAssetCandidate(project, id)?.inspectionSummary
+			return `  第 ${i + 1} 张${all.length > 1 && i === all.length - 1 ? '（最新）' : ''}${said ? `，监修意见：${said}` : ''}`
+		})
 		options.push(
 			`${label}：${value} itemId=${itemId}${proposalId ? ` proposalId=${proposalId}` : ''}`,
+			...shown,
+			...(item.sourceKind === 'interruption' || item.sourceKind === 'request'
+				? ['  创作者说继续时，用 workflow_control 的 resume 接上。']
+				: []),
+			...(picture
+				? listAssetCandidates(project, workId, target.id)
+						.filter((c) => c.state === 'pending')
+						.map(
+							(c) =>
+								`  有一张画好没验完的图 candidateId=${c.candidateId}：创作者看过认可就用 assets_adopt 换上；要监修再验就 resume。`,
+						)
+				: []),
 		)
 	}
 	const status = `查询时的制作状态：${WORK_STATUS_LABELS[work.status]}。`
@@ -175,7 +203,7 @@ export function createShowCardTool(ctx: Context) {
 		name: 'crew_show_card',
 		label: '展示卡片',
 		description:
-			'result 仅用于按要求展示重要成果，必填 title、summary、fields（每项 label、value），不创建审批。list 只查当前作品的有效待办及编号。reopen 用查询返回的 itemId 和对应的 proposalId 重显原卡入口，模糊时省略编号列出全部候选。不得猜测编号或以重启制作代替重显。',
+			'result 仅用于按要求展示重要成果，必填 title、summary、fields（每项 label、value），不创建审批。list 只查当前作品的有效待办、编号和卡上的候选图。reopen 用查询返回的 itemId 和对应的 proposalId 重显原卡入口，模糊时省略编号列出全部候选。不得猜测编号或以重启制作代替重显。',
 		parameters,
 		executionMode: 'sequential',
 		replay: 'never',

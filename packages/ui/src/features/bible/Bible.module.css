@@ -83,6 +83,7 @@
 .identity {
 	display: grid;
 	gap: var(--space-1);
+	margin-block-end: var(--space-2);
 }
 .archive {
 	display: grid;
@@ -241,6 +242,18 @@
 .art:has([data-tile-variant="look"]) {
 	width: var(--tile-look-w);
 }
+/* 侧列里的大图跟着列宽走。 */
+@media (max-width: 1100px) {
+	.pictureDetail {
+		--tile-scene-w: calc(
+			var(--pane-w-240) -
+			var(--space-6) -
+			var(--space-5) *
+			2
+		);
+		--tile-scene-h: calc(var(--tile-scene-w) * 9 / 16);
+	}
+}
 .placeHero {
 	display: grid;
 	grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
@@ -256,15 +269,16 @@
 		gap: var(--space-3);
 	}
 }
-@media (max-width: 960px) {
+@media (max-width: 720px) {
 	.layout {
-		display: flex;
 		flex-direction: column;
 	}
 	.indexPane {
 		width: 100%;
 		max-height: calc(var(--row-h) * 3.5);
 	}
+}
+@media (max-width: 960px) {
 	.profile {
 		flex-wrap: wrap;
 	}

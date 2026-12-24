@@ -44,8 +44,8 @@ import {
 	entryId,
 	findEntry,
 	getCollectionArray,
-	isOutlineReady,
 	normalizeBibleEntryPayload,
+	outlineGap,
 } from './helpers'
 import { entryChange, entryDisplayLabel, entryLabelResolvers } from './labels'
 import type {
@@ -179,9 +179,7 @@ export function createBibleWriteTool(
 								typeof raw.overview === 'string'
 									? raw.overview
 									: (previousSkeleton?.overview ?? ''),
-							chapters: Array.isArray(raw.chapters)
-								? (raw.chapters as VolumeSkeleton['chapters'])
-								: (previousSkeleton?.chapters ?? []),
+							chapters: mergeChapters(ctx, previousSkeleton, raw.chapters),
 						}
 					}
 					const digest: VolumeDigest | undefined =
@@ -198,7 +196,7 @@ export function createBibleWriteTool(
 							: undefined
 					const progress = describeBibleWriteProgress(
 						resolved,
-						isOutlineReady(ctx, skeleton, digest),
+						outlineGap(ctx, skeleton, digest),
 					)
 					if (!changedSkeleton && !changedDigest) {
 						const summaryText = `${volumeDisplayLabel(ctx.volumeId)}的大纲已保存且内容完全相同，未重复写入。`
@@ -432,7 +430,7 @@ export function createBibleWriteTool(
 					: `「${label}」已保存且内容完全相同，未重复写入。`
 				const progress = describeBibleWriteProgress(
 					resolved,
-					isOutlineReady(ctx, skeleton, digest),
+					outlineGap(ctx, skeleton, digest),
 					existing ? undefined : collection,
 				)
 				if (!result.changed) {
@@ -543,6 +541,31 @@ export function createBibleWriteTool(
 			}
 		},
 	})
+}
+
+/** 长卷分批写大纲：这次没提到的章沿用已写的，按目录顺序排。 */
+function mergeChapters(
+	ctx: BibleToolsContext,
+	previous: VolumeSkeleton | undefined,
+	chapters: unknown,
+): VolumeSkeleton['chapters'] {
+	const saved = previous?.chapters ?? []
+	if (!Array.isArray(chapters)) return saved
+	const incoming = chapters as VolumeSkeleton['chapters']
+	const order = new Map(
+		ctx.project.store
+			.listChapters(ctx.workId)
+			.map(({ chapterId }, i) => [chapterId, i]),
+	)
+	const given = new Set(incoming.map(({ chapterId }) => chapterId))
+	return [
+		...saved.filter((c) => order.has(c.chapterId) && !given.has(c.chapterId)),
+		...incoming,
+	].sort(
+		(a, b) =>
+			(order.get(a.chapterId) ?? order.size) -
+			(order.get(b.chapterId) ?? order.size),
+	)
 }
 
 function outlineText(

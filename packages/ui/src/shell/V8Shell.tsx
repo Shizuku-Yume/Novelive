@@ -67,6 +67,7 @@ export function V8Shell({
 	renderWork?: (
 		work: CurrentWork,
 		openSession: (session: SessionHost) => void,
+		onChange: (work: CurrentWork) => void,
 	) => ReactNode
 	slot: (go: (to: string) => void) => ReactNode
 	notifications?: ReactNode | ((close: () => void) => ReactNode)
@@ -215,9 +216,10 @@ export function V8Shell({
 								<span className={styles.workName}>
 									<strong>{currentWork.title}</strong>
 									<span className={styles.workMeta}>
-										{currentWork.volumeTitle && (
-											<>{currentWork.volumeTitle} · </>
-										)}
+										{currentWork.volumeTitle &&
+											currentWork.volumeTitle !== currentWork.title && (
+												<>{currentWork.volumeTitle} · </>
+											)}
 										{t('{{published}} / {{chapters}} 章', {
 											published: currentWork.published,
 											chapters: currentWork.chapters,
@@ -229,10 +231,14 @@ export function V8Shell({
 									aria-hidden="true"
 								/>
 							</ButtonLink>
-							{renderWork?.(currentWork, (target) => {
-								setMaximized(false)
-								setSession(target)
-							})}
+							{renderWork?.(
+								currentWork,
+								(target) => {
+									setMaximized(false)
+									setSession(target)
+								},
+								setCurrentWork,
+							)}
 						</section>
 					)}
 				</nav>

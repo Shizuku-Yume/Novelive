@@ -79,7 +79,9 @@ it('改名换掉台词、显示名和设定，不碰编号、别名与原名，�
 			regex: true,
 		})
 		expect(all.details?.total).toBe(2)
-		expect(JSON.stringify(all.content)).toContain('按说话人（含独白）：雷姆 2')
+		expect(JSON.stringify(all.content)).toContain(
+			'按说话人（含独白）：雷姆（rem）2',
+		)
 		const wrong = await search.execute('find', {
 			query: '走了',
 			chapterIds: ['ch-none'],

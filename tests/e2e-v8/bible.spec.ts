@@ -329,7 +329,6 @@ test('R611–613 · 设定集、素材与出处', async () => {
 			await expect(pane).toContainText('参考来源')
 			await expect(pane).toContainText(archive.bible.style[0].description)
 			await expect(pane).not.toContainText('未核对')
-			await expect(pane).toContainText('未记录来源')
 			const sample = pane.locator('[data-tile-variant=scene]').first()
 			await expect(sample).toHaveCSS('width', '240px')
 			await expect(sample).toHaveCSS('height', '135px')
@@ -379,7 +378,6 @@ test('R611–613 · 设定集、素材与出处', async () => {
 				`画风库 · ${adopted.name} · v${adopted.version}`,
 			)
 			await expect(pane).not.toContainText(adopted.styleId)
-			await expect(pane).not.toContainText('未记录来源')
 			await shot('bible-style')
 			await tab('世界与术语')
 			await expect(pane).toContainText('晨光启程')

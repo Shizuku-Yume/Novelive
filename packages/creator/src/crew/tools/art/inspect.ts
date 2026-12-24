@@ -27,14 +27,12 @@ import {
 	rejectAssetCandidate,
 	requireCurrentAttempt,
 	workAssetLabel,
-	writeAssetPlaceholder,
 } from '../../../domain/assets'
 import type { ProposalRecord } from '../../../domain/project'
 import { withAssetWriteLock } from '../../../domain/script'
 import { findOrCreateProducerSession, roleDisplayName } from '../crew-sync'
 import { artError, translateArtError } from './errors'
 import { CHECK_LABELS } from './labels'
-import { generatePlaceholderWebp } from './technical-check'
 import type { ArtToolsContext } from './types'
 
 const styleItemVerdictSchema = obj({
@@ -69,7 +67,6 @@ const artInspectSchema = obj({
 		] as const),
 	),
 	feedback: str(),
-	retriesExhausted: opt(bool()),
 	desensitizeProposal: opt(
 		obj({
 			reason: str({ minLength: 1 }),
@@ -87,7 +84,6 @@ interface ArtInspectDetails {
 	versionId?: string
 	verdict: ArtInspectArgs['verdict']
 	feedback: string
-	placeholderGenerated?: boolean
 	awaitingChoice?: boolean
 	proposal?: ProposalRecord
 	proposalTitle?: string
@@ -315,73 +311,35 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 							auditScores: params.scores,
 							styleItems: params.styleItems,
 						}
-						// 池内只记录驳回。重试次数和失败策略由调度池裁定，不能提前改写正式图。
-						const placeholderGenerated =
-							params.retriesExhausted === true &&
-							!currentAttempt(ctx.project, ctx.workId, params.assetId)
-						if (placeholderGenerated) {
-							const placeholderKind =
-								existingAsset.kind === 'character' ||
-								existingAsset.kind === 'expression'
-									? 'character'
-									: existingAsset.kind === 'location' ||
-											existingAsset.kind === 'variant'
-										? 'location'
-										: 'cg'
-							const bytes = await generatePlaceholderWebp(placeholderKind)
-							await writeAssetPlaceholder(ctx.project, {
-								workId: ctx.workId,
-								volumeId: ctx.volumeId,
-								assetId: params.assetId,
-								kind: existingAsset.kind,
-								targetRevision: version.targetRevision,
-								bytes,
-								metadata: { ...metadata, needsAttention: true },
-								needsAttention: true,
-								sessionId: ctx.sessionId,
-								actor: ctx.role,
-								note: feedback,
-								signal,
-								onRecord: () =>
+						await withAssetWriteLock(
+							ctx.project,
+							ctx.workId,
+							params.assetId,
+							() => {
+								signal?.throwIfAborted()
+								ctx.project.store.runInTransaction(() => {
 									rejectAssetCandidate(
 										ctx.project,
 										version.candidateId,
 										feedback,
-									),
-							})
-						} else {
-							await withAssetWriteLock(
-								ctx.project,
-								ctx.workId,
-								params.assetId,
-								() => {
-									signal?.throwIfAborted()
-									ctx.project.store.runInTransaction(() => {
-										rejectAssetCandidate(
-											ctx.project,
-											version.candidateId,
-											feedback,
-										)
-										const latest = ctx.project.store.getAsset(
-											ctx.workId,
-											params.assetId,
-										)
-										if (latest)
-											ctx.project.store.upsertAsset({
-												...latest,
-												metadata: { ...latest.metadata, ...metadata },
-											})
-									})
-								},
-							)
-						}
+									)
+									const latest = ctx.project.store.getAsset(
+										ctx.workId,
+										params.assetId,
+									)
+									if (latest)
+										ctx.project.store.upsertAsset({
+											...latest,
+											metadata: { ...latest.metadata, ...metadata },
+										})
+								})
+							},
+						)
 						return {
 							content: [
 								{
 									type: 'text',
-									text: placeholderGenerated
-										? '已驳回该候选并写入需要处理的占位图。'
-										: `已驳回资产「${params.assetId}」的候选图：${feedback}`,
+									text: '已退回，意见会交给画师。是再画一次还是先用占位图由制作流程决定，你这边不用再做什么。',
 								},
 							],
 							details: {
@@ -389,7 +347,6 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 								versionId: version.candidateId,
 								verdict: 'reject',
 								feedback: params.feedback,
-								placeholderGenerated,
 							},
 						}
 					}
@@ -630,9 +587,7 @@ export function createArtInspectTool(ctx: ArtToolsContext) {
 						? details.awaitingChoice
 							? '造型候选已通过验收，等待创作者选择。'
 							: `资产「${details.assetLabel ?? workAssetLabel(ctx.project, ctx.workId, details.assetId)}」版本已通过审核并正式采用。`
-						: details.placeholderGenerated
-							? `版本已驳回且重试耗尽，已生成占位图并标记资产为「需要处理」。`
-							: `版本已驳回：${sanitizeCardText(details.feedback)}`,
+						: `版本已驳回：${sanitizeCardText(details.feedback)}`,
 					assetIds: [details.assetId],
 					...(details.versionId ? { candidateIds: [details.versionId] } : {}),
 					fields: [

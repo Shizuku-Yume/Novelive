@@ -1,4 +1,4 @@
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core'
@@ -2829,6 +2829,17 @@ describe('agent-crew runtime layer', () => {
 					type: 'image',
 					data: pngBase64,
 					mimeType: 'image/png',
+				})
+			}
+
+			// 断电留下空文件，或文件被删：对话照常能读，不把空图发给模型。
+			const image = join(root, parsed.message.content[1].attachmentPath ?? '')
+			for (const lose of [() => writeFile(image, ''), () => rm(image)]) {
+				await lose()
+				const [message] = await loadSessionMessages(project, session.sessionId)
+				expect((message as { content: unknown[] }).content[1]).toMatchObject({
+					type: 'text',
+					text: expect.stringContaining('文件已丢失'),
 				})
 			}
 		})

@@ -242,7 +242,7 @@ export class Project {
 		const path = projectPath(this.root, relative)
 		const temporary = join(dirname(path), `.${randomUUID()}.tmp`)
 		await mkdir(dirname(path), { recursive: true })
-		await writeFile(temporary, value, { flag: 'wx' })
+		await writeFile(temporary, value, { flag: 'wx', flush: true })
 		try {
 			if (!install) await rename(temporary, path)
 			else if (!install(() => renameSync(temporary, path)))

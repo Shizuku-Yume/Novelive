@@ -54,6 +54,8 @@ export const roleSummarySchema = obj({
 	activeCount: int({ minimum: 0 }),
 	pendingConfirmCount: int({ minimum: 0 }),
 	detail: opt(str()),
+	/** 资料员分章通读时读完的章数。 */
+	reading: opt(obj({ done: int(), total: int() })),
 })
 export type RoleSummaryDto = Static<typeof roleSummarySchema>
 

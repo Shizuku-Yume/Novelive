@@ -81,6 +81,8 @@ export function createWorkflowReadPlanTool(
 						? '填写的是作品编号，不是章节编号。请从本卷目录选择章节。'
 						: '目标章节不属于本作当前卷。请从本卷目录选择章节。',
 				)
+			// 只问一章时不再附上全书目录，长篇的目录有几千字。
+			const asked = chapters.find((ch) => ch.chapterId === params.chapterId)
 			const { steps, planRevision } = evaluateWorkflowPlan(ctx.project, {
 				workId: ctx.workId,
 				volumeId,
@@ -120,7 +122,7 @@ export function createWorkflowReadPlanTool(
 					: steps
 							.map(
 								(step, index) =>
-									`${index + 1}. ${stepLabel(step)}（${roleDisplayName(step.role)}｜${step.enabled ? '启用' : '跳过'}｜${step.gate === 'manual' ? '需人工确认' : '自动推进'}）`,
+									`${index + 1}. ${stepLabel(step)}（${roleDisplayName(step.role)}｜${step.enabled ? '启用' : '跳过'}｜${step.gate === 'manual' ? '需人工确认' : '自动推进'}${step.pauseAfter ? '｜做完后停下等创作者' : ''}）${step.stepId === 'first_chapter_visual' ? '：先定主视觉，再定第一章主要角色的每套立绘' : ''}`,
 							)
 							.join('\n')
 
@@ -128,7 +130,7 @@ export function createWorkflowReadPlanTool(
 				content: [
 					{
 						type: 'text',
-						text: `${targets}\n作品状态：${statusLabel}\n${stepLines}`,
+						text: `${asked ? `「${asked.title}」的流程` : targets}\n作品状态：${statusLabel}\n${stepLines}`,
 					},
 				],
 				details: {
@@ -298,6 +300,7 @@ export function createWorkflowUpdatePlanTool(
 				updated.planRevision,
 				['workflow'],
 			)
+			ctx.controlHooks?.onPlanChange?.(ctx.workId)
 			const title = params.preset
 				? `应用「${params.preset === 'full_auto' ? '全自动' : params.preset === 'default' ? '默认' : params.preset === 'refined' ? '精修' : params.preset}」工作流预设`
 				: `更新${SCOPE_KIND_LABELS[scopeKind]}工作流步骤`

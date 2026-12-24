@@ -258,6 +258,13 @@ export function told(
 				relation,
 				view,
 			})),
+			called: [
+				...new Map(
+					state.beats.flatMap(({ characterId, name }) =>
+						characterId && name ? [[characterId, name] as const] : [],
+					),
+				).values(),
+			],
 		},
 	}
 }

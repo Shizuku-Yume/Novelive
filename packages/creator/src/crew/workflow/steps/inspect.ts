@@ -10,7 +10,12 @@ import { resolveInheritedBible } from '../../../domain/bible'
 import { ExecutionStore } from '../../../domain/execution'
 import { originalFigure, readOriginal } from '../../../domain/illustrations'
 import { defaultSessionTitle } from '../../../domain/session-title'
-import { depictedCharacters, designReference } from '../../tools'
+import {
+	depictedCharacters,
+	designReference,
+	withDrawnGuests,
+	wornOutfit,
+} from '../../tools'
 import type {
 	AssetPoolInspectInput,
 	AssetPoolInspectVerdict,
@@ -116,11 +121,13 @@ export async function defaultInspectAsset(
 			})
 			const names: string[] = []
 			for (const person of depictedCharacters(
-				character,
+				withDrawnGuests(project, workId, character),
 				input.task.depicts?.characters,
 				input.task.promptSummary ?? '',
 			)) {
-				const look = await designReference(project, workId, person)
+				const look = await designReference(project, workId, person, {
+					outfitId: wornOutfit(input.task.metadata, person.id),
+				})
 				if (!look?.bytes) continue
 				images.push(await portraitPreview(look.bytes))
 				names.push(`图 ${images.length} 为「${person.name}」的参考图`)
@@ -148,8 +155,7 @@ export async function defaultInspectAsset(
 			: undefined,
 		portraitNote,
 		'候选图已附上，画风与设定附在下面。看图后直接调用 art_inspect 提交验收结论：',
-		'- 符合要求则 verdict 设为 pass；',
-		'- 存在偏差需重绘则 verdict 设为 reject，并将 retriesExhausted 设为 false（由调度池统一控制重试与占位回退）；',
+		'- 观众一眼能看出不对才判 reject，会按你的意见重画；其余偏差判 pass，写进 feedback；',
 		'- 如需内容降敏调整则 verdict 设为 desensitize_proposal。',
 		await assetBrief(project, { workId, volumeId }, input.task),
 	]
@@ -351,7 +357,7 @@ export async function runStyleVisualInspection(
 			? `当前共有 ${pendingCandidates.length} 张未审候选，请在同一轮里逐张提交结论，通过的判 pass，不达标的判 reject。`
 			: undefined
 	const retryNote = isRetry
-		? `（第 ${attempt}/${maxAttempts} 次验收；若仍需重绘请将 retriesExhausted 设为 false，由流程统一控制重试次数）`
+		? `（第 ${attempt}/${maxAttempts} 次验收）`
 		: undefined
 	const promptText = [
 		`请验收作品「${workTitle}」的主视觉与首章视觉定调候选资产${styleAsset ? `（${styleAsset.assetId}）` : ''}。候选图已附上，编号：${pendingCandidates.map((c) => c.candidateId).join('、')}。看图后直接调用 art_inspect 提交验收结论。${retryNote ?? ''}`,

@@ -19,7 +19,7 @@ import {
 	type DomainProject,
 } from '../../domain'
 import { type AlertRequest, deliverAlerts } from '../../domain/alerts'
-import { runningAction } from '../../domain/board'
+import { readingProgress, runningAction } from '../../domain/board'
 import { sessionActivity, sessionIdentity } from './session-activity'
 
 /**
@@ -221,8 +221,16 @@ export function createCrewEventProjector(
 				summary.status === 'running' &&
 				summary.activeSessionId &&
 				runningAction(project, event.workId, summary.activeSessionId)
+			const reading =
+				project &&
+				role === 'archivist' &&
+				summary.status === 'running' &&
+				summary.activeSessionId
+					? readingProgress(project, event.workId, summary.activeSessionId)
+					: undefined
 			return {
 				...summary,
+				...(reading ? { reading } : {}),
 				...(action && resolve ? { detail: resolve(action) } : {}),
 				activities:
 					project && resolve

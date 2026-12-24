@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Config } from '../contract/config-schema'
-import { isFsError } from '../fs-error'
+import { isFsError, whenFree } from '../fs-error'
 import { type ConfigCipher, isDecryptError } from './cipher'
 import { fileContainsLegacySecrets, mapKeys, migrateKeys } from './secrets'
 
@@ -121,7 +121,7 @@ export async function writeConfigFile(
 		})
 		signal?.throwIfAborted()
 		if (!signal && !onCommit) {
-			await rename(temporary, path)
+			await whenFree(() => rename(temporary, path))
 			return
 		}
 		// Stop cannot interleave publishing the file and recording its undo.

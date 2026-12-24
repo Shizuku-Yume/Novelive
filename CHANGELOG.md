@@ -24,6 +24,7 @@ Each new release lists changes in English first, then in Simplified Chinese. Ent
 #### Fixed
 
 - A power failure while images are being saved no longer leaves empty image files. If an image is already damaged, you can replace it, and conversations that included it keep working.
+- On Windows, production no longer stops with a file permission error when a project file is being read and saved at the same time.
 - After an interruption, images that were drawn but not yet reviewed are reviewed instead of being drawn again.
 - Portraits holding swords or silver objects are no longer rejected for having a checkerboard background.
 - Changing the production steps in a conversation no longer leaves an old confirmation card that cannot be approved.
@@ -54,6 +55,7 @@ Each new release lists changes in English first, then in Simplified Chinese. Ent
 #### 修复
 
 - 修复保存图片时断电会留下空图片的问题。已经损坏的图可以直接换新，用过它的对话也能继续。
+- 修复 Windows 上工程文件同时被读取和保存时，制作提示没有文件权限而停下的问题。
 - 修复制作中断后，已经画好、只差验收的图又被重画一遍的问题。
 - 修复拿着刀剑或银饰的立绘被误判为画了棋盘格背景的问题。
 - 修复在对话里调整制作步骤后，旧的确认卡点不动的问题。

@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+
 export function isFsError(
 	error: unknown,
 	...codes: string[]
@@ -17,5 +19,22 @@ export async function existing<T>(
 	} catch (error) {
 		if (isFsError(error, 'ENOENT')) return undefined
 		throw error
+	}
+}
+
+/** Windows 不让覆盖或删除正被读取的文件；读完就放开，稍等再来，最多约 1.3 秒。 */
+export async function whenFree<T>(run: () => T | Promise<T>): Promise<T> {
+	for (let wait = 10; ; wait *= 2) {
+		try {
+			return await run()
+		} catch (error) {
+			if (
+				process.platform !== 'win32' ||
+				wait > 640 ||
+				!isFsError(error, 'EPERM', 'EACCES', 'EBUSY')
+			)
+				throw error
+		}
+		await sleep(wait)
 	}
 }

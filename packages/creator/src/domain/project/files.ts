@@ -4,6 +4,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AssetRegistry } from '@novelive/format/model'
+import { whenFree } from '../../fs-error'
 import { assertProjectPathContained } from './containment'
 import { isFsError } from './errors'
 import { indexBibleDocument } from './stores/bible-index'
@@ -69,9 +70,12 @@ export async function writeProjectFileAtomic(
 			signal: options?.signal,
 		})
 		options?.signal?.throwIfAborted()
-		if (!options?.install) {
-			await rename(temporary, abs)
-		} else if (!options.install(() => renameSync(temporary, abs))) {
+		const install = options?.install
+		if (!install) {
+			await whenFree(() => rename(temporary, abs))
+		} else if (
+			!(await whenFree(() => install(() => renameSync(temporary, abs))))
+		) {
 			await rm(temporary, { force: true })
 		}
 	} catch (error) {
@@ -143,7 +147,7 @@ async function materializeIntent(
 	const content = await intentContent(project, intent)
 	if (content === null) {
 		const target = await assertProjectPathContained(project.root, path, 'write')
-		install(() => rmSync(target, { force: true }))
+		await whenFree(() => install(() => rmSync(target, { force: true })))
 	} else {
 		await writeProjectFileAtomic(project.root, path, content, { install })
 	}

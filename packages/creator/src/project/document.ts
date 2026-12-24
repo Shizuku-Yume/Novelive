@@ -27,6 +27,7 @@ import {
 	openProjectCore,
 	type WorkStatus,
 } from '../domain/project'
+import { whenFree } from '../fs-error'
 import { openProjectDatabase, registerProjectWork } from './database'
 import { ProjectError } from './error'
 
@@ -244,8 +245,10 @@ export class Project {
 		await mkdir(dirname(path), { recursive: true })
 		await writeFile(temporary, value, { flag: 'wx', flush: true })
 		try {
-			if (!install) await rename(temporary, path)
-			else if (!install(() => renameSync(temporary, path)))
+			if (!install) await whenFree(() => rename(temporary, path))
+			else if (
+				!(await whenFree(() => install(() => renameSync(temporary, path))))
+			)
 				await rm(temporary, { force: true })
 		} catch (error) {
 			// Cleanup path: the install/rename failure itself propagates via the

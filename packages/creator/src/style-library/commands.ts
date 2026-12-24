@@ -17,6 +17,7 @@ import {
 	styleStepNameValues,
 	uncertainSample,
 } from '../contract/style-library'
+import { whenFree } from '../fs-error'
 import {
 	type ImageConfig,
 	imageRenderer,
@@ -238,7 +239,7 @@ export function registerStyleLibraryCommands(
 				const temporary = path + '.tmp-' + randomUUID()
 				try {
 					await writeFile(temporary, content, { flag: 'wx', flush: true })
-					await rename(temporary, path)
+					await whenFree(() => rename(temporary, path))
 				} catch (error) {
 					await rm(temporary, { force: true })
 					throw error

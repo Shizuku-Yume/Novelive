@@ -9,6 +9,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { join, normalize, sep } from 'node:path'
+import { whenFree } from '../fs-error'
 import { deriveStyleStatus } from './status'
 import {
 	type ParsedStyleRecord,
@@ -149,7 +150,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 		const temporary = `${target}.tmp-${randomUUID()}`
 		try {
 			await writeFile(temporary, bytes, { flag: 'wx', flush: true })
-			await rename(temporary, target)
+			await whenFree(() => rename(temporary, target))
 		} catch (error) {
 			await rm(temporary, { force: true })
 			throw error
@@ -223,7 +224,7 @@ export function createStyleLibraryStore(stylesDir: string): StyleLibraryStore {
 				flag: 'wx',
 				flush: true,
 			})
-			await rename(temporary, jsonPath(styleId))
+			await whenFree(() => rename(temporary, jsonPath(styleId)))
 		} finally {
 			await rm(temporary, { force: true })
 		}

@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { idPattern, projectFiles } from '@novelive/format/model'
 import { type CacheCopyMemo, contentCopy } from '../cache-copy'
 import { assertRealpathContained } from '../containment'
-import { existing, isFsError } from '../fs-error'
+import { existing, isFsError, whenFree } from '../fs-error'
 import { formatBinding, parseBinding } from './binding'
 import { hasWorkStartedProduction } from './database'
 import { Project } from './document'
@@ -521,7 +521,7 @@ export async function writeBinding(
 		`.binding-${workId}-${Math.random().toString(36).slice(2)}.tmp`,
 	)
 	await writeFile(tmp, formatBinding(directory, title))
-	await rename(tmp, file)
+	await whenFree(() => rename(tmp, file))
 }
 
 /**

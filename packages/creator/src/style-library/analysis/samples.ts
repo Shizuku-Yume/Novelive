@@ -11,6 +11,7 @@ import {
 import { join } from 'node:path'
 import { arr, bool, obj, oneOf, str } from '@earendil-works/pi-schema'
 import { AgentRuntimeError, createConcurrencyPool } from '../../agent-runtime'
+import { whenFree } from '../../fs-error'
 import type { TextConnection } from '../../models'
 import { SpendBudgetError } from '../../usage'
 import { effectiveDescription } from '../store'
@@ -463,7 +464,7 @@ async function writeAtomicFile(
 	const temporary = `${target}.tmp-${randomUUID()}`
 	try {
 		await writeFile(temporary, bytes, { flag: 'wx', flush: true })
-		await rename(temporary, target)
+		await whenFree(() => rename(temporary, target))
 	} catch (error) {
 		await rm(temporary, { force: true })
 		throw error

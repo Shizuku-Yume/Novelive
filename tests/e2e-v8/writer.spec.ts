@@ -266,7 +266,6 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 				await page
 					.getByRole('button', { name: '作品设置', exact: true })
 					.click()
-				await page.getByRole('link', { name: '完整作品设置' }).click()
 				const nav = (name: string) =>
 					page.getByTestId('nav-role-' + name).click()
 				const select = page
@@ -283,7 +282,10 @@ test('C32–37 / R607 · 编剧预设、备料、排序与真实试写', async (
 					.toMatchObject({ defaultId: id, overrideId: id, selectedId: id })
 				const requirements = page.getByTestId('work-requirements')
 				await requirements.getByRole('tab', { name: '本作自定' }).click()
-				await requirements.getByRole('textbox').fill('保持分段。')
+				await requirements.getByRole('button', { name: '编辑改编要求' }).click()
+				const editor = page.getByRole('dialog')
+				await editor.getByRole('textbox').fill('保持分段。')
+				await editor.getByRole('button', { name: '应用' }).click()
 				await save()
 				await expect
 					.poll(
@@ -391,7 +393,6 @@ test('92-6 · 按未保存编排预览全文，空资料不补写、不调用模
 			})
 			await page.goto(page.url().split('#')[0] + '#/studio')
 			await page.getByRole('button', { name: '作品设置', exact: true }).click()
-			await page.getByRole('link', { name: '完整作品设置' }).click()
 			await page.getByTestId('nav-writer').click()
 			await expect(input('文风说明')).toHaveValue('第一则：控制节奏。')
 			await button('预览编排').click()

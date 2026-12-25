@@ -17,7 +17,6 @@ export interface Preferences {
 	settingsRevision?: number
 	settingOverrides?: CreationDefaults
 	memberModelOverrides?: Partial<Record<ProductionRole, RoleModelBinding>>
-	memberFastModelOverrides?: Partial<Record<ProductionRole, RoleModelBinding>>
 	roleOverrides?: Partial<Record<CrewRole, RolePreference>>
 	writerOverride?: WriterSettings
 	writerPresetId?: string

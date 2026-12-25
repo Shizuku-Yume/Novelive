@@ -31,7 +31,7 @@ export function MenuScreen({
 	project,
 	onEditor,
 	controller,
-	onWorkPage,
+	exit,
 	onLibrary,
 	onRelocate,
 	relocating,
@@ -40,7 +40,7 @@ export function MenuScreen({
 	| 'project'
 	| 'onEditor'
 	| 'controller'
-	| 'onWorkPage'
+	| 'exit'
 	| 'onLibrary'
 	| 'onRelocate'
 	| 'relocating'
@@ -101,6 +101,11 @@ export function MenuScreen({
 						},
 						!position,
 					)}
+				</>
+			)}
+			{(exit || onLibrary) && (
+				<>
+					<hr className="play-menu-divider" />
 					{onRelocate &&
 						row(
 							relocating ? t('正在记住位置…') : t('记住这个工程位置'),
@@ -114,13 +119,8 @@ export function MenuScreen({
 							go(-1)
 							open(route.returnSession)
 						})}
-					{onWorkPage && row(t('返回制作台'), ChevronLeft, onWorkPage)}
-				</>
-			)}
-			{onLibrary && (
-				<>
-					<hr className="play-menu-divider" />
-					{row(t('返回书库'), Library, onLibrary)}
+					{exit && row(exit.label, ChevronLeft, exit.run)}
+					{onLibrary && row(t('返回书库'), Library, onLibrary)}
 				</>
 			)}
 			<hr className="play-menu-divider" />

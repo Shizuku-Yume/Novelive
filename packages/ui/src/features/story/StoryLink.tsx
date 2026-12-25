@@ -8,21 +8,22 @@ export function StoryLink({
 	workId,
 	version,
 	onOpen,
+	size = 'sm',
 	variant = 'ghost',
 }: {
 	workId: string
 	/** 导入的作品包才有。 */
 	version?: number
 	onOpen?: () => void
-	/** 侧栏里用 navigation，和「试玩」一行。 */
-	variant?: 'ghost' | 'navigation'
+	size?: 'sm' | 'md'
+	variant?: 'ghost' | 'secondary'
 }) {
 	const { t } = useTranslation('story')
 	const navigate = useNavigate()
 	return (
 		<Button
 			variant={variant}
-			size={variant === 'ghost' ? 'sm' : undefined}
+			size={size}
 			icon={DoorOpen}
 			onClick={() => {
 				onOpen?.()

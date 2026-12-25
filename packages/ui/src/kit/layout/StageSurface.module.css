@@ -54,9 +54,9 @@
 }
 
 /* 只让出会话旁的阅读区，不改变舞台、画布或底部渐变的宽度。
-   渲染器按文本盒的上下内边距计算可分页高度，长句可向上撑开。 */
+   文本盒只有正文那么高（对白固定留三行），整体贴着底部控制栏；
+   渲染器按上下内边距计算可分页高度，长句可向上撑开。 */
 .surface :global(.nl-player-textbox) {
-	--dialogue-height: clamp(var(--tile-redraw-w), 24vh, var(--pane-w-280));
 	--fade-height: clamp(var(--space-7), 12vh, var(--tile-expression));
 	--dialogue-gap: 17%;
 	--dialogue-end: calc(var(--dialogue-gap) + var(--play-hud-end, 0px));
@@ -70,11 +70,6 @@
 	display: flex;
 	flex-direction: column;
 	width: 100%;
-	min-height: calc(
-		var(--fade-height) +
-		var(--dialogue-height) +
-		var(--footer-height)
-	);
 	padding: var(--fade-height) var(--dialogue-end) var(--footer-height)
 		var(--dialogue-gap);
 	background: linear-gradient(
@@ -128,6 +123,25 @@
 	:global(.nl-player-textbox)[data-kind="inner"]
 	:global(.nl-text-viewport) {
 	font-style: italic;
+	letter-spacing: 0.03em;
+	opacity: 0.78;
+}
+
+/* 嵌在页面里的舞台：字号和留白跟着画面大小走，比例与全屏一致。 */
+.surface[data-contained] {
+	--player-font-size: max(var(--text-14), 1.67cqw);
+	--player-dialogue-opacity: 0.9;
+}
+
+.surface[data-contained] :global(.nl-player-textbox) {
+	--fade-height: 12cqh;
+	--footer-height: 6cqh;
+}
+
+.surface[data-contained] :global(.nl-player-name) {
+	padding-bottom: 0.7cqh;
+	margin-bottom: 1.8cqh;
+	font-size: max(var(--text-13), 1.4cqw);
 }
 
 .surface[data-dialogue-style="paper"] :global(.nl-player-textbox) {
@@ -162,9 +176,17 @@
 	text-shadow: none;
 }
 
+/* 心里话：斜体、半透明，名字下是虚线，和说出口的话一眼分开。 */
+.surface
+	:global(.nl-player-textbox)[data-kind="inner"]
+	:global(.nl-player-name) {
+	border-bottom-style: dashed;
+	font-weight: 500;
+	opacity: 0.78;
+}
+
 @media (max-width: 700px) {
 	.surface :global(.nl-player-textbox) {
 		--dialogue-gap: 9.52%;
-		--dialogue-height: var(--tile-expression);
 	}
 }

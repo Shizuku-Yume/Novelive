@@ -125,6 +125,14 @@
 	gap: var(--space-2);
 	flex-wrap: wrap;
 }
+.textStatus {
+	max-width: var(--pane-w-420);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-13);
+	color: var(--color-on-surface-variant);
+}
 .settingsNav,
 .returnNav {
 	padding: var(--space-4) var(--space-3);

@@ -7,6 +7,29 @@ type PlayerFixture = { workId: string; projectDir: string }
 const button = (page: Page, name: string) =>
 	page.getByRole('button', { name, exact: true })
 
+/** 从剧本页进试玩：预览编辑 → 全屏。 */
+export async function openPlaytest(page: Page) {
+	await page
+		.getByTestId('shell-sidebar')
+		.getByRole('button', { name: '剧本', exact: true })
+		.click()
+	await button(page, '预览编辑').click()
+	await button(page, '全屏试玩').click()
+	await expect(page.locator('.nl-player-stage')).toBeVisible()
+}
+
+/** 从侧栏的作品页正式游玩。 */
+export async function openPlay(page: Page) {
+	await page
+		.getByTestId('shell-current-work')
+		.getByRole('link', { name: /作品页/ })
+		.click()
+	await page
+		.getByTestId('work-page')
+		.getByRole('button', { name: /^(开始|继续)游玩$/ })
+		.click()
+}
+
 export async function publishProjectThroughGate(
 	page: Page,
 	fixture: PlayerFixture,
@@ -16,8 +39,7 @@ export async function publishProjectThroughGate(
 	return publishV8Chapter(page, workId, {
 		artwork: true,
 		onPlaytest: async () => {
-			await button(page, '试玩').click()
-			await expect(page.locator('.nl-player-stage')).toBeVisible()
+			await openPlaytest(page)
 			await expect(page.locator('.nl-player')).toHaveAttribute(
 				'data-chapter-id',
 				'ch0001',
@@ -70,8 +92,6 @@ export async function openFollowingProjectChapter(
 		'data-chapter-id',
 		next.chapterId,
 	)
-	await expect(button(page, '问制作组')).toBeVisible()
-	await expect(button(page, '去剧本')).toBeVisible()
 	await expect(button(page, '确认本章')).toHaveCount(0)
 	await shot('player-later-chapter')
 }

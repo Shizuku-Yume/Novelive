@@ -73,9 +73,7 @@ export interface CrewAppDependencies {
 			sessionId: string
 			isPainterVariant?: boolean
 			workOverrides?: WorkRoleModelOverrides
-			workFastOverrides?: WorkRoleModelOverrides
 			stepBinding?: import('../../contract/config-schema').RoleModelBinding
-			fast?: boolean
 		},
 	) => Promise<CrewResolvedModelTarget>) & {
 		preflight?: import('../../config').ConfigStore['preflight']

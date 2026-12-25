@@ -16,12 +16,18 @@ export const alertsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 								(await ctx.deps.listBoundWorkIds?.()) ?? ctx.runtimes.keys(),
 							),
 						]
-				return Promise.all(
+				const opened = await Promise.allSettled(
 					ids.map(async (id) => ({
 						workId: id,
 						project: await ctx.openProjectForWork(id),
 					})),
 				)
+				// 汇总时跳过文件夹已不在的作品；点名查某一部才报错。
+				return opened.flatMap((o) => {
+					if (o.status === 'fulfilled') return [o.value]
+					if (workId) throw o.reason
+					return []
+				})
 			}
 			registry.register('crew.alerts', (input) =>
 				ctx.runWrapped(async () => {

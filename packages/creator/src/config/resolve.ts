@@ -33,6 +33,23 @@ export function dropLegacyWriterSampling(writer: unknown) {
 		delete writer.sampling
 }
 
+/** 每个职务只剩一个模型；差分以前真正生效的是快速那份，搬过来。 */
+export function dropLegacyFastModels(production: unknown) {
+	if (
+		!production ||
+		typeof production !== 'object' ||
+		!('roleFastModels' in production)
+	)
+		return
+	const { roleFastModels: fast, roleModels: regular } = production as {
+		roleFastModels?: { painterVariant?: unknown }
+		roleModels?: { painterVariant?: unknown }
+	}
+	if (fast?.painterVariant && regular)
+		regular.painterVariant = fast.painterVariant
+	delete production.roleFastModels
+}
+
 export function validWriter({ writer }: ProductionSettings) {
 	for (const rule of writer.replacements) {
 		if (validateReplacementRegex(rule.find, rule.flags) !== null) return false

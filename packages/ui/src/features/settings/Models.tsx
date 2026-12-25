@@ -188,7 +188,7 @@ export function Binding({
 		...(empty ? [{ binding: null, label: empty }] : []),
 		...(recovery ? [] : textSlotOrder).map((slot) => ({
 			binding: slot,
-			label: slots()[slot],
+			label: t('跟随{{name}}', { name: slots()[slot] }),
 			group: t('模型槽位'),
 		})),
 		...candidates.map(({ ref, label, group }) => ({
@@ -208,6 +208,8 @@ export function Binding({
 		typeof choice === 'string'
 			? findAssignedModel(config, choice)
 			: candidates.find((item) => same(choice, item.ref))
+	const level =
+		value && typeof value === 'object' ? value.thinkingLevel : undefined
 	return (
 		<div className={s.bindingControls}>
 			<Select
@@ -220,14 +222,13 @@ export function Binding({
 				}))}
 				onChange={(id) => change(options[Number(id)].binding)}
 			/>
-			{choice && selected && (
+			{/* 跟随槽位时思考量也跟着槽位；以前单独改过的仍显示，好让人改回去。 */}
+			{choice && selected && (typeof choice === 'object' || level) && (
 				<ThinkingSelect
 					label={label}
 					model={selected.model}
 					provider={selected.provider}
-					value={
-						value && typeof value === 'object' ? value.thinkingLevel : undefined
-					}
+					value={level}
 					change={(thinkingLevel) =>
 						change(
 							!thinkingLevel

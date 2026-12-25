@@ -130,7 +130,6 @@ const connections: CommandInput<'config.update'> = {
 	assignments: { main, visual },
 	production: {
 		roleModels: { writer: 'writing' },
-		roleFastModels: { writer: quick },
 		roleSettings: {
 			writer: {
 				systemPrompt: '使用常用字。',
@@ -332,7 +331,7 @@ it('C06/C07 · B03 · R:605 · S16 稀疏覆盖跟随全局，原色清空，计
 		})
 	}))
 
-it('69 · 空书库读取七职务目录和系统提示模板，单项清除全局快速绑定，不动差分与本作覆写', () =>
+it('69 · 空书库读取七职务目录和系统提示模板，本作打开时沿用同一份', () =>
 	hostTest(async ({ call, create }) => {
 		await call('config.update', connections)
 		for (const role of crewRoles) {
@@ -351,76 +350,14 @@ it('69 · 空书库读取七职务目录和系统提示模板，单项清除全�
 			enabled: false,
 			source: 'global',
 		})
-		expect(global.effectiveFastBinding.actualModel).toBe('text-b')
 		expect((await call('library.list', {})).works).toEqual([])
-		await call('config.update', {
-			production: { roleFastModels: { painter: main, painterVariant: quick } },
-		})
 		const { workId } = await create()
-		const get = (role: 'writer' | 'painter' | 'painterVariant') =>
-			call('crew.roleSettings.get', { workId, role })
-		const local = await get('writer')
+		const local = await call('crew.roleSettings.get', {
+			workId,
+			role: 'writer',
+		})
 		expect(local.builtInPrompt).toBe(global.builtInPrompt)
 		expect(local.tools).toEqual(global.tools)
-		const save = async (
-			role: 'writer' | 'painterVariant',
-			fastBinding: typeof main | null,
-		) =>
-			call('crew.roleSettings.save', {
-				workId,
-				role,
-				revision: (await get(role)).revision,
-				patch: { fastBinding },
-			})
-		await save('writer', main)
-		await save('painterVariant', main)
-		expect((await get('writer')).effectiveFastBinding).toMatchObject({
-			source: 'work',
-			actualModel: 'text-a',
-		})
-		expect((await get('painterVariant')).effectiveFastBinding).toMatchObject({
-			source: 'work',
-			actualModel: 'text-a',
-		})
-		await save('painterVariant', null)
-		expect((await get('painterVariant')).effectiveFastBinding).toMatchObject({
-			source: 'global',
-			actualModel: 'text-b',
-		})
-		expect((await get('painter')).effectiveFastBinding.actualModel).toBe(
-			'text-a',
-		)
-		await save('writer', null)
-		expect((await get('writer')).effectiveFastBinding).toMatchObject({
-			source: 'global',
-			actualModel: 'text-b',
-		})
-		await call('config.update', {
-			production: { roleFastModels: { writer: null } },
-		})
-		const current = await call('config.get', {})
-		expect(current).toMatchObject({
-			production: { roleFastModels: { painter: main, painterVariant: quick } },
-		})
-		if ('configError' in current) throw Error(current.configError.reason)
-		expect(current.production.roleFastModels).not.toHaveProperty('writer')
-		expect((await get('writer')).effectiveFastBinding).toMatchObject({
-			source: 'regular',
-			actualModel: 'text-a',
-		})
-		await call('config.update', {
-			production: { roleFastModels: { writer: quick, painterVariant: null } },
-		})
-		expect((await get('writer')).effectiveFastBinding).toMatchObject({
-			source: 'global',
-			actualModel: 'text-b',
-		})
-		expect((await get('painterVariant')).effectiveFastBinding.source).toBe(
-			'regular',
-		)
-		expect((await get('painter')).effectiveFastBinding.actualModel).toBe(
-			'text-a',
-		)
 	}))
 
 it('92-8 · 本作可独立恢复内置或跟随全局，恢复默认不改工具权限', () =>
@@ -466,7 +403,7 @@ it('92-8 · 本作可独立恢复内置或跟随全局，恢复默认不改工�
 		expect(restored.tools).toEqual(inherited.tools)
 	}))
 
-it('C31 · S10 七职务独立常规/快速选项，差分、跨供应商、预检、职责和能力回退', () =>
+it('C31 · S10 七职务独立选模型，差分、跨供应商、预检、职责和能力回退', () =>
 	hostTest(async ({ create, call }) => {
 		const configured = await call('config.update', connections)
 		expect(JSON.stringify(configured)).not.toContain('offline-test')
@@ -478,33 +415,19 @@ it('C31 · S10 七职务独立常规/快速选项，差分、跨供应商、预�
 			source: 'global',
 			fallbackReason: 'slot_unavailable',
 		})
-		expect((await get('producer')).effectiveFastBinding).toMatchObject({
-			source: 'regular',
-			fallbackReason: 'fast_unset',
-			actualModel: 'text-a',
-		})
 		for (const role of crewRoles) {
 			const view = await get(role)
 			expect(view.builtInPrompt.length).toBeGreaterThan(0)
 			expect(view.tools.every((t) => t.description.length > 0)).toBe(true)
-			const fastBinding = role === 'art_supervisor' ? visual : quick
 			const saved = await call('crew.roleSettings.save', {
 				workId,
 				role,
 				revision: view.revision,
-				patch: {
-					binding: role === 'art_supervisor' ? visual : main,
-					fastBinding,
-				},
+				patch: { binding: role === 'art_supervisor' ? visual : main },
 			})
 			expect(saved.effectiveBinding).toMatchObject({
 				source: 'work',
 				actualModel: role === 'art_supervisor' ? 'vision-b' : 'text-a',
-			})
-			expect(saved.effectiveFastBinding).toMatchObject({
-				source: 'work',
-				providerId: 'beta',
-				actualModel: role === 'art_supervisor' ? 'vision-b' : 'text-b',
 			})
 		}
 		const variant = await get('painterVariant')
@@ -556,15 +479,12 @@ it('C31 · S10 七职务独立常规/快速选项，差分、跨供应商、预�
 				systemPrompt: null,
 				toolPermissions: { rules_write: null },
 				binding: null,
-				fastBinding: null,
 			},
 		})
 		expect(cleared).toMatchObject({
 			promptSource: 'global',
 			systemPrompt: '使用常用字。',
 			binding: null,
-			fastBinding: null,
-			effectiveFastBinding: { source: 'global', actualModel: 'text-b' },
 		})
 		expect(cleared.tools.find((t) => t.name === 'rules_write')).toMatchObject({
 			source: 'global',
@@ -807,7 +727,6 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 				text: string,
 				tool: string,
 				args: unknown,
-				fast = false,
 			) => {
 				const { call } = instance
 				const {
@@ -825,7 +744,7 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 						kernelSseTurn('核实本作。', [{ name: tool, args }]),
 						textSse('已处理。'),
 					)
-				await call('session.send', { workId, sessionId, text, fast })
+				await call('session.send', { workId, sessionId, text })
 				await done.promise
 				const final = await call('session.get', { workId, sessionId })
 				expect(
@@ -878,19 +797,16 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 				expect(await config.resolveWriterDefaults()).toEqual(
 					global.production.writer,
 				)
-				const denied = await turn(
-					'writer',
-					'快速核对。',
-					'rules_write',
-					{ action: 'add', text: '越权要求不能落盘。' },
-					true,
-				)
-				expect(denied.model).toBe('text-b')
+				const denied = await turn('writer', '快速核对。', 'rules_write', {
+					action: 'add',
+					text: '越权要求不能落盘。',
+				})
+				expect(denied.model).toBe('text-a')
 				expect((await call('crew.rules.list', { workId })).rules).toHaveLength(
 					0,
 				)
-				// 第一轮已发给乙，先保存新的快速绑定，再放行乙的工具调用响应。
-				const saveFast = async (fastBinding: typeof main | null) => {
+				// 第一轮已发给甲，先换成乙，再放行甲的工具调用响应。
+				const rebind = async (binding: typeof main) => {
 					const role = 'writer'
 					const { revision } = await call('crew.roleSettings.get', {
 						workId,
@@ -900,24 +816,24 @@ it('C32 · B03 · S10/S16 直聊按本作/快速绑定解析；拒绝越权调�
 						workId,
 						role,
 						revision,
-						patch: { fastBinding },
+						patch: { binding },
 					})
 				}
 				const first = requests.length
-				afterDispatch = () => saveFast(main)
-				await turn('writer', '核实生效的规则。', 'rules_list', {}, true)
+				afterDispatch = () => rebind(quick)
+				await turn('writer', '核实生效的规则。', 'rules_list', {})
 				expect(requests.slice(first).map((r) => r.model)).toEqual([
-					'text-b',
 					'text-a',
+					'text-b',
 				])
 				expect(requests[first + 1].messages).toContainEqual(
 					expect.objectContaining({ role: 'tool' }),
 				)
-				afterDispatch = () => saveFast(null)
-				await turn('writer', '再次核实规则。', 'rules_list', {}, true)
+				afterDispatch = () => rebind(main)
+				await turn('writer', '再次核实规则。', 'rules_list', {})
 				expect(requests.slice(first + 2).map((r) => r.model)).toEqual([
-					'text-a',
 					'text-b',
+					'text-a',
 				])
 				const before = await call('workflow.get', { workId })
 				await turn('producer', '交办要求。', 'workflow_update_work_settings', {

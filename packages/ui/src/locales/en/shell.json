@@ -1,5 +1,7 @@
 {
 	"{{published}} / {{chapters}} 章": "{{published}} / {{chapters}} chapters",
+	"编辑": "Edit",
+	"打开{{title}}的作品页": "Open the page for {{title}}",
 	"主导航": "Main navigation",
 	"关闭": "Close",
 	"关闭 Novelive": "Close Novelive",
@@ -12,7 +14,6 @@
 	"创作端未能启动。": "The creator could not start.",
 	"取消": "Cancel",
 	"当前作品": "Current work",
-	"打开{{title}}的制作台": "Open {{title}} in Studio",
 	"无法重新启动创作端": "Unable to restart authoring service",
 	"暂无通知": "No notifications",
 	"最大化窗口": "Maximize window",

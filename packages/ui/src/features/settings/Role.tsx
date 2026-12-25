@@ -6,7 +6,6 @@ import {
 	type RoleModelBinding,
 	roleModelDefaults,
 } from '@novelive/creator/contract'
-import { Pencil, RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,11 +13,9 @@ import {
 	type CrewRoleId,
 	FollowGlobalField,
 	KvRow,
-	Modal,
 	SegmentedTabs,
 	Select,
 	Spinner,
-	Textarea,
 	Toggle,
 } from '../../kit'
 import { call } from './api'
@@ -39,6 +36,7 @@ import {
 	useHeaderSave,
 } from './Preferences'
 import s from './Preferences.module.css'
+import { TextEditor } from './TextEditor'
 
 type View = CommandOutput<'crew.roleSettings.get'>
 type Patch = CommandInput<'crew.roleSettings.save'>['patch']
@@ -120,12 +118,7 @@ function RoleEditor({
 }) {
 	const { t } = useTranslation('settings')
 	const [pending, set] = useSettingsDraft('role', workId, role)
-	const {
-		patch: draft = {},
-		diff,
-		fastDiff,
-		revision = view.revision,
-	} = pending ?? {}
+	const { patch: draft = {}, diff, revision = view.revision } = pending ?? {}
 	const [writerPresets, setWriterPresets] =
 		useState<CommandOutput<'writer.presets.list'>>()
 	const [selected, setWriterPreset] = useSettingsDraft(
@@ -155,19 +148,14 @@ function RoleEditor({
 		global: t('全局'),
 		default: t('默认'),
 		step: t('流程步骤'),
-		regular: t('沿用常规模型'),
 	}
-	function binding(key: ProductionRole, fast: boolean, label: string) {
-		const base = fast
-			? production.roleFastModels?.[key]
-			: (production.roleModels[key] ?? roleModelDefaults[key])
+	function binding(key: ProductionRole, label: string) {
+		const base = production.roleModels[key] ?? roleModelDefaults[key]
 		const data = key === 'painterVariant' ? variant : view
-		const field = fast ? 'fastBinding' : 'binding'
-		const bindingDraft =
-			key === 'painterVariant' ? (fast ? fastDiff : diff) : draft[field]
+		const bindingDraft = key === 'painterVariant' ? diff : draft.binding
 		const own =
-			bindingDraft === undefined ? (local ? data?.[field] : base) : bindingDraft
-		const resolved = fast ? data?.effectiveFastBinding : data?.effectiveBinding
+			bindingDraft === undefined ? (local ? data?.binding : base) : bindingDraft
+		const resolved = data?.effectiveBinding
 		const selected = local ? (own ?? base) : own
 		const provider = config.providers.find((p) => p.id === resolved?.providerId)
 		const current = resolved && (
@@ -178,7 +166,7 @@ function RoleEditor({
 						: t('未指定'),
 				})}
 				{local && ' · ' + source[resolved.source]}
-				{resolved.fallbackReason && resolved.source !== 'regular' && (
+				{resolved.fallbackReason && (
 					<span className={s.problem}>
 						{' '}
 						· {t('绑定不可用，请检查模型能力与配置。')}
@@ -187,19 +175,16 @@ function RoleEditor({
 			</>
 		)
 		const update = (v: RoleModelBinding | null) => {
-			if (key === 'painterVariant') {
-				set({ ...pending, revision, [fast ? 'fastDiff' : 'diff']: v })
-			} else change({ [field]: v })
+			if (key === 'painterVariant') set({ ...pending, revision, diff: v })
+			else change({ binding: v })
 		}
 		const picker = (
 			<Binding
 				config={config}
 				label={label}
-				empty={local ? t('跟随全局') : fast ? t('沿用常规模型') : t('职务默认')}
+				empty={local ? t('跟随全局') : t('职务默认')}
 				value={selected}
-				change={(v) =>
-					update(v ?? (local || fast ? null : roleModelDefaults[key]))
-				}
+				change={(v) => update(v ?? (local ? null : roleModelDefaults[key]))}
 			/>
 		)
 		return local ? (
@@ -209,15 +194,7 @@ function RoleEditor({
 					label={label}
 					globalValue={bindingLabel(config, base)}
 					isCustom={!!own}
-					onModeChange={(custom) =>
-						update(
-							custom
-								? (base ??
-										data?.effectiveBinding.binding ??
-										roleModelDefaults[key])
-								: null,
-						)
-					}
+					onModeChange={(custom) => update(custom ? base : null)}
 				>
 					{picker}
 				</FollowGlobalField>
@@ -275,10 +252,7 @@ function RoleEditor({
 		if (role === 'writer') setWriterPreset(undefined)
 	}
 	async function submit() {
-		const hasRoleChanges =
-			Object.keys(draft).length > 0 ||
-			diff !== undefined ||
-			fastDiff !== undefined
+		const hasRoleChanges = Object.keys(draft).length > 0 || diff !== undefined
 		if (hasRoleChanges) {
 			if (local && workId) {
 				if (Object.keys(draft).length)
@@ -288,7 +262,7 @@ function RoleEditor({
 						revision,
 						patch: draft,
 					})
-				if (diff !== undefined || fastDiff !== undefined) {
+				if (diff !== undefined) {
 					const latest = await call('crew.roleSettings.get', {
 						workId,
 						role: 'painterVariant',
@@ -297,7 +271,7 @@ function RoleEditor({
 						workId,
 						role: 'painterVariant',
 						revision: latest.revision,
-						patch: { binding: diff, fastBinding: fastDiff },
+						patch: { binding: diff },
 					})
 				}
 			} else {
@@ -305,12 +279,6 @@ function RoleEditor({
 					roleModels: {
 						...(draft.binding ? { [role]: draft.binding } : {}),
 						...(diff ? { painterVariant: diff } : {}),
-					},
-					roleFastModels: {
-						...(draft.fastBinding !== undefined
-							? { [role]: draft.fastBinding }
-							: {}),
-						...(fastDiff !== undefined ? { painterVariant: fastDiff } : {}),
 					},
 					roleSettings: {
 						[role]: {
@@ -351,7 +319,6 @@ function RoleEditor({
 		dirty:
 			Object.keys(draft).length > 0 ||
 			diff !== undefined ||
-			fastDiff !== undefined ||
 			writerPreset !== undefined,
 		save: submit,
 		reset,
@@ -364,11 +331,8 @@ function RoleEditor({
 	return (
 		<>
 			<Group title={t('模型')}>
-				{binding(role, false, t('模型绑定'))}
-				{binding(role, true, t('快速模型'))}
-				{role === 'painter' && binding('painterVariant', false, t('差分模型'))}
-				{role === 'painter' &&
-					binding('painterVariant', true, t('差分快速模型'))}
+				{binding(role, t('使用的模型'))}
+				{role === 'painter' && binding('painterVariant', t('差分模型'))}
 				{role === 'writer' && writerPresets && (
 					<KvRow className={s.formRow} label={t('编剧预设')} labelWidth="wide">
 						<div className={s.end}>
@@ -498,7 +462,6 @@ export function RolePrompt({
 	compact?: boolean
 }) {
 	const { t } = useTranslation('settings')
-	const [editing, edit] = useState<string>()
 	const { builtInPrompt } = view
 	const inherited = globalPrompt || builtInPrompt
 	const custom =
@@ -514,20 +477,18 @@ export function RolePrompt({
 		if (own !== custom) onChange(own ? inherited : null)
 	}
 	const actions = (
-		<span className={s.end}>
-			<span className={s.muted}>
-				{current === builtInPrompt ? t('默认') : t('已修改')}
-			</span>
-			<Button
-				icon={Pencil}
-				size={compact ? 'sm' : 'md'}
-				onClick={() => edit(current)}
-			>
-				{t('编辑系统提示词')}
-			</Button>
-		</span>
+		<TextEditor
+			label={label}
+			title={t('编辑系统提示词')}
+			status={current === builtInPrompt ? t('默认') : t('已修改')}
+			value={current}
+			fallback={builtInPrompt}
+			compact={compact}
+			onChange={(value) =>
+				onChange(!view.workId && value === builtInPrompt ? '' : value)
+			}
+		/>
 	)
-	const close = () => edit(undefined)
 	return (
 		<>
 			{view.workId && !compact ? (
@@ -555,47 +516,6 @@ export function RolePrompt({
 					onChange={(v) => choose(v === 'custom')}
 				/>
 			)}
-			<Modal
-				open={editing !== undefined}
-				title={t('编辑系统提示词')}
-				size="wide"
-				onClose={close}
-				footer={
-					<>
-						<div className={s.grow}>
-							<Button
-								variant="ghost"
-								icon={RotateCcw}
-								onClick={() => edit(builtInPrompt)}
-							>
-								{t('恢复默认')}
-							</Button>
-						</div>
-						<Button onClick={close}>{t('取消')}</Button>
-						<Button
-							variant="primary"
-							disabled={!editing?.trim()}
-							onClick={() => {
-								if (editing !== undefined && editing !== current)
-									onChange(
-										!view.workId && editing === builtInPrompt ? '' : editing,
-									)
-								close()
-							}}
-						>
-							{t('应用')}
-						</Button>
-					</>
-				}
-			>
-				<Textarea
-					aria-label={label}
-					value={editing ?? ''}
-					onChange={edit}
-					rows={14}
-					maxRows={20}
-				/>
-			</Modal>
 		</>
 	)
 }

@@ -30,8 +30,10 @@ export type Scene = {
 const idPattern = /\s+#([\da-f]{4})\s*$/
 export function readLine(raw: string, actions: string[], id: string): Line {
 	const text = raw.trim().replace(idPattern, '')
-	const [, speaker = '', inner, alias = ''] =
-		/^([a-z0-9_-]+)(\s+\(inner\))?(?:\s+as\s+([^:]+))?:/.exec(text) ?? []
+	const [, speaker = '', before, alias = '', after] =
+		/^([a-z0-9_-]+)(\s+\(inner\))?(?:\s+as\s+([^:]+?))?(\s+\(inner\))?:/.exec(
+			text,
+		) ?? []
 	const kind = text.startsWith('@wait')
 		? 'wait'
 		: text.startsWith('@caption')
@@ -44,7 +46,7 @@ export function readLine(raw: string, actions: string[], id: string): Line {
 		actions,
 		speaker,
 		alias,
-		inner: !!inner,
+		inner: !!(before ?? after),
 		kind,
 		body: body.replace(marker, ''),
 		continuation: marker.test(body),

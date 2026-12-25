@@ -1,5 +1,6 @@
 export { BackLink, type BackLinkProps } from './BackLink'
 export type { CompactHeaderProps } from './CompactHeader'
+export { NextGlyph } from './NextGlyph'
 export {
 	Pane,
 	type PaneBreakpoint,

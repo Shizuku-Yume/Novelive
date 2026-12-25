@@ -13,7 +13,7 @@ const modelDiagnostics = new Set([
 	msg('回复达到模型的输出上限，内容不完整。'),
 	msg('请在模型设置中提高输出上限，或缩短单次生成的内容。'),
 	msg('模型回复中途停止'),
-	msg('只收到部分正文，未作为完整结果保存。'),
+	msg('回复没有收完，未作为完整结果保存。'),
 	msg('可以直接继续；重新生成会多用一次额度。'),
 ])
 const diagnostic = (text: string) =>

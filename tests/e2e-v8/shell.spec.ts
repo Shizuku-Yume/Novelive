@@ -307,9 +307,9 @@ test('真实工程：创建系列及多卷，打开会话宿主，Esc 按层返�
 			// 放大视口，完整展示成员列表与会话面板两组截图。
 			await resizeV8Window(app, page, 1440, 900)
 			await shootMatrix(app, page, 'studio-crew')
-			await current.getByRole('link', { name: '打开雾港夜色的制作台' }).click()
-			await expect(page).toHaveURL(/#\/studio$/)
-			await expect(page.getByTestId('studio')).toBeVisible()
+			await current.getByRole('link', { name: '打开雾港夜色的作品页' }).click()
+			await expect(page).toHaveURL(/#\/work$/)
+			await expect(page.getByTestId('work-page')).toBeVisible()
 			await page.keyboard.press('Escape')
 			await expectLibrary()
 			await sidebar.getByRole('button', { name: /制片/ }).click()

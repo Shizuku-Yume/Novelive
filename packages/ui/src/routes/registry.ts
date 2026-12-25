@@ -4,7 +4,7 @@ import { Assets } from '../features/assets'
 import { Bible } from '../features/bible'
 import { Create } from '../features/create'
 import { Install } from '../features/install'
-import { libraryRoute } from '../features/library'
+import { libraryRoute, WorkPage } from '../features/library'
 import { PlayerPage } from '../features/player'
 import { queueRoute } from '../features/queue'
 import { Review } from '../features/review'
@@ -13,7 +13,6 @@ import { Script } from '../features/script'
 import { Series } from '../features/series'
 import { SettingsPage, settingsRoute } from '../features/settings'
 import { Share } from '../features/share'
-import { Source } from '../features/source'
 import { StoryPage } from '../features/story'
 import { studioRoute } from '../features/studio'
 import { StyleDetail, stylesRoute } from '../features/styles'
@@ -23,6 +22,7 @@ import { welcomeRoute } from '../features/welcome'
 const registered = [
 	{ path: '/player', kind: 'player', parent: '/', Component: PlayerPage },
 	{ path: '/story', kind: 'player', parent: '/', Component: StoryPage },
+	{ path: '/work', kind: 'work', parent: '/', Component: WorkPage },
 	{ path: '/bible', kind: 'bible', parent: '/studio', Component: Bible },
 	{ path: '/assets', kind: 'assets', parent: '/studio', Component: Assets },
 	{ path: '/redraw', kind: 'redraw', parent: '/studio', Component: Rework },
@@ -57,7 +57,6 @@ const registered = [
 		Component: Review,
 	},
 
-	{ path: '/source', parent: '/studio', kind: 'source', Component: Source },
 	{ path: '/script', parent: '/studio', kind: 'script', Component: Script },
 	{ path: '/create', parent: '/', kind: 'create', Component: Create },
 	{ path: '/install', parent: '/', kind: 'install', Component: Install },

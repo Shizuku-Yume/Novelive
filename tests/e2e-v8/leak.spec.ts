@@ -59,7 +59,6 @@ test('W1 四语 · 真实两步欢迎、书库、制作和已发布作品的正�
 			['studio', '/studio', 'chapter-board'],
 			['queue', '/queue', 'production-queue-page'],
 			['bible', '/bible', 'bible'],
-			['source', '/source', 'reader'],
 			['script', '/script', 'script-lines'],
 			['review-import', '/review/import', 'outline'],
 			['review-outline', '/review/outline', 'outline'],

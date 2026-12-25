@@ -44,7 +44,8 @@ export interface PlayerControlsProps extends ProgressControlsProps {
 	awaitingClick: boolean
 	onResume(): void
 	workTitle?: string
-	onWorkPage?: () => void
+	/** 工程作品退出时去的地方；安装的作品没有，回书库。 */
+	exit?: { label: string; run(): void }
 	ended?: boolean
 	reread?: boolean
 	nextChapter?: ControlChapter

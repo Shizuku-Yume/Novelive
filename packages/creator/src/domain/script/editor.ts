@@ -86,11 +86,13 @@ export function readableLine(line: string, label: Labeler) {
 			: `〔${kind}〕`
 	}
 	if (/^(?:scene|source)\s/.test(text)) return ''
-	const spoken = /^([\w-]*)(\s+\(inner\))?(?:\s+as\s+([^:]+))?:\s*(.*)$/.exec(
-		text,
-	)
+	const spoken =
+		/^([\w-]*)(\s+\(inner\))?(?:\s+as\s+([^:]+?))?(\s+\(inner\))?:\s*(.*)$/.exec(
+			text,
+		)
 	if (!spoken) return text
-	const [, id, inner, alias, body] = spoken
+	const [, id, before, alias, after, body] = spoken
+	const inner = before ?? after
 	const words = body.replace(/\{[^}]*\}/g, '')
 	if (!id) return words
 	return `${alias?.trim() ?? label(id)}${inner ? '（独白）' : ''}：${words}`

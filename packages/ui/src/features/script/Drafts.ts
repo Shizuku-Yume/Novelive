@@ -1,6 +1,7 @@
 import type { DraftContent, DraftKey } from '@novelive/creator/contract'
 import { call, chapterKey, type Position } from '../source'
 import {
+	compile,
 	content,
 	encode,
 	lineText,
@@ -71,6 +72,19 @@ export async function read(at: Position) {
 	} catch (reason) {
 		await call('editor.close', { ...at, editorId: editor.editorId })
 		throw reason
+	}
+}
+/** 本章还没应用的修改，编译好直接能放；没有修改就没有。 */
+export async function readDraft(at: Position) {
+	const { editor, base, initial } = await read(at)
+	try {
+		if (!different(content(base, initial))) return
+		return {
+			scenes: compile(editor, initial),
+			entries: editor.registry.entries,
+		}
+	} finally {
+		await call('editor.close', { ...at, editorId: editor.editorId })
 	}
 }
 export type Document = Awaited<ReturnType<typeof read>>

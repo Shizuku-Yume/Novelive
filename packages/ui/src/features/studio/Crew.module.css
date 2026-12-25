@@ -44,6 +44,22 @@
 	color: var(--color-on-surface-variant);
 }
 
+.faces {
+	display: flex;
+	flex: 1;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.chevron {
+	flex: none;
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.idle[aria-expanded="true"] .chevron {
+	transform: rotate(180deg);
+}
+
 .status {
 	font-size: var(--text-12);
 	color: var(--color-on-surface-variant);

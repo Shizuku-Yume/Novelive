@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { msg, scoped } from '../../../i18n'
 import { Button, ProgressMeter } from '../../../kit'
-import type { ControlChapter } from './control-types'
+import type { ControlChapter, PlayerControlsProps } from './control-types'
 import { chapterPhaseFraction } from './controller'
 import { renderIcon } from './QuickBar'
 
@@ -42,7 +42,7 @@ export function EndOverlays({
 	auto,
 	skipRead,
 	onResume,
-	onWorkPage,
+	exit,
 	onLibrary,
 	onReplayChapter,
 }: {
@@ -55,18 +55,14 @@ export function EndOverlays({
 	auto: boolean
 	skipRead: boolean
 	onResume(): void
-	onWorkPage?: () => void
+	exit?: PlayerControlsProps['exit']
 	onLibrary?: () => void
 	onReplayChapter?: () => void
 }) {
 	const waitProgress = waiting
 		? chapterPhaseFraction(waiting.progress.split(' · '))
 		: undefined
-	const finalePrimary = onWorkPage
-		? { label: t('返回作品页'), action: onWorkPage }
-		: onLibrary
-			? { label: t('返回书库'), action: onLibrary }
-			: null
+	const finale = exit ?? (onLibrary && { label: t('返回书库'), run: onLibrary })
 	return (
 		<>
 			{waiting && (
@@ -126,14 +122,14 @@ export function EndOverlays({
 								{reread ? t('重看结束') : t('已读到最新进度')}
 							</h3>
 							<div className="play-end-actions">
-								{finalePrimary && (
+								{finale && (
 									<Button
 										className="play-action"
 										variant="primary"
-										icon={onWorkPage ? LogOut : LibraryBig}
-										onClick={finalePrimary.action}
+										icon={exit ? LogOut : LibraryBig}
+										onClick={finale.run}
 									>
-										{finalePrimary.label}
+										{finale.label}
 									</Button>
 								)}
 								<Button

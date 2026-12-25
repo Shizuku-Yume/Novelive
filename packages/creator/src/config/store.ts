@@ -25,6 +25,7 @@ import { migrateLegacyProviders as migrateLegacyProvidersBody } from './provider
 import {
 	defaultConfig,
 	defaultProduction,
+	dropLegacyFastModels,
 	dropLegacyWriterSampling,
 	findProviderModel,
 	imageModel,
@@ -56,6 +57,7 @@ const updateValidator = compile(configUpdateSchema)
 
 function isValidStoredConfig(input: unknown): input is Config {
 	const production = (input as Config | null)?.production
+	dropLegacyFastModels(production)
 	dropLegacyWriterSampling(production?.writer)
 	const presets = production?.writerCatalog?.presets
 	if (Array.isArray(presets))
@@ -238,14 +240,6 @@ export function createConfigStore(
 						current.production)
 						? {
 								...currentProduction,
-								roleFastModels: pruneRoleModels(
-									nextProviders ?? [],
-									{
-										...currentProduction.roleFastModels,
-										...production?.roleFastModels,
-									},
-									nextAssignments,
-								),
 								roleSettings: {
 									...currentProduction.roleSettings,
 									...Object.fromEntries(

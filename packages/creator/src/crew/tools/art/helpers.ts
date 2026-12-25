@@ -54,6 +54,18 @@ export function defaultAssetFilePath(
 	return `volumes/${volumeId}/works/${workId}/assets/${assetId}.webp`
 }
 
+/** 有的模型会把可选字段全填上：不需要基准的画面填了还没画的编号，当作没填。 */
+export const askedBase = (
+	{ project, workId }: ArtToolsContext,
+	{ kind, baseAssetId }: { kind: string; baseAssetId?: string },
+) =>
+	baseAssetId &&
+	(kind === 'expression' ||
+		kind === 'variant' ||
+		project.store.getAsset(workId, baseAssetId)?.currentContent)
+		? baseAssetId
+		: undefined
+
 // 工具参数不能覆盖登记过的派生关系。省略基准时与实际参考图解析使用相同规则。
 export function manualPaintBase(
 	ctx: ArtToolsContext,
@@ -68,7 +80,7 @@ export function manualPaintBase(
 			: params.kind
 	const base =
 		existing?.baseAssetId ??
-		params.baseAssetId ??
+		askedBase(ctx, { kind, baseAssetId: params.baseAssetId }) ??
 		(kind === 'expression'
 			? `${assetPrefixOf(assetId)}/neutral`
 			: kind === 'variant'

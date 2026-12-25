@@ -72,7 +72,10 @@ import {
 	DomainProject,
 	saveSceneScript,
 } from '../../packages/creator/src/domain'
-import { adoptFormalAssetCandidate } from '../../packages/creator/src/domain/assets'
+import {
+	adoptFormalAssetCandidate,
+	listAssetCandidates,
+} from '../../packages/creator/src/domain/assets'
 import { resolveInheritedBible } from '../../packages/creator/src/domain/bible'
 import { evaluateWorkflowPlan } from '../../packages/creator/src/domain/settings'
 import {
@@ -2672,6 +2675,65 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			expect(capturedRefs.map((r) => r.label)).toContain(
 				'阿诺 design reference',
 			)
+
+			// 有的模型把可选字段全填上：没有附图、基准没画过、候选编号是编的，都照样出图，
+			// 「只改一处」仍在现在这张上改。
+			const surplus = {
+				attachedAs: 'look',
+				originals: [],
+				candidateId: 'cg-duel',
+				expressionCue: '',
+				retryNote: '',
+				keep: [],
+			}
+			expect(
+				(
+					await painterBox.exec('art_paint', 'cg3', {
+						...duel,
+						...surplus,
+						baseAssetId: 'lin/unpainted/neutral',
+					})
+				).isError,
+			).toBeFalsy()
+			expect(
+				(
+					await painterBox.exec('art_paint', 'cg4', {
+						...duel,
+						...surplus,
+						change: '天色改成黄昏',
+					})
+				).isError,
+			).toBeFalsy()
+			expect(capturedRefs[0]?.label).toBe('picture to edit')
+			expect(
+				(
+					await painterBox.exec('art_paint', 'ap_var2', {
+						assetId: 'starport/night',
+						kind: 'variant',
+						subject: '星港夜间泊位',
+						pose: 'none',
+						mood: '静谧深蓝夜色',
+						...surplus,
+					})
+				).isError,
+			).toBeFalsy()
+			// 在没定稿的变体上再改一处，仍认得它照的是哪张基准，否则验收通过也换不上。
+			await painterBox.exec('art_paint', 'ap_var3', {
+				assetId: 'starport/night',
+				kind: 'variant',
+				subject: '星港夜间泊位',
+				pose: 'none',
+				mood: '静谧深蓝夜色',
+				change: '灯光再暗一些',
+			})
+			const [firstNight, ...laterNights] = listAssetCandidates(
+				project,
+				WORK_ID,
+				'starport/night',
+			)
+			expect(firstNight.baseRef).toBeTruthy()
+			for (const { baseRef } of laterNights)
+				expect(baseRef?.contentId).toBe(firstNight.baseRef?.contentId)
 
 			const inspectDesensitizeNoVersion = await supervisorBox.exec(
 				'art_inspect',

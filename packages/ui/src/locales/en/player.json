@@ -1,4 +1,5 @@
 {
+	"返回剧本": "Back to script",
 	"重试此素材": "Retry this asset",
 	"存档已损坏。重建前会备份原文件，新存档从空白开始。": "The save data is damaged. Rebuilding backs up the original file and starts with empty progress.",
 	"备份并重建存档": "Back up and rebuild saves",

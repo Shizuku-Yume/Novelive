@@ -1,0 +1,36 @@
+.glyph {
+	position: absolute;
+	left: 0;
+	top: 0;
+	z-index: 4;
+	display: inline-flex;
+	color: var(--stage-accent);
+	opacity: 0.7;
+	pointer-events: none;
+	animation: bob 1.5s ease-in-out infinite;
+}
+
+[data-ui-hidden="true"] ~ .glyph {
+	display: none;
+}
+
+[data-dialogue-style="paper"]:has(
+		[data-kind="dialogue"],
+		[data-kind="inner"],
+		[data-kind="narration"]
+	)
+	~ .glyph {
+	color: var(--stage-frame);
+}
+
+@keyframes bob {
+	0%,
+	100% {
+		transform: translateY(0);
+		opacity: 0.7;
+	}
+	50% {
+		transform: translateY(4px);
+		opacity: 1;
+	}
+}

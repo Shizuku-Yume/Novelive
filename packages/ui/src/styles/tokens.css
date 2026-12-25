@@ -322,6 +322,7 @@
 	/* 会话右侧覆盖面板 */
 	--chat-width: 392px;
 	--chat-gap: var(--space-3);
+	--script-stage-w: min(100%, calc(48vh * 16 / 9));
 	--script-discussion-directory-h: 35%;
 	--chat-max-content: 820px;
 

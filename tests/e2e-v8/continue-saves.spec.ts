@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { expect, test } from '@playwright/test'
+import { openPlay } from './support/player-paths'
 import { publishV8Chapter } from './support/project'
 import { onStudio } from './support/studio'
 
@@ -24,7 +25,7 @@ test('损坏的进度通过播放器显式备份重建后进入原章', async ()
 			const file = join(saves, 'progress.json')
 			const damaged = '{"saves": ['
 			await writeFile(file, damaged)
-			await page.getByRole('button', { name: '试玩', exact: true }).click()
+			await openPlay(page)
 			const repair = page.getByRole('button', { name: '备份并重建存档' })
 			await expect(repair).toBeVisible()
 			expect(await readFile(file, 'utf8')).toBe(damaged)

@@ -153,51 +153,6 @@
 	pointer-events: none;
 }
 
-/* ---------- 下一句提示 ---------- */
-.play-next-glyph {
-	position: absolute;
-	left: 0;
-	top: 0;
-	z-index: 4;
-	display: inline-flex;
-	color: var(--stage-accent);
-	opacity: 0.7;
-	pointer-events: none;
-	animation: play-next-bob 1.5s ease-in-out infinite;
-}
-
-.play-player-surface[data-ui-hidden="true"] ~ .play-next-glyph {
-	display: none;
-}
-
-.play-player-surface[data-dialogue-style="paper"]:has(
-		[data-kind="dialogue"],
-		[data-kind="inner"],
-		[data-kind="narration"]
-	)
-	~ .play-next-glyph {
-	color: var(--stage-frame);
-}
-
-@keyframes play-next-bob {
-	0%,
-	100% {
-		transform: translateY(0);
-		opacity: 0.7;
-	}
-	50% {
-		transform: translateY(4px);
-		opacity: 1;
-	}
-}
-
-/* ---------- 减弱动态 ---------- */
-@media (prefers-reduced-motion: reduce) {
-	.play-next-glyph {
-		animation: none;
-	}
-}
-
 /* 工程入口只给图标和文字加局部阴影，不在舞台上铺底。 */
 .play-play-actions {
 	position: absolute;

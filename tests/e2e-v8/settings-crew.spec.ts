@@ -122,25 +122,21 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 				'writer',
 			]) {
 				await nav('role-' + role)
-				await expect(combo('模型绑定')).toBeVisible()
-				await expect(combo('快速模型')).toBeVisible()
+				await expect(combo('使用的模型')).toBeVisible()
 				await expect(button('编辑系统提示词')).toBeVisible()
 				if (role === 'painter') {
-					await combo('差分快速模型').selectOption({ label: '快速模型' })
+					await combo('差分模型').selectOption({ label: '跟随写作模型' })
 					await save()
 					await expect
 						.poll(
-							async () =>
-								(await config()).production.roleFastModels?.painterVariant,
+							async () => (await config()).production.roleModels.painterVariant,
 						)
-						.toBe('fast')
+						.toBe('writing')
 				}
 			}
 			await shot('settings-role')
-			await combo('模型绑定').selectOption({ label: '主模型' })
-			await combo('快速模型').selectOption({ label: '快速模型' })
-			await combo('模型绑定 · 思考量').selectOption('high')
-			await combo('快速模型 · 思考量').selectOption('low')
+			await combo('使用的模型').selectOption({ label: '跟随主模型' })
+			await expect(combo('使用的模型 · 思考量')).toHaveCount(0)
 			await toggle('检索原文').click()
 			const setPrompt = async (value: string) => {
 				await button('编辑系统提示词').click()
@@ -153,8 +149,7 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 			await expect
 				.poll(async () => (await config()).production)
 				.toMatchObject({
-					roleModels: { writer: { slot: 'main', thinkingLevel: 'high' } },
-					roleFastModels: { writer: { slot: 'fast', thinkingLevel: 'low' } },
+					roleModels: { writer: 'main', painterVariant: 'writing' },
 					roleSettings: {
 						writer: {
 							toolPermissions: { source_search: false },
@@ -166,18 +161,7 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 					},
 				})
 			await expect(form.getByText('已修改', { exact: true })).toBeVisible()
-			await expect(
-				combo('快速模型').getByRole('option', { name: '沿用常规模型' }),
-			).toHaveCount(1)
-			await shot('settings-role-binding', combo('模型绑定'))
-			await combo('快速模型').selectOption({ label: '沿用常规模型' })
-			await save()
-			await expect
-				.poll(async () => (await config()).production.roleFastModels)
-				.toEqual({ painterVariant: 'fast' })
-			await expect(combo('快速模型').locator('option:checked')).toHaveText(
-				'沿用常规模型',
-			)
+			await shot('settings-role-binding', combo('使用的模型'))
 			await button('编辑系统提示词').click()
 			await expect(dialog.getByRole('textbox')).toHaveValue('对话要简短')
 			await dialog.getByRole('button', { name: '取消' }).click()
@@ -187,7 +171,9 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 			await tab('4K').click()
 			await tab('日本語').click()
 			await tab('密集').click()
-			await text('改编要求').fill('保留悬念')
+			await button('编辑改编要求').click()
+			await dialog.getByRole('textbox').fill('保留悬念')
+			await dialog.getByRole('button', { name: '应用' }).click()
 			await toggle('文风审稿').click()
 			await toggle('忠实度检查').click()
 			await tab('精修').click()
@@ -253,7 +239,6 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 			await expect(tab('光影精修')).toBeVisible()
 			await page.goto(page.url().split('#')[0] + '#/studio')
 			await page.getByRole('button', { name: '作品设置', exact: true }).click()
-			await page.getByRole('link', { name: '完整作品设置' }).click()
 			await expect(text('作品名称')).toHaveValue('雾港夜色')
 			const mode = async (field: string, custom: boolean) => {
 				const row = page.getByTestId('work-' + field)
@@ -369,30 +354,30 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 			await dialog.getByRole('button', { name: '确认' }).click()
 			await expect.poll(rules).toHaveLength(1)
 			await nav('role-writer')
-			const fastMode = (name: string) =>
+			const bindingMode = (name: string) =>
 				form
-					.getByRole('tablist', { name: '快速模型', exact: true })
+					.getByRole('tablist', { name: '使用的模型', exact: true })
 					.getByRole('tab', { name })
 			const roleSettings = () =>
 				callCreator(page, 'crew.roleSettings.get', { workId, role: 'writer' })
-			await fastMode('本作自定').click()
-			await combo('快速模型').selectOption({ label: '快速模型' })
+			await bindingMode('本作自定').click()
+			await combo('使用的模型').selectOption({ label: '跟随快速模型' })
 			await save()
 			await expect.poll(roleSettings).toMatchObject({
-				fastBinding: 'fast',
-				effectiveFastBinding: { source: 'work' },
+				binding: 'fast',
+				effectiveBinding: { source: 'work' },
 			})
-			await expect(fastMode('本作自定')).toHaveAttribute(
+			await expect(bindingMode('本作自定')).toHaveAttribute(
 				'aria-selected',
 				'true',
 			)
-			await fastMode('跟随全局').click()
+			await bindingMode('跟随全局').click()
 			await save()
 			await expect.poll(roleSettings).toMatchObject({
-				fastBinding: null,
-				effectiveFastBinding: { source: 'regular' },
+				binding: null,
+				effectiveBinding: { source: 'global' },
 			})
-			await expect(fastMode('跟随全局')).toHaveAttribute(
+			await expect(bindingMode('跟随全局')).toHaveAttribute(
 				'aria-selected',
 				'true',
 			)
@@ -488,7 +473,6 @@ test('92-5 · 流程检查的顺序、步骤模型、已存移除与本章覆盖
 			const open = (name: string) =>
 				form.getByText(name, { exact: true }).click()
 			await page.getByRole('button', { name: '作品设置', exact: true }).click()
-			await page.getByRole('link', { name: '完整作品设置' }).click()
 			await page.getByTestId('nav-workflow').click()
 			await expect(
 				form.getByRole('heading', { name: '准备与首章' }),
@@ -496,7 +480,7 @@ test('92-5 · 流程检查的顺序、步骤模型、已存移除与本章覆盖
 			await expect(combo('步骤模型')).toHaveCount(0)
 			await expect(button('排序 大纲与资料')).toHaveCount(0)
 			await open('编写剧本')
-			await combo('步骤模型').selectOption({ label: '主模型' })
+			await combo('步骤模型').selectOption({ label: '跟随主模型' })
 			await form.getByRole('switch', { name: '完成后停顿' }).click()
 			await open('绘制画面')
 			await form.getByRole('tab', { name: '停止并等待', exact: true }).click()
@@ -518,8 +502,9 @@ test('92-5 · 流程检查的顺序、步骤模型、已存移除与本章覆盖
 			await expect(save).toBeDisabled()
 			await requirement.fill('核对叙事视角')
 			await combo('负责职务').selectOption('director')
-			await combo('步骤模型').selectOption({ label: '主模型' })
-			await combo('步骤模型 · 思考量').selectOption('medium')
+			await combo('步骤模型').selectOption({ label: '跟随主模型' })
+			// 跟随槽位时思考量也跟着走，没有单独的选项。
+			await expect(combo('步骤模型 · 思考量')).toHaveCount(0)
 			await form.getByRole('tab', { name: '自动通过', exact: true }).click()
 			await button('复制检查').click()
 			await requirement.fill('核对线索顺序')
@@ -542,14 +527,14 @@ test('92-5 · 流程检查的顺序、步骤模型、已存移除与本章覆盖
 					{
 						requirement: '核对线索顺序',
 						role: 'director',
-						modelBinding: { slot: 'main', thinkingLevel: 'medium' },
+						modelBinding: 'main',
 						gate: 'auto',
 						dependsOn: ['chapter_write'],
 					},
 					{
 						requirement: '核对叙事视角',
 						role: 'director',
-						modelBinding: { slot: 'main', thinkingLevel: 'medium' },
+						modelBinding: 'main',
 						gate: 'auto',
 					},
 				])
@@ -571,9 +556,8 @@ test('92-5 · 流程检查的顺序、步骤模型、已存移除与本章覆盖
 			await page.getByTestId('nav-workflow').click()
 			await open('核对叙事视角')
 			await expect(combo('步骤模型').locator('option:checked')).toHaveText(
-				'主模型',
+				'跟随主模型',
 			)
-			await expect(combo('步骤模型 · 思考量')).toHaveValue('medium')
 			await expect(combo('负责职务')).toHaveValue('director')
 			await button('删除检查').click()
 			await save.click()

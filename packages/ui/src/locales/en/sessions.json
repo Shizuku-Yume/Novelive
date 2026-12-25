@@ -74,7 +74,7 @@
 	"回复达到模型的输出上限，内容不完整。": "The reply reached the model’s output limit before it was complete.",
 	"请在模型设置中提高输出上限，或缩短单次生成的内容。": "Raise the output limit in model settings or request a shorter reply.",
 	"模型回复中途停止": "Reply interrupted",
-	"只收到部分正文，未作为完整结果保存。": "Only part of the reply arrived. It was not saved as a completed result.",
+	"回复没有收完，未作为完整结果保存。": "The reply was cut off and was not saved as a complete result.",
 	"拒绝": "Reject",
 	"提案": "Proposal",
 	"收起修改要求": "Show fewer changes",

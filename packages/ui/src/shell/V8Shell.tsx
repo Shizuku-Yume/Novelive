@@ -200,10 +200,11 @@ export function V8Shell({
 							<ButtonLink
 								variant="unstyled"
 								className={styles.workCard}
-								aria-label={t('打开{{title}}的制作台', {
+								aria-label={t('打开{{title}}的作品页', {
 									title: currentWork.title,
 								})}
-								to="/studio"
+								aria-current={pathname === '/work' ? 'page' : undefined}
+								to="/work"
 								onClick={remember}
 							>
 								<WorkCover
@@ -231,6 +232,7 @@ export function V8Shell({
 									aria-hidden="true"
 								/>
 							</ButtonLink>
+							<h2 className={styles.sectionLabel}>{t('编辑')}</h2>
 							{renderWork?.(
 								currentWork,
 								(target) => {

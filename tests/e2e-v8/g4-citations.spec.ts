@@ -2,7 +2,10 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SessionSummaryDto } from '@novelive/creator/contract'
 import { expect, type Locator, type Page, test } from '@playwright/test'
-import { openInstalledSecondChapter } from './support/player-paths'
+import {
+	openInstalledSecondChapter,
+	openPlaytest,
+} from './support/player-paths'
 import { callCreator, publishV8Chapter } from './support/project'
 import { holdTurn } from './support/source-turn'
 import { localCrew, onStudio } from './support/studio'
@@ -610,7 +613,7 @@ test('G4-3 · 工程右键问这一句、拖选引用不推进；安装作品只
 					button: 'right',
 				})
 			}
-			await button('试玩').click()
+			await openPlaytest(page)
 			await expect(text).toHaveAttribute('data-text-finished', 'true')
 			await page.keyboard.press('PageDown')
 			await expect(display).toContainText('你终于来了')

@@ -16,6 +16,10 @@ test('S14 / S15：六卷查找、引用、四种出处经拆合调序后回到�
 		page.setDefaultTimeout(15000)
 		const button = (name: string) =>
 			page.getByRole('button', { name, exact: true })
+		const openSource = async () => {
+			await button('设定集').click()
+			await page.getByRole('tab', { name: '原文', exact: true }).click()
+		}
 		const reader = page.locator('[data-testid=reader]:visible')
 		const marks = reader.locator('mark')
 		const source = await callCreator(page, 'bibleAssets.sourcePage', { workId })
@@ -51,7 +55,7 @@ test('S14 / S15：六卷查找、引用、四种出处经拆合调序后回到�
 		const series = await callCreator(page, 'crew.series', { workId })
 		expect(series.totals.volumes).toBe(6)
 		expect(series.totals.chapters).toBeGreaterThan(20)
-		await button('原文').click()
+		await openSource()
 		await expect(reader.locator('[data-reading-width="720"]')).toBeVisible()
 		const paragraph = reader.locator('[data-paragraph]').nth(1)
 		await expect(paragraph).toHaveText(chosen.text)
@@ -289,7 +293,7 @@ test('S14 / S15：六卷查找、引用、四种出处经拆合调序后回到�
 				expect(answer.returnRoute).toEqual({ workId, view: 'source' })
 			}
 			await button('剧本').click()
-			await button('原文').click()
+			await openSource()
 			await expect(
 				reader.getByRole('button', { name: /旧校舍走廊/ }).first(),
 			).toHaveAccessibleName(/^第一章 旧校舍走廊/)

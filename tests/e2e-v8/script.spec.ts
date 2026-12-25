@@ -252,7 +252,7 @@ test('C16 / B10 / R617：文档编辑、独立字段合并、应用与可玩发�
 			.poll(async () => (await draft())?.content.scenes?.[0].nvs)
 			.toContain('这把钥匙归你。')
 		expect((await player()).script).toEqual(ready.script)
-		await button('原文').click()
+		await button('设定集').click()
 		await button('剧本').click()
 		await expect(line(3)).toHaveValue('下一次别走散。')
 		await expect(button('撤销')).toBeDisabled()
@@ -424,7 +424,7 @@ test('B10：两行独立表情异步交错，分别先提交另一稿和当前�
 				expect((await snapshot()).nvs).toBe(
 					scene(secondBefore, firstBefore, text),
 				)
-				await button('原文').click()
+				await button('设定集').click()
 				await button('剧本').click()
 				await expect(ui.getByTestId('script-line')).toHaveCount(2)
 				await expect(button('应用修改')).toBeDisabled()

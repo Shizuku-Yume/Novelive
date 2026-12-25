@@ -268,6 +268,7 @@ export function AlertTarget({
 							player: {
 								workId,
 								chapterId: ref.target.chapterId ?? ref.target.id,
+								playtest: true,
 							},
 						},
 					})

@@ -92,7 +92,6 @@ export interface CrewConfigLike {
 				import('../../contract/settings').RolePreference | undefined
 			>
 		>
-		roleFastModels?: WorkRoleModelOverrides
 		roleModels?: Partial<
 			Record<CrewProductionRoleKey, CrewRoleModelBinding | undefined>
 		>
@@ -484,9 +483,7 @@ export function resolveCrewRoleModel(
 	role: CrewRole,
 	options?: {
 		workOverrides?: WorkRoleModelOverrides
-		workFastOverrides?: WorkRoleModelOverrides
 		stepBinding?: CrewRoleModelBinding
-		fast?: boolean
 		isPainterVariant?: boolean
 	},
 ): ResolvedCrewModelSlot {
@@ -497,10 +494,6 @@ export function resolveCrewRoleModel(
 		: role
 	const binding =
 		options?.stepBinding ??
-		(options?.fast
-			? (options.workFastOverrides?.[roleKey] ??
-				config.production?.roleFastModels?.[roleKey])
-			: undefined) ??
 		options?.workOverrides?.[roleKey] ??
 		config.production?.roleModels?.[roleKey]
 

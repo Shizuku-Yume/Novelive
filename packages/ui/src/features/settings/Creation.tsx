@@ -47,6 +47,7 @@ import {
 	useOperation,
 } from './Preferences'
 import s from './Preferences.module.css'
+import { TextEditor } from './TextEditor'
 import { Presets } from './Workflow'
 
 type Values = NonNullable<MaskedConfig['creationDefaults']>
@@ -91,12 +92,7 @@ function fieldRenderer({ config, work, draft, set }: FieldProps) {
 		const input = control(value, (next) => set({ ...draft, [key]: next }))
 		if (!work)
 			return (
-				<KvRow
-					className={s.formRow}
-					label={label}
-					labelWidth="wide"
-					align={key === 'requirements' ? 'start' : 'center'}
-				>
+				<KvRow className={s.formRow} label={label} labelWidth="wide">
 					<div className={s.end}>{input}</div>
 				</KvRow>
 			)
@@ -126,21 +122,6 @@ function fieldRenderer({ config, work, draft, set }: FieldProps) {
 			</FollowGlobalField>
 		)
 	}
-}
-export function RequirementsField({
-	label,
-	...props
-}: FieldProps & { label: string }) {
-	const { t } = useTranslation('settings')
-	const render = fieldRenderer(props)
-	return render(
-		'requirements',
-		label,
-		(v) => v || t('无'),
-		(value, onChange) => (
-			<Textarea aria-label={label} value={value} onChange={onChange} />
-		),
-	)
 }
 function Fields(props: FieldProps & { workId?: string }) {
 	const render = fieldRenderer(props)
@@ -214,7 +195,25 @@ function Fields(props: FieldProps & { workId?: string }) {
 						/>
 					),
 				)}
-				<RequirementsField {...props} label={t('改编要求')} />
+				{render(
+					'requirements',
+					t('改编要求'),
+					(v) => v || t('未填写'),
+					(value, onChange) => (
+						<TextEditor
+							label={t('改编要求')}
+							title={t('编辑改编要求')}
+							status={value.trim() || t('未填写')}
+							value={value}
+							fallback=""
+							optional
+							placeholder={t(
+								'想保留的情节、人物称呼、叙事节奏……编剧和审稿都会照着做。',
+							)}
+							onChange={onChange}
+						/>
+					),
+				)}
 			</Group>
 			<Group title={t('制作')}>
 				{render(

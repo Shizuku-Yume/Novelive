@@ -78,17 +78,14 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 			'雾港夜色',
 		)
 		await button('作品设置').click()
-		const requirements = page
-			.getByTestId('studio-detail')
-			.getByTestId('work-requirements')
+		const requirements = page.getByTestId('work-requirements')
 		await expect(
 			requirements.getByRole('tab', { name: '跟随全局' }),
 		).toHaveAttribute('aria-selected', 'true')
 		await requirements.getByRole('tab', { name: '本作自定' }).click()
-		await page
-			.getByTestId('studio-detail')
-			.getByRole('textbox')
-			.fill('保留雨夜的节奏')
+		await button('编辑改编要求').click()
+		await page.getByRole('dialog').getByRole('textbox').fill('保留雨夜的节奏')
+		await button('应用').click()
 		await button('保存').click()
 		await expect
 			.poll(
@@ -97,6 +94,7 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 						.requirements,
 			)
 			.toBe('保留雨夜的节奏')
+		await page.getByTestId('open-studio').click()
 		await board.getByRole('button', { name: /雨中的提灯/ }).click()
 		await button('优先制作').click()
 		await button('取消优先').click()
@@ -184,7 +182,7 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 		if (!reason) throw new Error('失败步骤没有可读原因')
 		await expect(page.getByTestId('chapter-chain')).toContainText(reason)
 		await expect(button('重试本章')).toBeEnabled()
-		await expect(button('批量重试')).toBeEnabled()
+		await expect(button('全部重试')).toBeEnabled()
 		await shot('studio-chain', button('重试本章'))
 		await button('打开制作队列').click()
 		const row = (await queue()).find((entry) => entry.workId === workId)
@@ -247,13 +245,6 @@ test('C08 / C21 / R608–609 / S31：真实看板、停机、队列与返工回�
 		// the work nor resets the published chapter; it resumes on continue.
 		await board.getByRole('button', { name: /雨中的提灯/ }).click()
 		const second = (await chapters())[1]
-		await button('批量重试').click()
-		await page
-			.getByTestId('studio-detail')
-			.getByRole('checkbox', { name: /雨中的提灯/ })
-			.check()
-		await button('重试所选章节').click()
-		await expect(page.getByTestId('studio-detail')).toHaveCount(0)
 		await button('重试本章').click()
 		expect((await chapters())[1]).toMatchObject({
 			revision: second.revision,

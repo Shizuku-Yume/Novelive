@@ -65,10 +65,10 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 			const member = panel.getByTestId('member-settings')
 			await member
 				.getByRole('combobox', { name: '使用模型', exact: true })
-				.selectOption({ label: '主模型' })
-			await member
-				.getByRole('combobox', { name: '使用模型 · 思考量' })
-				.selectOption('high')
+				.selectOption({ label: '跟随主模型' })
+			await expect(
+				member.getByRole('combobox', { name: '使用模型 · 思考量' }),
+			).toHaveCount(0)
 			await member.getByRole('button', { name: '保存' }).click()
 			await expect(member).toContainText('已保存，下次请求生效')
 			expect(
@@ -78,7 +78,7 @@ test('C01 / R620 / S24 / B07 / B08：按对象讨论，草稿、附件和回执�
 						role: 'producer',
 					})
 				).binding,
-			).toEqual({ slot: 'main', thinkingLevel: 'high' })
+			).toBe('main')
 			await shot('member-settings', member)
 			await action('返回会话').click()
 			await expect(field).toHaveValue('先整理本卷的建议')

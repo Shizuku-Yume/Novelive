@@ -100,8 +100,6 @@ export function createCrewModelResolver(
 		}
 		const slotCheck = resolveCrewRoleModel(current, role, {
 			workOverrides: context.workOverrides,
-			workFastOverrides: context.workFastOverrides,
-			fast: context.fast,
 			stepBinding: context.stepBinding,
 			isPainterVariant: context.isPainterVariant,
 		})

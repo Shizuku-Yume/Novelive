@@ -83,7 +83,6 @@ interface ProducerVoiceDeps {
 			workId: string
 			sessionId: string
 			workOverrides?: Preferences['memberModelOverrides']
-			workFastOverrides?: Preferences['memberFastModelOverrides']
 		},
 	) => Promise<{ model: BoundTextModel; apiKey?: string }>
 	streamFn?: StreamFn
@@ -115,7 +114,6 @@ export function createProducerVoice(deps: ProducerVoiceDeps) {
 			workId,
 			sessionId: producer.sessionId,
 			workOverrides: current.memberModelOverrides,
-			workFastOverrides: current.memberFastModelOverrides,
 		})
 		if (!target || signal.aborted) return
 		const { model, apiKey } = target

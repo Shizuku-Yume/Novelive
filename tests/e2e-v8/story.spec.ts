@@ -61,6 +61,10 @@ test('走进故事：自己写的人开场，说话后故事接着走，回头�
 			if (!address || typeof address === 'string')
 				throw new Error('离线模型未启动')
 			await configureCrew(page, `http://127.0.0.1:${address.port}`)
+			await page
+				.getByTestId('shell-current-work')
+				.getByRole('link', { name: /作品页/ })
+				.click()
 			await page.getByRole('button', { name: '进入故事' }).click()
 			await page.getByRole('radio', { name: '自己写一个' }).click()
 			await page.getByRole('textbox', { name: '名字' }).fill('小林')

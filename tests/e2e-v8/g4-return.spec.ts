@@ -1,9 +1,12 @@
 import { expect, test } from '@playwright/test'
-import { openFollowingProjectChapter } from './support/player-paths'
+import {
+	openFollowingProjectChapter,
+	openPlaytest,
+} from './support/player-paths'
 import { callCreator, publishV8Chapter } from './support/project'
 import { onStudio } from './support/studio'
 
-test('G4 78 · 从书库指定首章，跨章去剧本后回到原场原句', async () => {
+test('G4 78 · 从书库指定首章，正式游玩与试玩各走各的进度', async () => {
 	await onStudio(
 		test.info(),
 		async (page, { workId }, shot) => {
@@ -70,33 +73,28 @@ test('G4 78 · 从书库指定首章，跨章去剧本后回到原场原句', as
 			})
 			await nextLine('清晨的阳光')
 			await verifyPosition(mainline, '我们出发吧。')
-			await button('去剧本').click()
-			await expect(script).toContainText(second.chapter.title)
-			await expect(scriptLine).toHaveValue('我们出发吧。')
-			await expect
-				.poll(() => page.evaluate(() => window.history.state.usr.position))
-				.toEqual(mainline)
-			await script.getByRole('button', { name: '返回', exact: true }).click()
-			await verifyPosition(mainline, '我们出发吧。')
+			// 正式游玩只管看，没有制作入口。
+			for (const name of ['问制作组', '去剧本'])
+				await expect(button(name)).toHaveCount(0)
+			await button('返回作品页').click()
+			await expect(page.getByTestId('work-page')).toBeVisible()
 
-			// 重读不是主线：退回首章第二句后，返回必须恢复该句而不回写第二章的进度。
-			await button('章节').click()
-			await page
-				.getByRole('button', { name: new RegExp(first.chapter.title) })
-				.click()
+			// 试玩停在哪句，去剧本和回来就在哪句；读者的进度不动。
+			await openPlaytest(page)
 			await nextLine('夜色沉沉')
-			const reread = {
+			const place = {
 				chapterId: first.chapter.chapterId,
 				sceneId: first.chapter.sceneIds[0],
 				sentenceId: '0002',
 			}
-			await verifyPosition(reread, '你终于来了。')
+			await verifyPosition(place, '你终于来了。')
 			await button('去剧本').click()
 			await expect(script).toContainText(first.chapter.title)
 			await expect(scriptLine).toHaveValue('你终于来了。')
-			await page.keyboard.press('Escape')
-			await verifyPosition(reread, '你终于来了。')
-			await expect(player).toHaveAttribute('data-mode', 'reread')
+			await button('全屏试玩').click()
+			await verifyPosition(place, '你终于来了。')
+			await button('返回剧本').click()
+			await expect(script).toBeVisible()
 		},
 		undefined,
 		{ libraryHost: true },

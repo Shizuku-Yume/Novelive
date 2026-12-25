@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Clapperboard } from 'lucide-react'
+import { ChevronDown, Clapperboard } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -80,15 +80,24 @@ export function Crew({
 					))}
 					{idle.length > 0 && (
 						<Button
-							size="sm"
 							variant="unstyled"
 							className={styles.idle}
-							icon={expanded ? ChevronDown : ChevronRight}
 							aria-label={t('空闲成员（{{count}}）', { count: idle.length })}
 							aria-expanded={expanded}
 							onClick={() => setExpanded(!expanded)}
 						>
-							{t('空闲 · {{count}}', { count: idle.length })}
+							<span className={styles.faces}>
+								{expanded
+									? t('空闲')
+									: idle.map(({ role }) => (
+											<RoleAvatar key={role} role={role} size="sm" decorative />
+										))}
+							</span>
+							<ChevronDown
+								className={styles.chevron}
+								size={14}
+								aria-hidden="true"
+							/>
 						</Button>
 					)}
 					{expanded &&

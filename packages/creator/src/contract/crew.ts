@@ -144,7 +144,12 @@ export const crewCoreCommands = {
 		}),
 	},
 	'crew.resume': {
-		input: obj({ workId, chapterId: opt(entityId) }),
+		input: obj({
+			workId,
+			chapterId: opt(entityId),
+			/** 报错停下的图和章节一起重来，不只接着做。 */
+			retryFailed: opt(bool()),
+		}),
 		output: obj({
 			resumed: bool(),
 			workStatus: workStatusSchema,

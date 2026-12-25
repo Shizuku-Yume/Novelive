@@ -22,7 +22,6 @@ type Drafts = {
 	role: {
 		patch?: CommandInput<'crew.roleSettings.save'>['patch']
 		diff?: RoleModelBinding | null
-		fastDiff?: RoleModelBinding | null
 		revision: string
 	}
 	workflow: {

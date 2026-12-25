@@ -1309,6 +1309,35 @@ describe('agent-crew runtime layer', () => {
 			},
 		)
 
+		it('思考到一半断开、原因又认不出来时，自动重新请求', async () => {
+			const { project } = await createProject('text-cut-while-thinking')
+			const session = createSession(project, 'archivist')
+			const runtime = new RoleSessionRuntime({ project })
+			const cut = [
+				{ index: 0, delta: { reasoning_content: '先看看' } },
+				{ index: 0, delta: {}, finish_reason: 'unrecognized_reason' },
+			].map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`)
+			const fetch = vi
+				.fn<typeof globalThis.fetch>()
+				.mockImplementationOnce(
+					async () =>
+						new Response(cut.join(''), {
+							headers: { 'content-type': 'text/event-stream' },
+						}),
+				)
+				.mockImplementationOnce(async () => textSse('完整结果。'))
+			await runtime.runSession({
+				sessionId: session.sessionId,
+				model: makeModel(),
+				apiKey: 'fixture',
+				systemPrompt: '资料员。',
+				tools: [],
+				prompt: '核读。',
+				fetch,
+			})
+			expect(fetch).toHaveBeenCalledTimes(2)
+		})
+
 		it('corrects an explicitly malformed result instead of resending identical input', async () => {
 			const { project } = await createProject('text-format-correction')
 			const session = createSession(project, 'archivist')

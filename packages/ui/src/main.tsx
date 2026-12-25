@@ -1,7 +1,6 @@
 import { Alerts, notificationPath } from './features/alerts'
-import { BibleLink, PlayLink } from './features/bible'
+import { BibleLink } from './features/bible'
 import { PackageNotice } from './features/install'
-import { StoryLink } from './features/story'
 // Global layers first: component modules must come later in the bundle so
 // their same-specificity rules (e.g. a menu's opaque background) override the
 // base utilities (.glass-panel) instead of being overridden by them.
@@ -14,14 +13,10 @@ import { StrictMode, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, useLocation } from 'react-router-dom'
 import { ProductionSlot, QueueProvider, queueRoute } from './features/queue'
+import { ScriptLink } from './features/script'
 import { SessionsProvider } from './features/sessions'
 import { CreatorStatus, ThemeControl, useSettings } from './features/settings'
-import {
-	DocumentNav,
-	SourceLanding,
-	SourceLink,
-	SourceProvider,
-} from './features/source'
+import { SourceLanding, SourceLink, SourceProvider } from './features/source'
 import { Crew } from './features/studio'
 import { StylesProvider } from './features/styles'
 import { isPlayOnly, welcomeRoute } from './features/welcome'
@@ -101,8 +96,8 @@ function App() {
 										'nav' in item ? [item.nav] : [],
 									)}
 									parent={
-										route.kind === 'export' && state?.from === 'studio'
-											? '/studio'
+										route.kind === 'export' && state?.from
+											? state.from
 											: 'parent' in route
 												? route.parent
 												: undefined
@@ -121,9 +116,7 @@ function App() {
 											<Crew key={work.workId} work={work} onChange={onChange} />
 											<div data-work-links="">
 												<BibleLink />
-												<DocumentNav />
-												<PlayLink workId={work.workId} />
-												<StoryLink workId={work.workId} variant="navigation" />
+												<ScriptLink />
 											</div>
 										</>
 									)}
@@ -159,11 +152,6 @@ function App() {
 													work={currentWork}
 													back={back}
 													onSelectWork={selectWork}
-												/>
-											) : route.kind === 'source' ? (
-												<route.Component
-													key={currentWork?.workId}
-													selectedWork={currentWork}
 												/>
 											) : (
 												<route.Component
@@ -206,7 +194,8 @@ if (root)
 		<StrictMode>
 			<ToastProvider>
 				<TextMenu />
-				<HashRouter>
+				{/* 换页立即生效；延后切换时，紧接着按的快捷键会落在旧页上。 */}
+				<HashRouter useTransitions={false}>
 					<App />
 				</HashRouter>
 			</ToastProvider>

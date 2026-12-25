@@ -21,8 +21,8 @@ import {
 	workAssetLabel,
 	writeAssetPlaceholder,
 } from '../../domain'
-import { requestTask } from '../../domain/execution'
-import { readItem } from '../../domain/items'
+import { productionDemand, requestTask } from '../../domain/execution'
+import { finishItem, readItem } from '../../domain/items'
 import { publishChapter, referencedChapters } from '../../domain/publication'
 import { toCrewQueueSnapshotDto } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
@@ -155,6 +155,83 @@ export function receipt(
 		assetId: input.assetId,
 		failedAttemptId: input.failedAttemptId,
 	}
+}
+function requestRetry(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	input: FailureBinding & { mode: 'same' | 'rephrase'; instruction?: string },
+) {
+	const { workId, assetId, itemId, mode, instruction } = input
+	const demand = project.store.runInTransaction(() => {
+		const id = randomUUID()
+		const original = claimFailure(project, input, mode, {
+			currentAttemptId: id,
+		})
+		const demand = retryDemand(project, original, id, mode, instruction)
+		if (requestTask(project, demand) !== demand.executionId)
+			throw new DomainProjectError('conflict', '该图已有待交付绘制。')
+		return demand
+	})
+	const { taskId, attemptId, status } = receipt(project, input)
+	ctx.publishWorkEvent(workId, {
+		type: 'workflow.assetChanged',
+		payload: {
+			workId,
+			assetId,
+			itemId,
+			taskId,
+			attemptId,
+			status,
+			affectedChapterIds: referencedChapters(project.database, workId, assetId),
+		},
+	})
+	return demand
+}
+/**
+ * 报错停下的全部重来。没做完的章节由制作流程按章并行补画，只需放行；
+ * 已发布的章节流程不会再进，它们的图逐张排回去。不在这里开跑。
+ */
+export function requestFailedRetries(
+	ctx: CrewHandlerContext,
+	project: DomainProject,
+	workId: string,
+) {
+	const rows = project.database
+		.prepare(`SELECT i.item_id,i.failed_attempt_id,json_extract(i.target_ref,'$.revision') revision,a.asset_id,a.request_key,
+			c.chapter_id IS NOT NULL AND c.publication_id IS NULL unfinished
+			FROM crew_item i JOIN asset_attempt a ON a.work_id=i.work_id AND a.attempt_id=i.failed_attempt_id
+			LEFT JOIN chapter c ON c.work_id=a.work_id AND c.chapter_id=json_extract(a.input_ref,'$.chapterId')
+			WHERE i.work_id=? AND i.source_kind='asset_failure' AND i.status='open'
+			AND EXISTS(SELECT 1 FROM json_each(i.actions) WHERE value='same')`)
+		.all(workId)
+	for (const row of rows) {
+		if (row.unfinished) {
+			project.store.runInTransaction(() => {
+				project.database
+					.prepare(
+						"UPDATE model_request SET retry_approved_at=? WHERE request_key=? AND state='unknown'",
+					)
+					.run(Date.now(), row.request_key)
+				finishItem(project, workId, String(row.item_id), 'resolved')
+			})
+			continue
+		}
+		try {
+			requestRetry(ctx, project, {
+				workId,
+				itemId: String(row.item_id),
+				assetId: String(row.asset_id),
+				failedAttemptId: String(row.failed_attempt_id),
+				expectedRevision: Number(row.revision),
+				mode: 'same',
+			})
+		} catch (error) {
+			// 图已经换过或正在画的，留着原来的卡，不挡其他图。
+			if (!(error instanceof DomainProjectError && error.code === 'conflict'))
+				throw error
+		}
+	}
+	requestTask(project, productionDemand(workId))
 }
 async function local(
 	ctx: CrewHandlerContext,
@@ -365,51 +442,16 @@ export const assetHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 		registry.register('workflow.asset.retry', async (input, signal) =>
 			ctx.runWrapped(async () => {
 				const project = await ctx.openProjectForWork(input.workId)
-				const { workId, assetId, itemId, failedAttemptId } = input
+				const { workId, failedAttemptId } = input
 				const scheduler = ctx.ensureScheduler(workId, project)
 				signal.throwIfAborted()
-				const { demand, selected } = project.store.runInTransaction(() => {
-					const selected = selectedResolution(project, input)
-					if (selected) return { selected }
-					const id = randomUUID()
-					const original = claimFailure(project, input, input.mode, {
-						currentAttemptId: id,
-					})
-					const demand = retryDemand(
-						project,
-						original,
-						id,
-						input.mode,
-						input.instruction,
-					)
-					const scheduled = requestTask(project, demand)
-					if (scheduled !== demand.executionId)
-						throw new DomainProjectError('conflict', '该图已有待交付绘制。')
-					return { demand }
-				})
-				const chosen = receipt(project, input, selected)
-				if (demand) {
-					ctx.publishWorkEvent(workId, {
-						type: 'workflow.assetChanged',
-						payload: {
-							workId,
-							assetId,
-							itemId,
-							taskId: chosen.taskId,
-							attemptId: chosen.attemptId,
-							status: chosen.status,
-							affectedChapterIds: referencedChapters(
-								project.database,
-								workId,
-								assetId,
-							),
-						},
-					})
+				const selected = selectedResolution(project, input)
+				if (!selected)
 					scheduler.queue.enqueue(workId, {
-						demand,
+						demand: requestRetry(ctx, project, input),
 						autoStart: Boolean(ctx.deps.resolveModel),
 					})
-				}
+				const chosen = receipt(project, input, selected)
 				return {
 					...chosen,
 					failedAttemptId,

@@ -57,7 +57,7 @@ function Export({
 }) {
 	const { t } = useTranslation('share')
 	const navigate = useNavigate()
-	const studio = useLocation().state?.from === 'studio'
+	const origin = useLocation().state?.from
 	const [scope, changeScope] = useState<Scope>('work')
 	const [includeSource, include] = useState(false)
 	const [preview, show] = useState<Preview>()
@@ -160,8 +160,14 @@ function Export({
 	return (
 		<StandardPage
 			title={t('导出与分享')}
-			parentLabel={studio ? t('制作台') : t('书库')}
-			onBack={() => navigate(studio ? '/studio' : '/')}
+			parentLabel={
+				origin === '/studio'
+					? t('制作台')
+					: origin === '/work'
+						? t('作品页')
+						: t('书库')
+			}
+			onBack={() => navigate(origin ?? '/')}
 			testId="export"
 			scroll={false}
 		>

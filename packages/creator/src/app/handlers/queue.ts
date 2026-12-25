@@ -7,6 +7,7 @@ import {
 	stopIntent,
 } from '../../domain/execution'
 import { DomainProjectError } from '../../domain/project'
+import { requestFailedRetries } from './assets'
 import { toCrewQueueSnapshotDto } from './dto'
 import { readPreflight, requireProductionReady } from './preflight'
 import { retrySessionTail } from './sessions'
@@ -113,6 +114,7 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				await requireProductionReady(ctx, project, input, { wholeWork: true })
 				controller.signal.throwIfAborted()
 				const scheduler = ctx.ensureScheduler(input.workId, project)
+				if (input.retryFailed) requestFailedRetries(ctx, project, input.workId)
 				const resumed = await scheduler.resumeWork(
 					input.workId,
 					input.chapterId,

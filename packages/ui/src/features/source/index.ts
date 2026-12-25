@@ -7,7 +7,6 @@ export {
 	type Series,
 } from './api'
 export {
-	DocumentNav,
 	Source,
 	SourceLanding,
 	SourceLink,

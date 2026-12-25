@@ -93,9 +93,8 @@ function BoardPage({
 	const { t } = useTranslation('studio')
 	const { open } = useSessions()
 	const go = useNavigate()
-	const reading = useCrewRoles(workId)?.roles?.find(
-		({ role }) => role === 'archivist',
-	)?.reading
+	const roles = useCrewRoles(workId)?.roles
+	const reading = roles?.find(({ role }) => role === 'archivist')?.reading
 	const [data, setData] = useState<Board>()
 	const [error, setError] = useState<HumanizedError>()
 	const [loadError, setLoadError] = useState<HumanizedError>()
@@ -211,12 +210,23 @@ function BoardPage({
 			unknownRefs.some((ref) => ref.sessionId === item.sessionId)) ||
 		(item.sourceKind === 'request' && item.actions.includes('retry'))
 	const needs = data.needs.filter((item) => !resumable(item))
+	// 同一章因为同一个原因停下的图只列一张卡，不重复刷屏。
+	const alike = (item: CrewItem) =>
+		item.sourceKind === 'asset_failure'
+			? needs.filter(
+					(other) =>
+						other.sourceKind === 'asset_failure' &&
+						other.chapterId === item.chapterId &&
+						other.reason === item.reason,
+				)
+			: [item]
 	const cut = new Set(
 		data.needs.filter(resumable).map(({ chapterId }) => chapterId),
 	)
-	const halted = rows
-		.filter((row) => cut.has(row.chapterId))
-		.map((row) => row.title)
+	const halted = rows.filter((row) => cut.has(row.chapterId))
+	const haltedNames = halted
+		.map(({ title }) => t('「{{title}}」', { title }))
+		.join('')
 	const volumes = series.volumes.map((volume) => {
 		const chapters = volume.works
 			.flatMap((w) => w.chapters)
@@ -317,10 +327,21 @@ function BoardPage({
 	const stop = overview.controls.requested && !stopped
 	// 没有要人处理的事、流程又在跑：缺的图正在补，不是出了错。
 	const redrawing = stop && !needs.length && queued?.state === 'running'
-	const resume = async () => {
+	// 报错停下的图和章节：一次全部重来，不用一张张点。
+	const errors =
+		!reviewRecovery &&
+		!redrawing &&
+		(needs.some(
+			(item) =>
+				item.sourceKind === 'asset_failure' && item.actions.includes('same'),
+		) ||
+			(stopped && roles?.some(({ status }) => status === 'error')) ||
+			failed.length > 0)
+	const resume = async (retryFailed = false) => {
 		const result = await call('crew.resume', {
 			workId,
 			chapterId: reviewRecovery?.chapterId,
+			retryFailed,
 		})
 		if (!result.resumed) {
 			const reason = result.queue.entries.find(
@@ -447,9 +468,7 @@ function BoardPage({
 						variant="ghost"
 						icon={Settings}
 						size="sm"
-						onClick={() =>
-							setDialog({ type: 'settings', title: t('作品设置') })
-						}
+						onClick={() => go('/work-settings')}
 					>
 						{t('作品设置')}
 					</Button>
@@ -457,14 +476,26 @@ function BoardPage({
 						variant="ghost"
 						icon={Share2}
 						size="sm"
-						onClick={() => go('/export', { state: { from: 'studio' } })}
+						onClick={() => go('/export', { state: { from: '/studio' } })}
 					>
 						{t('导出与分享')}
 					</Button>
 					<Button icon={Brush} size="sm" onClick={() => go('/redraw')}>
 						{t('重画')}
 					</Button>
-					{showProductionControl && (
+					{errors && !awaiting && (
+						<Button
+							variant="primary"
+							icon={RotateCcw}
+							disabled={busy || !preflight.ok}
+							size="sm"
+							data-testid="retry-all"
+							onClick={() => void run(() => resume(true))}
+						>
+							{t('全部重试')}
+						</Button>
+					)}
+					{showProductionControl && (stop || !errors) && (
 						<Button
 							variant={stop ? 'secondary' : 'primary'}
 							icon={stop ? CircleStop : Play}
@@ -553,8 +584,9 @@ function BoardPage({
 										heading: t('需要处理'),
 										items: needs.filter(
 											(item) =>
-												!item.proposalId ||
-												item.sourceKind === 'review_recovery',
+												(!item.proposalId ||
+													item.sourceKind === 'review_recovery') &&
+												alike(item)[0] === item,
 										),
 									},
 								]
@@ -571,6 +603,7 @@ function BoardPage({
 													? rowsById.get(chapterId)
 													: undefined
 												const review = item.sourceKind === 'review_recovery'
+												const count = alike(item).length
 												return {
 													id: item.itemId,
 													proposalId: item.proposalId,
@@ -583,22 +616,29 @@ function BoardPage({
 														: display(item.reason, t('需要处理')),
 													detail: review
 														? reviewImpact
-														: display(
-																item.impact,
-																item.proposalId
-																	? t('打开会话查看提案并确认')
-																	: display(item.ownerRoute.focus?.label),
-															),
+														: count > 1
+															? t('{{count}} 张图因此停下', { count })
+															: display(
+																	item.impact,
+																	item.proposalId
+																		? t('打开会话查看提案并确认')
+																		: display(item.ownerRoute.focus?.label),
+																),
 													urgent: review || Boolean(item.failedAttemptId),
-													picture: item.picture && {
-														src: thumbnail(item.picture.cachePath),
-														portrait: item.picture.portrait,
-													},
+													picture:
+														count > 1
+															? undefined
+															: item.picture && {
+																	src: thumbnail(item.picture.cachePath),
+																	portrait: item.picture.portrait,
+																},
 												}
 											})}
 											onSelect={(id) => {
 												const item = needs.find((item) => item.itemId === id)
-												if (item) visit(item)
+												if (!item) return
+												if (alike(item).length > 1) go('/assets')
+												else visit(item)
 											}}
 										/>
 									))}
@@ -665,11 +705,13 @@ function BoardPage({
 									{lostImages || halted.length
 										? [
 												halted.length &&
-													t('{{chapters}}停在半路，继续制作会接着做。', {
-														chapters: halted
-															.map((title) => t('「{{title}}」', { title }))
-															.join(''),
-													}),
+													(errors
+														? t('{{chapters}}停在半路，重试会接着做。', {
+																chapters: haltedNames,
+															})
+														: t('{{chapters}}停在半路，继续制作会接着做。', {
+																chapters: haltedNames,
+															})),
 												lostImages &&
 													t('{{count}} 张图没拿到结果，继续制作会重新画。', {
 														count: lostImages,
@@ -707,18 +749,6 @@ function BoardPage({
 										onClick={() => go('/assets')}
 									>
 										{t('素材出错')}
-									</Button>
-								)}
-								{failed.length > 0 && !halted.length && !redrawing && (
-									<Button
-										icon={RotateCcw}
-										variant="ghost"
-										disabled={busy}
-										onClick={() =>
-											setDialog({ type: 'retry', title: t('批量重试'), failed })
-										}
-									>
-										{t('批量重试')}
 									</Button>
 								)}
 								<SegmentedTabs

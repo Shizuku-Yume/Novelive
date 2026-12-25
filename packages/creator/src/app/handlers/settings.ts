@@ -75,21 +75,10 @@ function resolveBinding(
 	config: CrewConfigLike,
 	prefs: ReturnType<typeof preferences>,
 	stepBinding?: RoleModelBinding,
-	fast = false,
 ): Binding {
 	const key = input.role
-	const local = fast
-		? prefs.memberFastModelOverrides?.[key]
-		: prefs.memberModelOverrides?.[key]
-	const global = fast
-		? config.production?.roleFastModels?.[key]
-		: config.production?.roleModels?.[key]
-	if (fast && !local && !global)
-		return {
-			...resolveBinding(input, config, prefs, stepBinding),
-			source: 'regular',
-			fallbackReason: 'fast_unset',
-		}
+	const local = prefs.memberModelOverrides?.[key]
+	const global = config.production?.roleModels?.[key]
 	const binding =
 		stepBinding ?? local ?? global ?? defaultBindingForMemberRole(key)
 	const role = key === 'painterVariant' ? 'painter' : key
@@ -97,8 +86,6 @@ function resolveBinding(
 		isPainterVariant: key === 'painterVariant',
 		stepBinding,
 		workOverrides: prefs.memberModelOverrides,
-		workFastOverrides: prefs.memberFastModelOverrides,
-		fast,
 	})
 	const source = stepBinding
 		? 'step'
@@ -180,7 +167,6 @@ function roleView(
 			: (step?.options?.modelBinding as RoleModelBinding | undefined)
 	const own = Object.hasOwn
 	const binding = prefs.memberModelOverrides?.[key] ?? null
-	const fastBinding = prefs.memberFastModelOverrides?.[key] ?? null
 	const writer = prefs.writerOverride ?? config.production?.writer
 	return {
 		workId,
@@ -188,15 +174,7 @@ function roleView(
 		revision: settingsRevision(prefs, planRevision, config.production),
 		planRevision,
 		binding,
-		fastBinding,
 		effectiveBinding: resolveBinding(input, config, prefs, stepBinding),
-		effectiveFastBinding: resolveBinding(
-			input,
-			config,
-			prefs,
-			stepBinding,
-			true,
-		),
 		builtInPrompt,
 		systemPrompt,
 		promptSource:
@@ -242,7 +220,6 @@ function roleView(
 		overrides: {
 			...local,
 			...(binding ? { binding } : {}),
-			...(fastBinding ? { fastBinding } : {}),
 			...(role === 'writer' && prefs.writerOverride
 				? { writer: prefs.writerOverride }
 				: {}),
@@ -274,7 +251,7 @@ function applyRolePatch(
 		throw { code: 'validation', message: '只有编剧可设置编剧预设。' }
 	if (
 		key === 'painterVariant' &&
-		Object.keys(patch).some((key) => key !== 'binding' && key !== 'fastBinding')
+		Object.keys(patch).some((key) => key !== 'binding')
 	)
 		throw { code: 'validation', message: '画师差分是独立模型绑定。' }
 	if (patch.toolPermissions === null) delete next.toolPermissions
@@ -344,11 +321,6 @@ function applyRolePatch(
 				prefs.memberModelOverrides,
 				key,
 				patch.binding,
-			),
-			memberFastModelOverrides: modifiedBindings(
-				prefs.memberFastModelOverrides,
-				key,
-				patch.fastBinding,
 			),
 			roleOverrides: Object.keys(roles).length ? roles : undefined,
 			...(patch.writer !== undefined

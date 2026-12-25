@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, expect, it } from 'vitest'
 import { resolveCrewAlertDeepLink } from '../../../apps/desktop/src/main/notifications/deep-links'
 import {
@@ -6,7 +9,12 @@ import {
 } from '../../../apps/desktop/src/main/notifications/preferences'
 import { crewAlertEvent } from '../../../packages/creator/src/contract/alerts'
 import { finishItem } from '../../../packages/creator/src/domain/items'
-import { bindDecision } from '../../fixtures/crew-decisions'
+import type { DomainProject } from '../../../packages/creator/src/domain/project'
+import {
+	bindDecision,
+	crewHarness,
+	makeProject,
+} from '../../fixtures/crew-decisions'
 import { chapterId, workId } from '../../fixtures/v8-k6'
 import { workB } from '../../fixtures/work-packages/series'
 import { recorded, writerReply } from '../../fixtures/writer-runtime'
@@ -241,3 +249,26 @@ it('下游编剧请求中断时定位实际责任会话与具体章，不固定�
 				? writerReply(r)
 				: Response.json({ error: { message: '暂时中断' } }, { status: 503 }),
 	))
+
+it('书库里有作品的文件夹已不在时，其它作品照常打开', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'novelive-gone-'))
+	const project = await makeProject(join(root, 'a'))
+	const gone = { root: join(root, 'gone') } as DomainProject
+	const h = crewHarness(
+		root,
+		'record',
+		new Map([
+			[workB, gone],
+			[workId, project],
+		]),
+	)
+	try {
+		expect((await h.call('crew.items', { workId })).items).toEqual([])
+		expect((await h.call('crew.alerts', {})).groups).toEqual([])
+		await expect(h.call('crew.alerts', { workId: workB })).rejects.toBeDefined()
+	} finally {
+		await h.shutdown()
+		project.close()
+		await rm(root, { recursive: true, force: true })
+	}
+})

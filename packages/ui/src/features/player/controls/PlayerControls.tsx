@@ -60,7 +60,7 @@ export function PlayerControls(props: PlayerControlsProps) {
 		awaitingClick,
 		onResume,
 		workTitle,
-		onWorkPage,
+		exit,
 		onRelocate,
 		relocating,
 		ended = false,
@@ -105,7 +105,7 @@ export function PlayerControls(props: PlayerControlsProps) {
 					auto={auto}
 					skipRead={settings.skipRead}
 					onResume={onResume}
-					onWorkPage={onWorkPage}
+					exit={exit}
 					onLibrary={onLibrary}
 					onReplayChapter={onReplayChapter}
 				/>
@@ -114,7 +114,7 @@ export function PlayerControls(props: PlayerControlsProps) {
 				<QuickBar
 					onCloseProducer={onCloseProducer}
 					state={state}
-					onWorkPage={onWorkPage}
+					exit={exit}
 					onLibrary={onLibrary}
 				/>
 			)}
@@ -180,7 +180,7 @@ export function PlayerControls(props: PlayerControlsProps) {
 									project={project}
 									controller={controller}
 									onEditor={onEditor}
-									onWorkPage={onWorkPage}
+									exit={exit}
 									onLibrary={onLibrary}
 									onRelocate={onRelocate}
 									relocating={relocating}

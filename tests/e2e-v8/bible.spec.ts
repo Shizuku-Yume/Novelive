@@ -349,7 +349,7 @@ test('R611–613 · 设定集、素材与出处', async () => {
 			await tab('画风')
 			await expect(pane).toContainText('本作所选画风')
 			await expect(pane).toContainText(adopted.name)
-			await b('原文').click()
+			await tab('原文')
 			await expect(page.getByTestId('reader')).toBeVisible()
 			const { items } = await callCreator(page, 'bibleAssets.sourcePage', {
 				workId,
@@ -371,7 +371,6 @@ test('R611–613 · 设定集、素材与出处', async () => {
 				styleId: adopted.styleId,
 				version: adopted.version,
 			})
-			await b('设定集').click()
 			await tab('画风')
 			await expect(pane).toContainText('参考来源')
 			await expect(pane).toContainText(

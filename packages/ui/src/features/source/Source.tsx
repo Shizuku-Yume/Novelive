@@ -1,5 +1,4 @@
 import type { SourceCitation } from '@novelive/creator/contract'
-import { BookOpen, NotebookPen } from 'lucide-react'
 import {
 	createContext,
 	type ReactNode,
@@ -7,9 +6,8 @@ import {
 	useEffect,
 	useState,
 } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Button, Citation } from '../../kit'
+import { Navigate, useLocation } from 'react-router-dom'
+import { Citation } from '../../kit'
 import type { LibrarySelection } from '../library'
 import { useSessions } from '../sessions'
 import { Reader, type ReaderHeader } from './Reader'
@@ -127,29 +125,6 @@ export function SourceLanding({ children }: { children: ReactNode }) {
 					back={jump.restore}
 				/>
 			)}
-		</>
-	)
-}
-export function DocumentNav() {
-	const { t } = useTranslation('source')
-	const go = useNavigate()
-	const { pathname } = useLocation()
-	return (
-		<>
-			{[
-				{ path: '/source', icon: BookOpen, label: t('原文') },
-				{ path: '/script', icon: NotebookPen, label: t('剧本') },
-			].map(({ path, icon, label }) => (
-				<Button
-					key={path}
-					variant="navigation"
-					icon={icon}
-					aria-current={path === pathname ? 'page' : undefined}
-					onClick={() => go(path)}
-				>
-					{label}
-				</Button>
-			))}
 		</>
 	)
 }

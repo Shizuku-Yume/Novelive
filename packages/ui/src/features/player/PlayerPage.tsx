@@ -20,7 +20,6 @@ import { PlaybackProgress, slotKey } from '@novelive/player/progress'
 import type { PlayerStage } from '@novelive/player/stage'
 import {
 	BookOpen,
-	ChevronDown,
 	ChevronLeft,
 	CircleAlert,
 	Clapperboard,
@@ -30,17 +29,16 @@ import {
 } from 'lucide-react'
 import {
 	type CSSProperties,
-	type RefObject,
 	useCallback,
 	useEffect,
 	useEffectEvent,
-	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
 } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { splitChapterTitle } from '../../format/chapter'
+import { readDraft } from '../script'
 import { useSessions } from '../sessions'
 import { ChapterTitle } from './ChapterTitle'
 import type { PlayerControlsController } from './controls/controller'
@@ -66,6 +64,7 @@ import {
 	ButtonLink,
 	EmptyState,
 	ErrorNotice,
+	NextGlyph,
 	Pane,
 	StageShell,
 	StageSurface,
@@ -74,52 +73,6 @@ import {
 import { stageCaptureRect } from './stage-capture'
 
 const t = scoped('player')
-
-function NextGlyph({ host }: { host: RefObject<HTMLDivElement | null> }) {
-	const glyph = useRef<HTMLSpanElement>(null)
-	useLayoutEffect(() => {
-		const span = glyph.current
-		const main = span?.closest('.nl-player')
-		const surface = host.current
-		if (!span || !main || !surface) return
-		const place = () => {
-			const viewport = surface.querySelector<HTMLElement>('.nl-player-text')
-			if (!viewport) return
-			const display = viewport.querySelector<HTMLElement>('.nl-text-display')
-			const revealed = Number(viewport.dataset.revealed ?? 0)
-			const last = display?.querySelector<HTMLElement>(
-				`[data-glyph="${revealed - 1}"]`,
-			)
-			if (!last) return
-			const bounds = main.getBoundingClientRect()
-			const rect = last.getBoundingClientRect()
-			const size = span.offsetHeight || 13
-			span.style.left = `${rect.right - bounds.left + 10}px`
-			span.style.top = `${rect.top - bounds.top + (rect.height - size) / 2}px`
-			span.style.visibility = 'visible'
-		}
-		span.style.visibility = 'hidden'
-		place()
-		const frame = requestAnimationFrame(place)
-		const observer = new MutationObserver(place)
-		observer.observe(surface, {
-			subtree: true,
-			childList: true,
-			attributes: true,
-		})
-		window.addEventListener('resize', place)
-		return () => {
-			cancelAnimationFrame(frame)
-			observer.disconnect()
-			window.removeEventListener('resize', place)
-		}
-	}, [host])
-	return (
-		<span ref={glyph} className="play-next-glyph" aria-hidden="true">
-			<ChevronDown size={14} strokeWidth={1.8} />
-		</span>
-	)
-}
 
 export function PlayerPage() {
 	const place = useLocation().state?.player
@@ -136,11 +89,16 @@ function Playback({
 	version,
 	chapterId,
 	position,
+	playtest = false,
+	from,
 }: {
 	workId: string
 	version?: number
 	chapterId?: string
 	position?: SentenceRef
+	/** 试玩：带未应用的草稿和制作组入口，不动读者的阅读进度。 */
+	playtest?: boolean
+	from?: 'script'
 }) {
 	const requestedTarget = position ?? chapterId
 	const { active, open, closeWork } = useSessions()
@@ -476,6 +434,10 @@ function Playback({
 					customMarks: Object.keys(customMarks),
 					playback: true,
 				})
+				const draft = playtest
+					? await readDraft({ workId: id, chapterId: chapter.chapterId })
+					: undefined
+				if (!loadSerializer.isCurrent(generation)) return false
 				if (!result.ok) {
 					fail?.({
 						message: t('这部作品的内容有问题，无法播放。'),
@@ -486,11 +448,13 @@ function Playback({
 					})
 					return false
 				}
-				if (!result.scenes.some((scene) => scene.beats.length)) {
+				const scenes = draft?.scenes ?? result.scenes
+				const entries = [...registry.entries, ...(draft?.entries ?? [])]
+				if (!scenes.some((scene) => scene.beats.length)) {
 					fail?.({ message: t('本章还没有可播放的剧本') })
 					return false
 				}
-				if (restore && !containsSentence(result.scenes, restore.position)) {
+				if (restore && !containsSentence(scenes, restore.position)) {
 					fail?.({ message: t('存档中的句子已不存在') })
 					return false
 				}
@@ -505,10 +469,10 @@ function Playback({
 								? 'reread'
 								: 'main'
 							: mode)
-				compiledChapters.current.set(chapter.chapterId, result.scenes)
+				compiledChapters.current.set(chapter.chapterId, scenes)
 				chapterOrder.current = chapters.map((chapter) => chapter.chapterId)
 				let rank = 0
-				for (const { scene, beats } of result.scenes)
+				for (const { scene, beats } of scenes)
 					for (const beat of beats) {
 						if (scene.id && beat.line?.id)
 							sentenceOrder.current.set(
@@ -539,27 +503,21 @@ function Playback({
 					version ? `package:${id}:${version}` : id,
 				)
 				const anchor =
-					typeof target === 'object' && containsSentence(result.scenes, target)
+					typeof target === 'object' && containsSentence(scenes, target)
 						? target
-						: resolveStart?.(result.scenes, chapter.chapterId)
+						: resolveStart?.(scenes, chapter.chapterId)
 				setLoaded({
 					workId: id,
 					restore,
 					start:
 						anchor ??
-						(resume && containsSentence(result.scenes, resume)
-							? resume
-							: undefined),
+						(resume && containsSentence(scenes, resume) ? resume : undefined),
 					publicationId: publication?.publicationId,
 					chapterId: chapter.chapterId,
 					mode: validatedMode,
-					scenes: result.scenes,
-					paths: new Map(
-						registry.entries.map((entry) => [entry.id, entry.path]),
-					),
-					statures: new Map(
-						registry.entries.map((entry) => [entry.id, entry.stature]),
-					),
+					scenes,
+					paths: new Map(entries.map((entry) => [entry.id, entry.path])),
+					statures: new Map(entries.map((entry) => [entry.id, entry.stature])),
 					speakerNames,
 					customMarks,
 					accent,
@@ -620,7 +578,7 @@ function Playback({
 				}
 			}
 		},
-		[id, compare, progressApi, progressId, version, loadSerializer],
+		[id, compare, progressApi, progressId, version, loadSerializer, playtest],
 	)
 	useEffect(() => {
 		void loadProject(
@@ -775,7 +733,7 @@ function Playback({
 						})),
 					)
 					redraw((value) => value + 1)
-					if (progressId)
+					if (progressId && !playtest)
 						void progressApi
 							?.save(progressId, progress.current.data)
 							.catch((error: unknown) =>
@@ -797,6 +755,7 @@ function Playback({
 		id,
 		progressApi,
 		progressId,
+		playtest,
 		loadProject,
 		toastError,
 		toast,
@@ -1055,7 +1014,6 @@ function Playback({
 				: undefined,
 		[version, listLegacy, deleteLegacy],
 	)
-	const isProject = !version && Boolean(id)
 	const currentSnapshot =
 		latest.current?.position.chapterId === loaded?.chapterId
 			? latest.current
@@ -1114,7 +1072,7 @@ function Playback({
 			},
 		})
 	const project: PlaybackProject | undefined =
-		isProject && loaded
+		playtest && loaded
 			? {
 					workId: id,
 					chapterId: loaded.chapterId,
@@ -1129,12 +1087,33 @@ function Playback({
 			: undefined
 	const edit = (position?: SentenceRef) => {
 		// 剧本的返回按钮和 Esc 都回到这条历史记录；重读位置可能与主线进度不同。
+		if (from === 'script') {
+			navigate('/script', {
+				replace: true,
+				state: { position, preview: true },
+			})
+			return
+		}
 		navigate('/player', {
 			replace: true,
-			state: { player: { workId: id, chapterId: loaded?.chapterId, position } },
+			state: {
+				player: {
+					workId: id,
+					chapterId: loaded?.chapterId,
+					position,
+					playtest,
+				},
+			},
 		})
 		navigate('/script', { state: { position, fromPlayer: true } })
 	}
+	const exit = version
+		? undefined
+		: !playtest
+			? { label: t('返回作品页'), run: () => navigate('/work') }
+			: from === 'script'
+				? { label: t('返回剧本'), run: () => navigate(-1) }
+				: { label: t('返回制作台'), run: () => navigate('/studio') }
 	return (
 		<main
 			className="nl-player play-root"
@@ -1256,7 +1235,7 @@ function Playback({
 					awaitingClick={awaitingClick}
 					onResume={() => setAwaitingClick(false)}
 					workTitle={workTitle}
-					onWorkPage={!version && id ? () => navigate('/studio') : undefined}
+					exit={exit}
 					ended={ended}
 					reread={loaded.mode === 'reread'}
 					nextChapter={
@@ -1267,7 +1246,7 @@ function Playback({
 					onReplayChapter={replayChapter}
 					onOverlayChange={setOverlayActive}
 					onCloseProducer={
-						isProject && producerOpen ? () => closeWork(id) : undefined
+						playtest && producerOpen ? () => closeWork(id) : undefined
 					}
 				/>
 			)}

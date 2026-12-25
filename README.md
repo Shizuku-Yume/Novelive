@@ -51,8 +51,8 @@ Double-click a `.novelive` file or choose **Library → Import package**. Select
 
 1. Open **Settings → Models and providers**. Add your providers and API keys under **Providers**, then assign models under **Role models**.
 2. In **Library → New work**, import your manuscript, choose a **Workflow** preset, and select **Start production**.
-3. Track chapters in **Studio**. Your workflow determines which steps pause for review. To adjust it for this work, open **Work settings → All work settings → Production stages**.
-4. Playtest published chapters while the crew works on the rest. Use **Ask the crew** to discuss a line or request a change.
+3. Track chapters in **Studio**. Your workflow determines which steps pause for review. To adjust it for this work, open **Work settings → Production stages**.
+4. Playtest published chapters while the crew works on the rest: open **Script**, choose **Live preview**, then go full screen. While playtesting, use **Ask the crew** to discuss a line or request a change.
 5. In **Studio**, select **Export & share** to create a `.novelive` package.
 
 Before upgrading, back up your project folders. Novelive doesn't migrate projects from older formats. Keep the previous app if you need to continue editing those projects or play older packages.

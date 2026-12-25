@@ -22,6 +22,7 @@ import {
 	IconButton,
 	Pane,
 	ReadingColumn,
+	ScrollArea,
 	Skeleton,
 	SortableDragHandle,
 	SortableList,
@@ -471,6 +472,7 @@ function Page({
 	const { editor, key, initial, base } = doc
 	const { workId, chapterId } = at
 	const { open, active: session } = useSessions()
+	const go = useNavigate()
 	const toast = useToast()
 	const [scenes, setScenes] = useState(initial)
 	const [stack, setStack] = useState<Scene[][]>([])
@@ -487,7 +489,7 @@ function Page({
 	const [lineId, focus] = useState<string | undefined>(arrival?.sentenceId)
 	const [busy, wait] = useState(false)
 	const [split, toggle] = useState(false)
-	const [preview, play] = useState(false)
+	const [preview, play] = useState(Boolean(locationState?.preview))
 	const [review, showReview] = useState<Review>()
 	const [conflict, compare] = useState<Conflict>()
 	const [rewrite, showRewrite] = useState<Scene>()
@@ -497,9 +499,12 @@ function Page({
 	const [groups, setGroups] = useState<SceneGroup[]>([])
 	const ticket = useRef(0)
 	const refs = useRef(new Map<string, HTMLElement>())
+	const arriving = useRef(preview)
 	useEffect(() => {
-		if (arrival?.sceneId)
+		// 预览会自己滚到正放的那一句。
+		if (arrival?.sceneId && !arriving.current)
 			refs.current.get(arrival.sceneId)?.scrollIntoView({ block: 'start' })
+		arriving.current = false
 	}, [arrival?.sceneId])
 	const active = scenes.find((scene) => scene.sceneId === sceneId) ?? scenes[0]
 	const dirty = different(content(base, scenes))
@@ -601,7 +606,6 @@ function Page({
 				!conflict &&
 				!list &&
 				!review &&
-				!preview &&
 				(event.ctrlKey || event.metaKey) &&
 				event.key.toLowerCase() === 'z'
 			) {
@@ -882,6 +886,31 @@ function Page({
 			/>
 		)
 
+	const published = series.volumes
+		.flatMap((v) => v.works)
+		.find((w) => w.workId === workId)
+		?.chapters.find((c) => c.chapterId === chapterId)?.published
+	// 试玩带着没应用的草稿；退出后回到这一句的预览。
+	function playtest() {
+		if (!active) return
+		try {
+			compile(editor, scenes)
+		} catch (reason) {
+			setError(humanizeError(reason).message)
+			return
+		}
+		const position = lineId && {
+			chapterId,
+			sceneId: active.sceneId,
+			sentenceId: lineId,
+		}
+		go('/script', { replace: true, state: { position, preview: true } })
+		go('/player', {
+			state: {
+				player: { workId, chapterId, position, playtest: true, from: 'script' },
+			},
+		})
+	}
 	const aside = {
 		editor,
 		scenes,
@@ -903,19 +932,18 @@ function Page({
 			context={editor.chapter.title}
 			onBack={locationState?.fromPlayer ? back : undefined}
 			testId="script"
-			className={
-				session && !preview && !split && !rewrite ? s.discussing : undefined
-			}
+			className={session && !split && !rewrite ? s.discussing : undefined}
 			actions={
 				<div className={s.actions}>
 					<Button
 						size="sm"
-						variant="ghost"
+						variant={preview ? 'secondary' : 'ghost'}
 						icon={PlayCircle}
-						disabled={!active || preview}
-						onClick={() => play(true)}
+						disabled={!active}
+						aria-pressed={preview}
+						onClick={() => play(!preview)}
 					>
-						{t('预览')}
+						{t('预览编辑')}
 					</Button>
 					<Button
 						size="sm"
@@ -956,7 +984,7 @@ function Page({
 					<IconButton
 						icon={Undo2}
 						size="sm"
-						disabled={!stack.length || busy || preview}
+						disabled={!stack.length || busy}
 						label={t('撤销')}
 						onClick={undo}
 					/>
@@ -964,7 +992,7 @@ function Page({
 						size="sm"
 						icon={Check}
 						variant={rewrite ? 'secondary' : 'primary'}
-						disabled={!dirty || preview || state === 'saving'}
+						disabled={!dirty || state === 'saving'}
 						loading={busy}
 						onClick={() => run(check)}
 					>
@@ -995,110 +1023,127 @@ function Page({
 						setError(t('本场只有一段，请先调整相邻场次的分界。'))
 				}}
 			/>
-			<Pane viewportTestId="script-viewport" contentClassName={s.editor}>
-				{!active && (
-					<EmptyState
-						placement="page"
-						icon={FileText}
-						text={t('本章还没有剧本。请先在制作台完成编剧。')}
-						actions={<Button onClick={back}>{t('返回制作台')}</Button>}
-					/>
-				)}
-				<ReadingColumn width={820}>
-					{syncPending && (
-						<Button onClick={retrySync} disabled={busy}>
-							{t('重试播放器同步')}
-						</Button>
+			<Pane scroll={false} padding="none">
+				<div className={s.workspace}>
+					{preview && active && (
+						<Preview
+							editor={editor}
+							scenes={scenes}
+							sceneId={active.sceneId}
+							lineId={lineId}
+							onMove={(nextScene, nextLine) => {
+								current(nextScene)
+								focus(nextLine)
+							}}
+							playtest={published ? playtest : undefined}
+							close={() => play(false)}
+						/>
 					)}
-					{error && <ErrorNotice error={{ message: error }} />}
-					<div
-						className={s.chapter}
-						data-inline-scenes={split || !!rewrite}
-						inert={busy}
+					<ScrollArea
+						className={s.workspaceBody}
+						viewportClassName={s.editor}
+						viewportTestId="script-viewport"
 					>
-						{scenes.map((scene, index) => (
-							<section
-								key={scene.sceneId}
-								className={s.block}
-								ref={(el) => {
-									if (el) refs.current.set(scene.sceneId, el)
-									else refs.current.delete(scene.sceneId)
-								}}
-								data-testid="scene"
+						{!active && (
+							<EmptyState
+								placement="page"
+								icon={FileText}
+								text={t('本章还没有剧本。请先在制作台完成编剧。')}
+								actions={<Button onClick={back}>{t('返回制作台')}</Button>}
+							/>
+						)}
+						<ReadingColumn width={820}>
+							{syncPending && (
+								<Button onClick={retrySync} disabled={busy}>
+									{t('重试播放器同步')}
+								</Button>
+							)}
+							{error && (
+								<div className={s.notice}>
+									<ErrorNotice error={{ message: error }} />
+								</div>
+							)}
+							<div
+								className={s.chapter}
+								data-inline-scenes={split || !!rewrite}
+								inert={busy}
 							>
-								<header className={s.sceneHeader}>
-									<h2 className={s.title}>
-										{t('第 {{n}} 场', { n: index + 1 })} · {scene.title}
-									</h2>
-									<Button
-										icon={Sparkles}
-										variant="ghost"
-										onClick={() => start(scene)}
-									>
-										{t('改写本场')}
-									</Button>
-									<Button
-										icon={MessageCircle}
-										variant="ghost"
-										onClick={() => discuss(scene)}
-									>
-										{t('讨论这一场')}
-									</Button>
-								</header>
-								<SceneSource {...aside} scene={scene} compact />
-								{preview && active === scene ? (
-									<Preview
-										editor={editor}
-										scenes={scenes}
-										scene={scene}
-										lineId={lineId}
-										stop={() => play(false)}
-									/>
-								) : (
-									<Rows
-										editor={editor}
-										scene={scene}
-										scenes={scenes}
-										focus={(line) => {
-											current(scene.sceneId)
-											focus(line?.id)
+								{scenes.map((scene, index) => (
+									<section
+										key={scene.sceneId}
+										className={s.block}
+										ref={(el) => {
+											if (el) refs.current.set(scene.sceneId, el)
+											else refs.current.delete(scene.sceneId)
 										}}
-										change={(lines) => {
-											current(scene.sceneId)
-											update(
-												scenes.map((item) =>
-													item === scene ? { ...item, lines } : item,
-												),
-											)
-										}}
-										moveTo={(picked, target) =>
-											update(
-												scenes.map((item) =>
-													item === scene
-														? {
-																...item,
-																lines: item.lines.filter(
-																	(l) => !picked.includes(l),
-																),
-															}
-														: item === target
+										data-testid="scene"
+									>
+										<header className={s.sceneHeader}>
+											<h2 className={s.title}>
+												{t('第 {{n}} 场', { n: index + 1 })} · {scene.title}
+											</h2>
+											<Button
+												icon={Sparkles}
+												variant="ghost"
+												onClick={() => start(scene)}
+											>
+												{t('改写本场')}
+											</Button>
+											<Button
+												icon={MessageCircle}
+												variant="ghost"
+												onClick={() => discuss(scene)}
+											>
+												{t('讨论这一场')}
+											</Button>
+										</header>
+										<SceneSource {...aside} scene={scene} compact />
+										<Rows
+											editor={editor}
+											scene={scene}
+											scenes={scenes}
+											playing={preview && active === scene ? lineId : undefined}
+											focus={(line) => {
+												current(scene.sceneId)
+												focus(line?.id)
+											}}
+											change={(lines) => {
+												current(scene.sceneId)
+												update(
+													scenes.map((item) =>
+														item === scene ? { ...item, lines } : item,
+													),
+												)
+											}}
+											moveTo={(picked, target) =>
+												update(
+													scenes.map((item) =>
+														item === scene
 															? {
 																	...item,
-																	lines: joinLines(item.lines, picked),
+																	lines: item.lines.filter(
+																		(l) => !picked.includes(l),
+																	),
 																}
-															: item,
-												),
-											)
-										}
-										talk={(rows, quote, range) =>
-											ask(scene, rows, quote, range)
-										}
-									/>
-								)}
-							</section>
-						))}
-					</div>
-				</ReadingColumn>
+															: item === target
+																? {
+																		...item,
+																		lines: joinLines(item.lines, picked),
+																	}
+																: item,
+													),
+												)
+											}
+											talk={(rows, quote, range) =>
+												ask(scene, rows, quote, range)
+											}
+										/>
+									</section>
+								))}
+							</div>
+						</ReadingColumn>
+					</ScrollArea>
+				</div>
 			</Pane>
 			{rewrite ? (
 				<Rewrite

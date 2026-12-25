@@ -88,7 +88,7 @@ const withoutMarkup = (value: string) =>
 	value.replace(/\{\/?(?:ruby|speed|em)(?:[:= ][^}]*)?\}/g, '')
 type Person = Archive['bible']['character'][number]
 
-export { BibleLink, PlayLink } from './links'
+export { BibleLink } from './links'
 
 type Switcher = { onSelectWork: (work: LibrarySelection) => void }
 export function Bible({

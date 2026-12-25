@@ -8,7 +8,7 @@ import {
 	Trash2,
 	X,
 } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
 	Button,
@@ -49,6 +49,8 @@ type Props = {
 	scenes: Scene[]
 	change: (lines: Line[]) => void
 	focus: (line?: Line) => void
+	/** 预览里正放到的那一句。 */
+	playing?: string
 	moveTo: (picked: Line[], target: Scene) => void
 	talk: (rows: Line[], quote: boolean, range?: Range) => void
 }
@@ -77,6 +79,7 @@ export function Rows({
 	scenes,
 	change,
 	focus,
+	playing,
 	moveTo,
 	talk,
 }: Props) {
@@ -155,6 +158,12 @@ export function Rows({
 		highlight(undefined)
 	}
 	const text = lines.find((l) => l.id === range?.id)
+	useEffect(() => {
+		const field = playing && fields.current.get(playing)
+		// 自己正在打字的那句不用滚，别的句子跟着舞台走。
+		if (field && document.activeElement !== field)
+			field.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+	}, [playing])
 	return (
 		<>
 			<SortableList
@@ -177,6 +186,8 @@ export function Rows({
 							className={s.speechRow}
 							data-selected={selection.has(line.id)}
 							data-narration={line.kind === 'say' && !line.speaker}
+							data-inner={line.inner || undefined}
+							data-playing={playing === line.id || undefined}
 							data-testid="script-line"
 						>
 							<div className={s.grip}>
@@ -195,10 +206,10 @@ export function Rows({
 								disabled={line.kind !== 'say'}
 								className={s.speaker}
 								variant="unstyled"
+								title={line.inner ? t('内心独白') : undefined}
 								onClick={(e) => menu('speaker', line, e.currentTarget)}
 							>
 								{line.alias || name}
-								{line.inner && <span>{t('独白')}</span>}
 							</Button>
 							<div className={s.sentence}>
 								<Textarea

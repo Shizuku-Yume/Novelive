@@ -149,7 +149,6 @@ function textRoleRow(
 export interface PreflightScope {
 	requireImage?: boolean
 	work?: WorkRoleModelOverrides
-	workFast?: WorkRoleModelOverrides
 	steps?: {
 		role: Exclude<ProductionRole, 'painterVariant'>
 		stepId: string
@@ -162,29 +161,20 @@ function productionRoleRow(
 	config: Config,
 	role: string,
 	productionRole: ProductionRole,
-	{ work, workFast }: PreflightScope,
+	{ work }: PreflightScope,
 	stepBinding?: CrewRoleModelBinding,
 ): PreflightRole {
-	const fast = productionRole === 'painterVariant'
 	const model = resolveCrewRoleModel(
 		config,
 		productionRole === 'painterVariant' ? 'painter' : productionRole,
 		{
 			workOverrides: work,
-			workFastOverrides: workFast,
-			fast,
 			stepBinding,
-			isPainterVariant: fast,
+			isPainterVariant: productionRole === 'painterVariant',
 		},
 	)
-	const fastWork = fast ? workFast?.[productionRole] : undefined
-	const fastGlobal = fast
-		? config.production?.roleFastModels?.[productionRole]
-		: undefined
 	const binding =
 		stepBinding ??
-		fastWork ??
-		fastGlobal ??
 		work?.[productionRole] ??
 		config.production?.roleModels?.[productionRole]
 	const bound = model.ok
@@ -211,9 +201,9 @@ function productionRoleRow(
 	})
 	row.bindingSource = stepBinding
 		? 'step'
-		: fastWork || (!fastGlobal && work?.[productionRole])
+		: work?.[productionRole]
 			? 'work'
-			: fastGlobal || config.production?.roleModels?.[productionRole]
+			: config.production?.roleModels?.[productionRole]
 				? 'global'
 				: 'default'
 	if (!model.ok) {

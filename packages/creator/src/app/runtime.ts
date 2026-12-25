@@ -190,8 +190,16 @@ export class CrewAppRuntime {
 			const ids = (await this.deps.listBoundWorkIds?.()) ?? []
 			const bound = new Map<string, DomainProject>()
 			// 先还原所有作品的全局次序，再允许任一决定回队，最后才可取槽。
+			// 文件夹被删、移走或读不了的作品只跳过它自己，书库会提示重新定位。
+			const skip = (id: string) => (error: unknown) => {
+				console.warn('Could not restore a work', { workId: id, error })
+				return undefined
+			}
 			for (const id of new Set(ids)) {
-				const project = await this.projectRegistry.openForWork(id)
+				const project = await this.projectRegistry
+					.openForWork(id)
+					.catch(skip(id))
+				if (!project) continue
 				bindWorkStyleLoader(project, this.deps.loadWorkStyle)
 				bindRoleDefaults(
 					project,
@@ -202,7 +210,7 @@ export class CrewAppRuntime {
 				bound.set(id, project)
 			}
 			for (const [workId, project] of bound)
-				await this.restoreWork(workId, project)
+				await this.restoreWork(workId, project).catch(skip(workId))
 			if (this.deps.resolveModel) this.scheduler?.queue.advance()
 			this.scheduler?.queue.publish()
 		})()
@@ -305,8 +313,6 @@ export class CrewAppRuntime {
 			return this.deps.resolveModel(role, {
 				...context,
 				workOverrides: current.memberModelOverrides,
-				workFastOverrides: current.memberFastModelOverrides,
-				fast: context.isPainterVariant,
 			})
 		}
 		this.scheduler = new CrewWorkflowScheduler({

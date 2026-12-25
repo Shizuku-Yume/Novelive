@@ -1,5 +1,6 @@
 import type { DraftContent } from '@novelive/creator/contract'
 import { expect, test } from '@playwright/test'
+import { openPlay } from './support/player-paths'
 import { callCreator, publishV8Chapter } from './support/project'
 import { onStudio } from './support/studio'
 
@@ -9,7 +10,7 @@ test('S43 · 发布后的文字、表情与删句刷新打开的舞台', async (
 		async (page, { workId }) => {
 			const at = { workId, chapterId: 'ch0001' }
 			await publishV8Chapter(page, workId, { artwork: true })
-			await page.getByRole('button', { name: '试玩', exact: true }).click()
+			await openPlay(page)
 			const player = page.locator('.nl-player')
 			const stage = player.locator('.nl-player-stage')
 			const dialogue = stage.locator('.nl-text-display')

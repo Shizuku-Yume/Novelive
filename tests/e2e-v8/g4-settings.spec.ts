@@ -17,6 +17,14 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			const nav = (id: string) => page.getByTestId('nav-' + id).click()
 			const field = (name: string) =>
 				form.getByRole('textbox', { name, exact: true })
+			const notes = async (value: string) => {
+				await button('编辑改编要求').click()
+				await page
+					.getByRole('dialog')
+					.getByRole('textbox', { name: '改编要求' })
+					.fill(value)
+				await button('应用').click()
+			}
 			const tab = (name: string) => form.getByRole('tab', { name, exact: true })
 			const button = (name: string) =>
 				page.getByRole('button', { name, exact: true })
@@ -25,7 +33,6 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			const studio = () => page.goto(page.url().split('#')[0] + '#/studio')
 			const full = async () => {
 				await button('作品设置').click()
-				await page.getByRole('link', { name: '完整作品设置' }).click()
 			}
 			const config = async () => {
 				const c = await callCreator(page, 'config.get', {})
@@ -38,7 +45,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			const global = '雨夜场景保留脚步声'
 			await page.getByRole('link', { name: '设置', exact: true }).click()
 			await nav('creation')
-			await field('改编要求').fill(global)
+			await notes(global)
 			await nav('workflow')
 			await tab('全自动').click()
 			await nav('role-writer')
@@ -59,7 +66,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 					.builtInPrompt,
 			)
 			await nav('creation')
-			await expect(field('改编要求')).toHaveValue(global)
+			await expect(form.getByText(global, { exact: true })).toBeVisible()
 			await nav('workflow')
 			await expect(tab('全自动')).toHaveAttribute('aria-selected', 'true')
 			await action('还原')
@@ -104,40 +111,38 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			await action('还原')
 
 			await studio()
-			const quick = page.getByTestId('studio-detail')
-			const row = quick.getByTestId('work-requirements')
+			const row = form.getByTestId('work-requirements')
 			const follow = row.getByRole('tab', { name: '跟随全局' })
 			const own = row.getByRole('tab', { name: '本作自定' })
-			const saveQuick = async () => {
-				await quick.getByRole('button', { name: '保存' }).click()
-				await expect(quick).toHaveCount(0)
+			const saveWork = async () => {
+				await action('保存')
+				await expect(
+					settings.getByRole('button', { name: '还原', exact: true }),
+				).toHaveCount(0)
 			}
 			const before = await work()
-			await button('作品设置').click()
+			await full()
 			await expect(follow).toHaveAttribute('aria-selected', 'true')
 			await expect(row).toContainText(global)
-			await expect(row.getByRole('textbox')).toHaveCount(0)
-			await expect(quick.getByRole('button', { name: '保存' })).toBeDisabled()
+			await expect(button('编辑改编要求')).toHaveCount(0)
 			await own.click()
-			await expect(row.getByRole('textbox')).toHaveValue(global)
-			await row.getByRole('textbox').fill('仅本卷保留雨声')
+			await expect(row).toContainText(global)
+			await notes('仅本卷保留雨声')
 			expect(await work()).toEqual(before)
-			await saveQuick()
+			await saveWork()
 			expect((await work()).overrides).toEqual({
 				...before.overrides,
 				requirements: '仅本卷保留雨声',
 			})
 			expect((await work(secondWorkId)).settings.requirements).toBe(global)
-			await button('作品设置').click()
 			await expect(own).toHaveAttribute('aria-selected', 'true')
 			await follow.click()
 			await expect(row).toContainText(global)
 			await shot('g4-settings-follow', row)
-			await saveQuick()
+			await saveWork()
 			expect((await work()).overrides).toEqual(before.overrides)
 			expect((await work()).settings.requirements).toBe(global)
 
-			await full()
 			const language = form.getByTestId('work-language')
 			await language.getByRole('tab', { name: '本作自定' }).click()
 			const japanese = language.getByRole('tab', { name: '日本語' })
@@ -158,7 +163,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 				.getByTestId('work-requirements')
 				.getByRole('tab', { name: '本作自定' })
 				.click()
-			await field('改编要求').fill('第一卷的草稿')
+			await notes('第一卷的草稿')
 			await nav('workflow')
 			const scope = form.getByRole('combobox', { name: '应用范围' })
 			const chapterId = 'ch0001'
@@ -174,7 +179,9 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			expect(await plan()).toEqual(chapter)
 			await nav('work')
 			await expect(field('作品名称')).toHaveValue('未提交的卷名')
-			await expect(field('改编要求')).toHaveValue('第一卷的草稿')
+			await expect(
+				form.getByText('第一卷的草稿', { exact: true }),
+			).toBeVisible()
 			expect(await work()).toEqual(original)
 			const switchVolume = async (label: string, title: string) => {
 				await studio()
@@ -197,10 +204,12 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 			).toHaveAttribute('aria-selected', 'true')
 			await switchVolume('雾港夜色', '雾港夜色')
 			await expect(field('作品名称')).toHaveValue('未提交的卷名')
-			await expect(field('改编要求')).toHaveValue('第一卷的草稿')
+			await expect(
+				form.getByText('第一卷的草稿', { exact: true }),
+			).toBeVisible()
 			await action('还原')
 			await expect(field('作品名称')).toHaveValue('雾港夜色')
-			await expect(field('改编要求')).toHaveCount(0)
+			await expect(button('编辑改编要求')).toHaveCount(0)
 			expect(await work()).toEqual(original)
 
 			// 另一处保存后，切页读到的新版本不能替换未提交草稿的基线。
@@ -208,7 +217,7 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 				.getByTestId('work-requirements')
 				.getByRole('tab', { name: '本作自定' })
 				.click()
-			await field('改编要求').fill('仍待确认的改动')
+			await notes('仍待确认的改动')
 			await nav('rules')
 			const concurrent = await callCreator(page, 'workSettings.save', {
 				workId,
@@ -216,15 +225,21 @@ test('G4-79 · 按页、职务、作品和章节保留未提交的设置，快�
 				patch: { requirements: '另一处已保存的改动' },
 			})
 			await nav('work')
-			await expect(field('改编要求')).toHaveValue('仍待确认的改动')
+			await expect(
+				form.getByText('仍待确认的改动', { exact: true }),
+			).toBeVisible()
 			await action('保存')
 			await expect(
 				page.getByText('内容刚在别处更新过，请刷新后重试。', { exact: true }),
 			).toBeVisible()
-			await expect(field('改编要求')).toHaveValue('仍待确认的改动')
+			await expect(
+				form.getByText('仍待确认的改动', { exact: true }),
+			).toBeVisible()
 			expect(await work()).toEqual(concurrent)
 			await action('还原')
-			await expect(field('改编要求')).toHaveValue('另一处已保存的改动')
+			await expect(
+				form.getByText('另一处已保存的改动', { exact: true }),
+			).toBeVisible()
 			expect(await work()).toEqual(concurrent)
 		},
 		undefined,
@@ -238,10 +253,13 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 		async (page, { workId }) => {
 			const settings = page.getByTestId('settings')
 			const nav = (id: string) => page.getByTestId(`nav-${id}`).click()
-			const requirements = settings.getByRole('textbox', {
-				name: '改编要求',
-				exact: true,
-			})
+			const requirements = settings.getByTestId('work-requirements')
+			const notes = async (value: string) => {
+				await button('编辑改编要求').click()
+				const dialog = page.getByRole('dialog')
+				await dialog.getByRole('textbox', { name: '改编要求' }).fill(value)
+				await dialog.getByRole('button', { name: '应用' }).click()
+			}
 			const accent = settings.getByLabel('主色', { exact: true })
 			const button = (name: string) =>
 				settings.getByRole('button', { name, exact: true })
@@ -253,13 +271,12 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 			}
 
 			await page.getByRole('button', { name: '作品设置', exact: true }).click()
-			await page.getByRole('link', { name: '完整作品设置' }).click()
 			const initial = await read()
 			await settings
 				.getByTestId('work-requirements')
 				.getByRole('tab', { name: '本作自定' })
 				.click()
-			await requirements.fill('保留雨声')
+			await notes('保留雨声')
 			await nav('appearance')
 			await accent.fill('#294c78')
 			expect(await read()).toEqual(initial)
@@ -268,7 +285,7 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 			expect(colorOnly.settings.accent).toBe('#294c78')
 			expect(colorOnly.overrides).toEqual(initial.overrides)
 			await nav('work')
-			await expect(requirements).toHaveValue('保留雨声')
+			await expect(requirements).toContainText('保留雨声')
 			const both = await save()
 			expect(both.settings).toMatchObject({
 				requirements: '保留雨声',
@@ -278,7 +295,7 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 			await nav('appearance')
 			await accent.fill('#5c703a')
 			await nav('work')
-			await requirements.fill('保留潮声')
+			await notes('保留潮声')
 			expect(await read()).toEqual(both)
 			const textOnly = await save()
 			expect(textOnly.revision).not.toBe(both.revision)
@@ -296,7 +313,7 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 
 			// 另一处写入后，外观从新版本保存成功，也不能替旧的改编草稿跳过冲突。
 			await nav('work')
-			await requirements.fill('未提交的改编')
+			await notes('未提交的改编')
 			const external = await callCreator(page, 'workSettings.save', {
 				workId,
 				revision: updated.revision,
@@ -311,12 +328,12 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 				accent: '#903747',
 			})
 			await nav('work')
-			await expect(requirements).toHaveValue('未提交的改编')
+			await expect(requirements).toContainText('未提交的改编')
 			await button('保存').click()
 			await expect(
 				page.getByText('内容刚在别处更新过，请刷新后重试。', { exact: true }),
 			).toBeVisible()
-			await expect(requirements).toHaveValue('未提交的改编')
+			await expect(requirements).toContainText('未提交的改编')
 			expect(await read()).toEqual(after)
 		},
 		undefined,
@@ -492,7 +509,6 @@ test('G4-79 · 首章正式修改可追溯到改动；制片会话产生的普�
 			expect(entries[0].card?.change?.after).toContain(next)
 			await page.goto(page.url().split('#')[0] + '#/studio')
 			await button('作品设置').click()
-			await page.getByRole('link', { name: '完整作品设置' }).click()
 			await page.getByTestId('nav-rules').click()
 			const form = page.getByTestId('settings-content')
 			const normal = form.getByTestId('work-rule')

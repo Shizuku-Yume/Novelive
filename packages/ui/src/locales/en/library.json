@@ -1,5 +1,7 @@
 {
 	"存档已损坏。进入播放器后可备份并重建。": "The save is corrupted. Open the player to back it up and rebuild it.",
+	"已读": "Read",
+	"游玩「{{title}}」": "Play “{{title}}”",
 	"阅读进度无法读取": "Reading progress unavailable",
 	"无法读取制作进度": "Cannot load production progress",
 	"排队中": "Queued",
@@ -11,6 +13,7 @@
 	"已发布 {{count}} / {{total}} 章": "Published: {{count}} / {{total}} chapters",
 	"选择": "Select",
 	"简介与目录": "Overview and chapters",
+	"章节": "Chapters",
 	"重试": "Retry",
 	"暂无简介": "No description yet",
 	"最近阅读 · {{title}}": "Last read · {{title}}",

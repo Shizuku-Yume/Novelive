@@ -168,7 +168,6 @@ async function prepareSessionTurn(
 		focus?: MessageFocus | null
 		instruction?: string
 		resumeExecutionId?: string
-		fast?: boolean
 	},
 ): Promise<(executionId: string) => Promise<void>> {
 	const { signal } = turn.controller
@@ -196,8 +195,6 @@ async function prepareSessionTurn(
 			workId,
 			sessionId: session.sessionId,
 			workOverrides: current.memberModelOverrides,
-			workFastOverrides: current.memberFastModelOverrides,
-			fast: promptInput.fast,
 		})
 	}
 	const resolvedModel = await resolveNextModel()
@@ -554,7 +551,6 @@ export async function recoverUndispatchedSessionTurns(
 					turn,
 					{
 						focus: entry.focus,
-						fast: isPlainRecord(entry.content) && entry.content.fast === true,
 					},
 				)
 				await start(executionId)
@@ -930,7 +926,6 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 						!live && ctx.deps.resolveModel
 							? await prepareSessionTurn(ctx, project, workId, session, turn, {
 									focus,
-									fast: input.fast,
 								})
 							: undefined
 					signal.throwIfAborted()
@@ -1000,10 +995,7 @@ export const sessionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 								effectiveAt,
 								executionId,
 								taskId: live ? undefined : entryId,
-								content: {
-									...recordContent(),
-									...(input.fast ? { fast: true } : {}),
-								},
+								content: recordContent(),
 							})
 						},
 						dispatch: start,

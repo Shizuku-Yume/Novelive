@@ -22,7 +22,8 @@ type Token = Point & { text: string }
 type Body = { scene: Scene | undefined; ids: Set<string> }
 const paragraph = new RegExp(paragraphIdPattern)
 const textPrefix = new RegExp(
-	`^(?:(${idToken})(?:\\s+(\\(inner\\)))?(?:\\s+as\\s+([^:]+?))?)?:\\s*`,
+	// 独白标记也认写在显示名后面的，模型常这么写。
+	`^(?:(${idToken})(?:\\s+(\\(inner\\)))?(?:\\s+as\\s+([^:]+?))?(?:\\s+(\\(inner\\)))?)?:\\s*`,
 )
 const lineId = /^[0-9a-f]{4}$/
 const actionSet = new Set<string>(actionNames)
@@ -291,7 +292,8 @@ function parseLine(
 			)
 			return
 		}
-		const [, speaker, inner, alias] = prefix
+		const [, speaker, before, alias, after] = prefix
+		const inner = before ?? after
 		fields = {
 			kind: inner ? 'inner' : speaker ? 'dialogue' : 'narration',
 			...(speaker ? { speaker } : {}),

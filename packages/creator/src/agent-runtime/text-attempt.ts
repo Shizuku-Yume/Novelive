@@ -301,7 +301,8 @@ export async function sendAttempt(
 									rawStopReason: message.rawStopReason,
 									cause: transportCause,
 								},
-								hasOutput,
+								// 已经在思考或作答时断开，错误文字认不出来也是回复没收完。
+								hasOutput || phase !== 'first',
 								aborted,
 							),
 						))

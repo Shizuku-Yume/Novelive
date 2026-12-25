@@ -18,3 +18,8 @@ overrides:
   ws: 8.23.4
   cross-spawn: 7.1.1
   adm-zip: 0.6.1
+  semver@7: 7.8.6
+  tar@7: 8.1.10
+  minimatch@9: 11.0.18
+  minimatch@10: 11.0.18
+  esbuild: 0.28.1

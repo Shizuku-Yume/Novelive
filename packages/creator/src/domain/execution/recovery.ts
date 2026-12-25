@@ -84,6 +84,12 @@ function ownerOf(project: DomainProject, workId: string, row: RequestRow) {
 		.get(workId, row.sessionId) as Owner | undefined
 }
 
+/** 子助手断了，但派活的那一轮后来自己补完并交付：这次中断不用再处理。 */
+const parentDelivered = `EXISTS (SELECT 1 FROM session child JOIN task_execution parent
+	ON parent.session_id=child.linked_session_id AND parent.work_id=child.work_id
+	WHERE child.session_id=e.session_id AND child.session_id GLOB 'child:*'
+	AND parent.status='delivered' AND parent.finished_at>=e.interrupted_at)`
+
 export function pendingRequests(
 	project: DomainProject,
 	workId: string,
@@ -108,7 +114,7 @@ export function pendingRequests(
 	LEFT JOIN asset_attempt a ON a.work_id=e.work_id AND a.asset_id=r.target_id AND a.request_key=r.request_key
 		AND a.status IN ('unknown','interrupted','painting')
 	WHERE e.work_id=? AND e.status!='running' AND r.state IN ('unknown','requested','accepted')
-	AND r.retry_approved_at IS NULL
+	AND r.retry_approved_at IS NULL AND NOT ${parentDelivered}
 	AND NOT (r.result_ref IS 'local-image-delivery' AND
 		(json_extract(e.input_ref,'$.assetId') IS r.target_id OR a.execution_id IS NOT NULL))
 	ORDER BY r.rowid`)
@@ -200,7 +206,7 @@ export function recoveryEntries(
 			AND r.target_id=e.session_id) THEN 'text' END requestKind
 	FROM task_execution e ${productionOwnerJoin}
 	WHERE e.work_id=? AND e.status='interrupted' AND owner.execution_id IS NOT NULL
-	AND e.interrupt_reason IS NOT 'art_paint_terminal'
+	AND e.interrupt_reason IS NOT 'art_paint_terminal' AND NOT ${parentDelivered}
 	AND NOT EXISTS (SELECT 1 FROM asset x WHERE e.task_kind IS NULL AND x.work_id=e.work_id
 	AND x.asset_id=json_extract(e.input_ref,'$.assetId') AND x.status='drawn' AND x.updated_at>e.interrupted_at)
 	AND NOT EXISTS (SELECT 1 FROM task_execution later WHERE e.task_kind IS NULL AND later.session_id=e.session_id

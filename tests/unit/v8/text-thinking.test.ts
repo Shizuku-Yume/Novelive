@@ -31,7 +31,7 @@ function relay(baseUrl: string): ModelProvider {
 	}
 }
 
-it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效步骤请求', () =>
+it('92 · 作品和步骤分开取档；试写及生产两段按有效步骤请求', () =>
 	recorded(
 		async ({ call, requests, configure, start }) => {
 			const current = await call('config.get', {})
@@ -43,9 +43,8 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 					fast: { ...direct, modelId: 'quick', thinkingLevel: 'medium' },
 				},
 				production: {
-					roleModels: { writer: 'writing' },
-					roleFastModels: {
-						writer: 'fast',
+					roleModels: {
+						writer: 'writing',
 						painterVariant: { slot: 'fast', thinkingLevel: 'high' },
 					},
 				},
@@ -56,10 +55,7 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 			await call('crew.roleSettings.save', {
 				...target,
 				revision,
-				patch: {
-					binding: { ...direct, thinkingLevel: 'max' },
-					fastBinding: { slot: 'fast', thinkingLevel: 'low' },
-				},
+				patch: { binding: { ...direct, thinkingLevel: 'max' } },
 			})
 			const {
 				session: { sessionId },
@@ -68,21 +64,14 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 				anchorKind: 'chapter',
 				anchorId: chapterId,
 			})
-			for (const fast of [false, true]) {
-				await call('session.send', {
-					workId,
-					sessionId,
-					text: fast ? '快速确认。' : '核对本章。',
-					fast,
-				})
-				await expect
-					.poll(
-						async () =>
-							(await call('session.get', { workId, sessionId })).entries.at(-1)
-								?.text,
-					)
-					.toBe(fast ? '快速核对完成。' : '已核对本章。')
-			}
+			await call('session.send', { workId, sessionId, text: '核对本章。' })
+			await expect
+				.poll(
+					async () =>
+						(await call('session.get', { workId, sessionId })).entries.at(-1)
+							?.text,
+				)
+				.toBe('已核对本章。')
 			const plan = await call('workflow.get', { workId })
 			await call('workflow.update', {
 				workId,
@@ -142,18 +131,13 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 				reasoning_effort: 'max',
 				max_completion_tokens: 65_536,
 			})
-			expect(bodies[1]).toMatchObject({
-				model: 'private-quick',
-				reasoning_effort: 'low',
-				max_completion_tokens: 8192,
-			})
 			expect(
-				bodies.slice(2).find((b) => b.model === 'private-quick'),
+				bodies.slice(1).find((b) => b.model === 'private-quick'),
 			).toMatchObject({
 				reasoning_effort: 'medium',
 				max_completion_tokens: 8192,
 			})
-			const writes = bodies.slice(2).filter((b) => b.model === 'private-pen')
+			const writes = bodies.slice(1).filter((b) => b.model === 'private-pen')
 			expect(writes).toHaveLength(4)
 			for (const b of writes)
 				expect(b).toMatchObject({
@@ -161,10 +145,7 @@ it('92 · 作品、快速和步骤分开取档；试写及生产两段按有效�
 					max_completion_tokens: 65_536,
 				})
 		},
-		(request, n) =>
-			n <= 2
-				? textSse(n === 1 ? '已核对本章。' : '快速核对完成。')
-				: writerReply(request),
+		(request, n) => (n === 1 ? textSse('已核对本章。') : writerReply(request)),
 	))
 
 it('92 · 连接测试走实际槽位和直绑请求；缩小能力、换模型后不带旧档', () =>

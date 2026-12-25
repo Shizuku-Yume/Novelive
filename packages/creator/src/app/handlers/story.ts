@@ -99,7 +99,6 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				workId,
 				sessionId,
 				workOverrides: current.memberModelOverrides,
-				workFastOverrides: current.memberFastModelOverrides,
 			})
 		}
 		const ask = async (

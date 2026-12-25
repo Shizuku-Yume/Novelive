@@ -597,7 +597,7 @@ export function classifyRuntimeError(
 		return {
 			code: 'invalid_output',
 			title: '模型回复中途停止',
-			message: '只收到部分正文，未作为完整结果保存。',
+			message: '回复没有收完，未作为完整结果保存。',
 			suggestion: '可以直接继续；重新生成会多用一次额度。',
 			actions: ['retry'],
 			retryable: true,

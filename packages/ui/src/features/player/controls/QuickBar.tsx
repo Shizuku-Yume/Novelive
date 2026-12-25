@@ -38,9 +38,9 @@ export function renderIcon(Icon: LucideIcon, size = 16) {
 export function QuickBar({
 	state,
 	onCloseProducer,
-	onWorkPage,
+	exit,
 	onLibrary,
-}: Pick<PlayerControlsProps, 'onCloseProducer' | 'onWorkPage' | 'onLibrary'> & {
+}: Pick<PlayerControlsProps, 'onCloseProducer' | 'exit' | 'onLibrary'> & {
 	state: PlayerControlState
 }) {
 	const quick = (
@@ -70,7 +70,6 @@ export function QuickBar({
 		</Button>
 	)
 	const { settings, auto, setScreen, canSave, hasQuickSave } = state
-	const exit = onWorkPage ?? onLibrary
 	return (
 		<div className="play-quick-bar">
 			<div className="play-qgroup">
@@ -134,7 +133,9 @@ export function QuickBar({
 				{quick(Menu, t('菜单'), () => setScreen('menu'), {
 					tip: t('播放菜单'),
 				})}
-				{exit && quick(X, onWorkPage ? t('返回制作台') : t('返回书库'), exit)}
+				{exit
+					? quick(X, exit.label, exit.run)
+					: onLibrary && quick(X, t('返回书库'), onLibrary)}
 			</div>
 		</div>
 	)

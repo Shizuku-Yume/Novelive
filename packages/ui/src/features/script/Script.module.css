@@ -97,6 +97,13 @@
 	align-items: center;
 	gap: var(--space-1);
 }
+/* 与其他面板的默认内边距一致。 */
+.editor {
+	padding: var(--space-5);
+}
+.notice {
+	margin-block-end: var(--space-4);
+}
 /* 会话仍覆盖工作台，只有剧本的可编辑内容避开浮层。宽屏下场景栏已占去部分遮挡区。 */
 .discussing .editor {
 	padding-inline-end: calc(
@@ -245,6 +252,15 @@
 }
 .speechRow[data-selected="true"] {
 	background: var(--color-surface-container-high);
+}
+/* 预览里正放到的那一句。 */
+.speechRow[data-playing="true"] {
+	background: var(--accent-wash);
+}
+/* 心里话在稿子里也用斜体和次级色，和播放时一致。 */
+.speechRow[data-inner="true"] :is(.speaker, .text) {
+	font-style: italic;
+	color: var(--color-on-surface-variant);
 }
 .grip,
 .rowActions {
@@ -432,69 +448,73 @@
 	color: var(--color-success);
 	border-block: 1px solid var(--hairline);
 }
-.preview {
-	padding: var(--space-3);
-	border: 1px solid var(--hairline);
-	border-radius: var(--radius-card);
-	background: var(--surface-raised);
-	box-shadow: var(--shadow-overlay);
+/* 预览编辑：上面是舞台，下面照常改台词。 */
+.workspace {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
 }
-.playerViewport {
+.workspaceBody {
+	flex: 1;
+	min-height: 0;
+}
+.previewArea {
+	display: flex;
+	flex: none;
+	justify-content: center;
+	padding: var(--space-5) var(--space-5) 0;
+}
+.previewStage {
 	--scene-ratio: 16 / 9;
-	aspect-ratio: var(--scene-ratio);
+	container-type: size;
 	position: relative;
+	width: var(--script-stage-w);
+	aspect-ratio: var(--scene-ratio);
 	overflow: hidden;
 	border-radius: var(--radius-media-hero);
 	background: var(--stage-frame);
-	color: var(--stage-ink);
-	margin-bottom: var(--space-3);
-}
-.playerViewport > div,
-.playerViewport canvas {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-}
-.playerViewport > div > div:last-child {
-	position: absolute;
-	inset: auto 0 0;
-	padding: var(--space-6) var(--space-5) var(--space-4);
-	background: linear-gradient(transparent, var(--stage-scrim));
-	font-size: var(--text-16);
-	line-height: 1.75;
-}
-.playerViewport [data-kind] > div:first-child:not([data-text-finished]) {
-	display: inline-block;
-	font-size: var(--text-13);
-	font-weight: 700;
-	line-height: 1.4;
-	padding-bottom: var(--space-1);
-	margin-bottom: var(--space-2);
-	border-bottom: 1px solid var(--stage-border);
-}
-.playerViewport [data-text-finished] {
-	font-size: var(--text-16);
-	line-height: 1.75;
-	width: 100%;
-	margin-inline: 0;
-}
-.playerViewport [data-kind="inner"] {
 	color: var(--stage-text);
+	box-shadow: var(--shadow-raised);
+	cursor: pointer;
 }
-.preview strong {
-	font-size: var(--text-13);
-	margin-inline-end: auto;
-}
-.preview .tools {
-	row-gap: var(--space-2);
-}
-.playerViewport > img {
+.stageTools {
 	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	object-fit: contain;
+	inset-block-start: var(--space-3);
+	inset-inline-end: var(--space-3);
+	z-index: 5;
+	display: flex;
+	gap: var(--space-1);
+}
+.stageTool {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--icon-btn-size);
+	height: var(--icon-btn-size);
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--stage-text);
+	cursor: pointer;
+	opacity: 0.8;
+	filter: drop-shadow(0 1px 2px var(--stage-scrim));
+}
+.stageTool:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--stage-text) 16%, transparent);
+	opacity: 1;
+}
+.stageTool:disabled {
+	cursor: default;
+	opacity: 0.35;
+}
+.stageNote {
+	position: absolute;
+	inset: auto auto var(--space-3) var(--space-3);
+	z-index: 5;
+	inset-inline-end: var(--space-3);
+	font-size: var(--text-13);
+	text-shadow: 0 1px 3px var(--stage-scrim);
 }
 .inspector details:not([open]) .chevron {
 	transform: rotate(-90deg);

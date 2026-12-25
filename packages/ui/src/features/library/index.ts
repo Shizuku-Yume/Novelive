@@ -4,3 +4,4 @@ export {
 	type LibraryWork,
 	useLibraryStore,
 } from './useLibraryStore'
+export { WorkPage } from './WorkPage'

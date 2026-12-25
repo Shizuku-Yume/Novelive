@@ -1,22 +1,14 @@
-import {
-	type CommandOutput,
-	commandError,
-	type MaskedConfig,
-	type WorkSettingsV2Patch,
-} from '@novelive/creator/contract'
-import { useEffect, useState } from 'react'
+import type { CommandOutput } from '@novelive/creator/contract'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { humanizeError } from '../../format/errors'
-import { Button, ButtonLink, Checkbox, Dialog, Textarea } from '../../kit'
+import { Button, Checkbox, Dialog, Textarea } from '../../kit'
 import { useSessions } from '../sessions'
-import { configErrorLabel, RequirementsField } from '../settings'
 import { type Board, type Chapter, call } from './api'
 import s from './Studio.module.css'
 export type Destination = { title: string } & (
 	| { type: 'stage'; stage: Board['stages'][number] }
-	| { type: 'retry'; failed: Chapter[] }
 	| { type: 'redo' | 'redraw'; row?: Chapter }
-	| { type: 'settings' }
 )
 export function StudioDialog({
 	target,
@@ -29,60 +21,18 @@ export function StudioDialog({
 }) {
 	const { t } = useTranslation('studio')
 	const { open } = useSessions()
-	const { workId, controls } = board.overview
+	const { workId } = board.overview
 	const [error, setError] = useState<string>()
 	const [busy, setBusy] = useState(false)
-	const [settings, setSettings] = useState<{
-		work: CommandOutput<'workSettings.get'>
-		config: MaskedConfig
-	}>()
-	const [draft, setDraft] = useState<WorkSettingsV2Patch>({})
 	const [preview, setPreview] = useState<CommandOutput<'crew.rework.preview'>>()
 	const [text, setText] = useState('')
 	const [selected, setSelected] = useState(
 		'row' in target && target.row ? [target.row.chapterId] : [],
 	)
-	useEffect(() => {
-		if (target.type !== 'settings') return
-		let active = true
-		void Promise.all([
-			call('workSettings.get', { workId }),
-			call('config.get', {}),
-		]).then(
-			([work, config]) => {
-				if (!active) return
-				if ('configError' in config)
-					setError(configErrorLabel(config.configError.reason))
-				else setSettings({ work, config })
-			},
-			(error) => {
-				if (active) setError(humanizeError(error).message)
-			},
-		)
-		return () => {
-			active = false
-		}
-	}, [target.type, workId])
 	async function submit() {
 		setBusy(true)
 		setError(undefined)
 		try {
-			if (target.type === 'settings' && settings)
-				await call('workSettings.save', {
-					workId,
-					revision: settings.work.revision,
-					patch: draft,
-				})
-			if (target.type === 'retry') {
-				for (const chapterId of selected) {
-					await call('workflow.chapter.retry', {
-						workId,
-						chapterId,
-						startProduction: !controls.stopped && !controls.resumeRequired,
-					})
-					setSelected((old) => old.filter((id) => id !== chapterId))
-				}
-			}
 			if (target.type === 'redo' || target.type === 'redraw') {
 				const actionKind =
 					target.type === 'redo'
@@ -114,31 +64,13 @@ export function StudioDialog({
 			}
 			close()
 		} catch (reason) {
-			if (
-				target.type === 'settings' &&
-				settings &&
-				commandError.check(reason) &&
-				reason.code === 'stale_revision'
-			) {
-				try {
-					const work = await call('workSettings.get', { workId })
-					setSettings({ ...settings, work })
-					setError(t('已刷新作品设置，并保留你的输入。核对后再保存。'))
-				} catch (refreshError) {
-					setError(humanizeError(refreshError).message)
-				}
-			} else setError(humanizeError(reason).message)
+			setError(humanizeError(reason).message)
 		} finally {
 			setBusy(false)
 		}
 	}
 	const rework = target.type === 'redo' || target.type === 'redraw'
-	const rows =
-		target.type === 'retry'
-			? target.failed
-			: rework && target.row
-				? [target.row]
-				: board.rows
+	const rows = rework && target.row ? [target.row] : board.rows
 	return (
 		<Dialog
 			open
@@ -147,24 +79,13 @@ export function StudioDialog({
 			testId="studio-detail"
 			title={target.title}
 			footer={
-				(rework || target.type === 'retry' || target.type === 'settings') && (
+				rework && (
 					<Button
 						variant="primary"
-						disabled={
-							busy ||
-							(target.type === 'settings'
-								? !settings || !Object.keys(draft).length
-								: !selected.length)
-						}
+						disabled={busy || !selected.length}
 						onClick={() => void submit()}
 					>
-						{rework
-							? preview
-								? t('提交提案')
-								: t('预览影响')
-							: target.type === 'retry'
-								? t('重试所选章节')
-								: t('保存')}
+						{preview ? t('提交提案') : t('预览影响')}
 					</Button>
 				)
 			}
@@ -174,19 +95,6 @@ export function StudioDialog({
 					<span className={s.warning} role="alert">
 						{error}
 					</span>
-				)}
-				{target.type === 'settings' && (
-					<>
-						<ButtonLink to="/work-settings">{t('完整作品设置')}</ButtonLink>
-						{settings && (
-							<RequirementsField
-								{...settings}
-								label={t('改编要求')}
-								draft={draft}
-								set={setDraft}
-							/>
-						)}
-					</>
 				)}
 				{target.type === 'stage' && (
 					<>
@@ -214,7 +122,7 @@ export function StudioDialog({
 						</Button>
 					</>
 				)}
-				{(rework || target.type === 'retry') &&
+				{rework &&
 					rows.map((row) => (
 						<Checkbox
 							key={row.chapterId}

@@ -164,7 +164,7 @@ export const appPreferences = {
 	),
 }
 const memberRole = oneOf([...crewRoles, 'painterVariant'])
-const bindingSource = oneOf(['step', 'work', 'global', 'default', 'regular'])
+const bindingSource = oneOf(['step', 'work', 'global', 'default'])
 const resolvedBinding = obj({
 	binding: roleModelBindingSchema,
 	source: bindingSource,
@@ -176,7 +176,6 @@ const resolvedBinding = obj({
 })
 const rolePatchSchema = obj({
 	binding: opt(nullable(roleModelBindingSchema)),
-	fastBinding: opt(nullable(roleModelBindingSchema)),
 	toolPermissions: opt(nullable(map(nullable(bool())))),
 	systemPrompt: opt(nullable(str())),
 	responsibilities: opt(nullable(responsibilitiesSchema)),
@@ -189,9 +188,7 @@ const roleView = obj({
 	revision: nonEmptyId,
 	planRevision: nonEmptyId,
 	binding: nullable(roleModelBindingSchema),
-	fastBinding: nullable(roleModelBindingSchema),
 	effectiveBinding: resolvedBinding,
-	effectiveFastBinding: resolvedBinding,
 	builtInPrompt: str(),
 	systemPrompt: str(),
 	promptSource: bindingSource,

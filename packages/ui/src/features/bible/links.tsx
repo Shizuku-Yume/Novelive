@@ -1,4 +1,4 @@
-import { BookOpen, Play } from 'lucide-react'
+import { BookOpen } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { scoped } from '../../i18n'
 import { Button } from '../../kit'
@@ -16,18 +16,6 @@ export function BibleLink() {
 			onClick={() => go('/bible')}
 		>
 			{t('设定集')}
-		</Button>
-	)
-}
-export function PlayLink({ workId }: { workId: string }) {
-	const go = useNavigate()
-	return (
-		<Button
-			icon={Play}
-			variant="navigation"
-			onClick={() => go('/player', { state: { player: { workId } } })}
-		>
-			{t('试玩')}
 		</Button>
 	)
 }

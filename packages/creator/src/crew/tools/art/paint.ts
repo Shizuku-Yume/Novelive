@@ -59,6 +59,7 @@ import {
 	wornOutfit,
 } from './figures'
 import {
+	askedBase,
 	defaultAssetFilePath,
 	manualPaintBase,
 	readOptionalProjectBytes,
@@ -132,7 +133,7 @@ const artPaintSchema = obj({
 	attachedAs: opt(
 		oneOf(['look', 'composition', 'style'] as const, {
 			description:
-				'创作者在对话里附了图、要照着画时必填，附的图会一起交给绘图模型：look 照图里人物或景物的样子；composition 只照构图和姿势；style 照画法和配色。',
+				'创作者在对话里附了图、要照着画时必填，附的图会一起交给绘图模型；没有附图就不填。look 照图里人物或景物的样子；composition 只照构图和姿势；style 照画法和配色。',
 		}),
 	),
 	change: opt(
@@ -145,7 +146,8 @@ const artPaintSchema = obj({
 	candidateId: opt(
 		str({
 			minLength: 1,
-			description: '配合 change：以这张候选为底图，编号在画完的回执里。',
+			description:
+				'只配合 change 用：以这张候选为底图，编号在画完的回执里；不知道编号就不填。',
 		}),
 	),
 	quality: opt(oneOf(['standard', 'hd'] as const)),
@@ -392,7 +394,9 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 				attempt?.input ?? retry?.input
 			// 派生图的类型和基准由计划与本次冻结输入决定，不能随工具参数漂移。
 			let resolvedBaseAssetId =
-				frozen?.baseAssetId ?? existingAsset?.baseAssetId ?? params.baseAssetId
+				frozen?.baseAssetId ??
+				existingAsset?.baseAssetId ??
+				askedBase(ctx, params)
 			if (resolvedBaseAssetId === params.assetId)
 				resolvedBaseAssetId = undefined
 			if (
@@ -583,17 +587,12 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			const droppedReferences: { path: string; label: string }[] = []
 			const attached = params.originals?.length
 				? await originalReferences(ctx, params)
-				: params.attachedAs
+				: params.attachedAs && !derived
 					? await attachedReferences(ctx, params.attachedAs)
 					: []
-			if (
-				(params.attachedAs || params.originals?.length) &&
-				(derived || !attached.length)
-			)
+			if (derived && attached.length)
 				return artError<ArtPaintDetails>(
-					derived
-						? '表情和变体照正在用的那张画，不能直接照附图画。先照附图重画立绘或场景本身，采用后再画它们。'
-						: '这个对话里没有找到附图，请创作者先把图附上。',
+					'表情和变体照正在用的那张画，不能直接照原书插图画。先照插图重画立绘或场景本身，采用后再画它们。',
 					{ assetId: params.assetId, checkPassed: false, referenceCount: 0 },
 				)
 			// 只改一处：现在这张图就是底图，画风和人物都已经在图里。
@@ -604,11 +603,10 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			)
 			const currentPath =
 				params.change && params.kind !== 'expression'
-					? params.candidateId
-						? candidates.find((c) => c.candidateId === params.candidateId)
-								?.filePath
-						: (existingAsset?.currentContent?.path ??
-							candidates.at(-1)?.filePath)
+					? (candidates.find((c) => c.candidateId === params.candidateId)
+							?.filePath ??
+						existingAsset?.currentContent?.path ??
+						candidates.at(-1)?.filePath)
 					: undefined
 			const currentBytes =
 				currentPath &&
@@ -632,8 +630,11 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			const addFigures = async () => {
 				for (const figure of depicted) {
 					const ref = await designReference(ctx.project, ctx.workId, figure, {
+						// 填的造型只属于 characterId 那个人。
 						outfitId:
-							params.outfitId ?? wornOutfit(existingAsset?.metadata, figure.id),
+							(depicted.length === 1 || figure.id === params.characterId
+								? params.outfitId
+								: undefined) ?? wornOutfit(existingAsset?.metadata, figure.id),
 						redesign: params.kind === 'character',
 					})
 					if (!ref) continue
@@ -830,11 +831,24 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 			})
 
 			const inputDir = `volumes/${ctx.volumeId}/works/${ctx.workId}/inputs`
-			const baseRef =
-				!currentBytes && baseImage?.bytes
+			// 在旧图上改一处时，它照的仍是旧图当初照的那张基准；早先的候选漏记过，按现在的算。
+			const drawnFrom = [
+				...candidates.filter((c) => c.filePath === currentPath),
+				{
+					baseAssetId: existingAsset?.baseAssetId,
+					baseRef: existingAsset?.metadata.baseRef as ContentRef | undefined,
+				},
+			].find((c) => c.baseRef && c.baseAssetId === resolvedBaseAssetId)
+			const baseRef = currentBytes
+				? ((resolvedBaseAssetId
+						? (drawnFrom?.baseRef ??
+							ctx.project.store.getAsset(ctx.workId, resolvedBaseAssetId)
+								?.currentContent)
+						: undefined) ?? null)
+				: baseImage?.bytes
 					? contentRefForBytes(baseImage.path, baseImage.bytes)
 					: null
-			if (baseRef && baseImage?.bytes) {
+			if (!currentBytes && baseRef && baseImage?.bytes) {
 				baseRef.path = `${inputDir}/image-base/${baseRef.contentId}.webp`
 				await savePaintInput(ctx, baseRef.path, baseImage.bytes, signal)
 			}
@@ -1303,6 +1317,9 @@ export function createArtPaintTool(ctx: ArtToolsContext) {
 								`已完成资产「${params.assetId}」绘制并通过技术校验，候选版本为 ${registered.candidate.candidateId}（${checkResult.width}×${checkResult.height}）。${ctx.adoptCandidate ? '图已直接显示在本对话里，创作者可以当场采用或放弃。他明说过画好直接换上，才用 assets_adopt 替他换；说先看看就等他表态。要照这张接着画表情，得先采用它。' : '接下来由美术监修看图验收，要改会带着意见回来。'}` +
 								(assembledRefs.length
 									? `\n带上的参考图：${assembledRefs.map((r) => r.label).join('、')}。`
+									: '') +
+								(ctx.adoptCandidate && params.attachedAs && !attached.length
+									? `\n${derived ? '表情和变体照正在用的那张画，没有用附图。要照附图改样子，先重画立绘或场景本身。' : '这个对话里没有附图，这张是按文字和自动带的参考图画的。'}`
 									: '') +
 								(usedIn.length
 									? `\n采用后这些章节里的同一张图会一起换：${usedIn.join('、')}。创作者只想改其中一场时，另起变体编号重画。`

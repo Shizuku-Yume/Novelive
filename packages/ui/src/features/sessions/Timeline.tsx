@@ -278,7 +278,11 @@ function Proposal({
 					else if (play)
 						go('/player', {
 							state: {
-								player: { workId, chapterId: chapterId ?? ref.target.id },
+								player: {
+									workId,
+									chapterId: chapterId ?? ref.target.id,
+									playtest: true,
+								},
 								returnSession,
 							},
 						})

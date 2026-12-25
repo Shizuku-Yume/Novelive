@@ -6,6 +6,7 @@ import { expect, type Page, test } from '@playwright/test'
 import { SessionStore } from '../../packages/creator/src/domain/project'
 import { illustrated } from './support/illustrated'
 import { draw, picture, pictureServer } from './support/pictures'
+import { openPlay } from './support/player-paths'
 import { callCreator } from './support/project'
 import { localCrew, onStudio } from './support/studio'
 
@@ -140,6 +141,8 @@ test('G4 75 · 目录、插图草稿、画风和两套造型各按自己的条�
 				if (!sessionId) throw new Error('缺少目录会话')
 				{
 					using db = new DatabaseSync(join(projectDir, projectFiles.database))
+					// 应用同时在写这份工程，等它让出锁。
+					db.exec('PRAGMA busy_timeout = 5000')
 					const sessions = new SessionStore(db)
 					for (let i = 1; i <= 51; i++)
 						sessions.emitSyncEntry({
@@ -519,16 +522,27 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 				await expect(
 					page.locator('.nl-player-text .nl-text-display'),
 				).toContainText('你终于来了')
-				await expect
-					.poll(() =>
-						page.evaluate(
-							async (id) =>
-								(await window.novelive.host.progress?.load(id))?.mainline
-									?.chapterId,
-							workId,
-						),
+				// 试玩不算读者的进度；从作品页正式读到第二句。
+				const mainline = () =>
+					page.evaluate(
+						async (id) =>
+							(await window.novelive.host.progress?.load(id))?.mainline
+								?.chapterId,
+						workId,
 					)
-					.toBe('ch0001')
+				expect(await mainline()).toBeUndefined()
+				await button(page, '菜单').click()
+				await button(page, '返回书库').click()
+				await openPlay(page)
+				await expect(page.locator('.nl-player-text')).toHaveAttribute(
+					'data-text-finished',
+					'true',
+				)
+				await page.keyboard.press('PageDown')
+				await expect(
+					page.locator('.nl-player-text .nl-text-display'),
+				).toContainText('你终于来了')
+				await expect.poll(mainline).toBe('ch0001')
 				await button(page, '菜单').click()
 				await button(page, '返回书库').click()
 				await page

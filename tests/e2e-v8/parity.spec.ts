@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 import { recordW3 } from './support/parity-evidence'
+import { openPlaytest } from './support/player-paths'
 import { callCreator, publishV8Chapter } from './support/project'
 import { namedButton, renderAudit, visit } from './support/render-audit'
 import { setTheme, V8_THEMES, waitFontsAndImages } from './support/shoot'
@@ -432,8 +433,7 @@ for (const mode of ['normal', 'reduced'] as const) {
 							onPlaytest: async () => {
 								await progress(50)
 								await expect(card).toContainText('待确认')
-								await page.getByTestId('open-studio').click()
-								await namedButton(page, '试玩').click()
+								await openPlaytest(page)
 								await expect(page.locator('.nl-player')).toHaveAttribute(
 									'data-chapter-id',
 									'ch0001',

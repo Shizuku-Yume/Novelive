@@ -10,6 +10,8 @@ import { pictureServer } from './support/pictures'
 import {
 	openFollowingProjectChapter,
 	openInstalledSecondChapter,
+	openPlay,
+	openPlaytest,
 	publishProjectThroughGate,
 } from './support/player-paths'
 import { callCreator, installV8Work, publishV8Chapter } from './support/project'
@@ -46,7 +48,19 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 				page.getByRole('button', { name, exact: true })
 			const stage = page.locator('.nl-player-stage')
 			const player = page.locator('.nl-player')
+			const secondLine = async () => {
+				await expect(stage.locator('.nl-player-text')).toHaveAttribute(
+					'data-text-finished',
+					'true',
+				)
+				await page.keyboard.press('PageDown')
+				await expect(player).toHaveAttribute('data-sentence-id', '0002')
+			}
 			await publishProjectThroughGate(page, fixture, shot)
+			await button('返回剧本').click()
+			await openPlay(page)
+			await secondLine()
+			await expect(button('问制作组')).toHaveCount(0)
 			const saved = () =>
 				page.evaluate(
 					(id) => window.novelive.host.progress?.load(id),
@@ -198,6 +212,9 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(page.locator('.play-chapter-thumb')).toBeVisible()
 			await shot('player-chapters')
 			await page.keyboard.press('Escape')
+			await button('返回作品页').click()
+			await openPlaytest(page)
+			await secondLine()
 			const rect = await stage.boundingBox()
 			await button('问制作组').click()
 			await expect(button('关闭会话')).toBeVisible()
@@ -254,7 +271,7 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect
 				.poll(() => page.evaluate(() => window.history.state?.usr?.position))
 				.toMatchObject({ chapterId: 'ch0001', sentenceId: '0002' })
-			await script.getByRole('button', { name: '返回', exact: true }).click()
+			await button('全屏试玩').click()
 			await expect(player).toHaveAttribute('data-sentence-id', '0002')
 			await openFollowingProjectChapter(page, fixture.workId, shot)
 			await shot('player-hover', undefined, async () => {
@@ -268,6 +285,9 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 				await expect(button('菜单')).toHaveCSS('color', 'rgb(10, 14, 19)')
 				await button('问制作组').hover()
 			})
+			await button('返回剧本').click()
+			await openPlay(page)
+			await openFollowingProjectChapter(page, fixture.workId, shot)
 			await button('章节').click()
 			await expect(activeChapter).toContainText('第二章 雨中的提灯')
 			await expect(activeScene).toContainText('晨光庭院')
@@ -320,7 +340,7 @@ test('S43 · 只响应实际交付的当前发布和图层', async () => {
 		async (page, fixture, shot) => {
 			page.setDefaultTimeout(20000)
 			await publishV8Chapter(page, fixture.workId, { artwork: true })
-			await page.getByRole('button', { name: '试玩', exact: true }).click()
+			await openPlaytest(page)
 			await hotPlayback(page, fixture.workId, shot)
 			await expect(page.locator('.nl-player-text')).toHaveAttribute(
 				'data-text-finished',
@@ -351,7 +371,7 @@ test('等待下一章时选择的立绘不会带入新章会话', async () => {
 		await publishV8Chapter(page, workId, {
 			artwork: true,
 			onPlaytest: async () => {
-				await button('试玩').click()
+				await openPlaytest(page)
 				for (const sentence of ['0001', '0002']) {
 					await expect(page.locator('.nl-player')).toHaveAttribute(
 						'data-sentence-id',
@@ -590,7 +610,7 @@ test('S41 · 首章背景失败耗尽后，用正式落盘的占位进入真实�
 				expect(
 					real.registry.entries.find((row) => row.id === 'corridor/day')?.path,
 				).toContain(asset.currentContent.contentId)
-				await page.getByRole('button', { name: '试玩', exact: true }).click()
+				await openPlaytest(page)
 				const confirm = page.getByRole('button', {
 					name: '确认本章',
 					exact: true,

@@ -24,9 +24,16 @@ export async function attachedReferences(
 	ctx: ArtToolsContext,
 	as: ShownAs,
 ): Promise<ArtPaintReference[]> {
-	for (const entry of ctx.project.store
+	const entries = ctx.project.store
 		.listSessionEntries(ctx.sessionId)
-		.toReversed()) {
+		.toReversed()
+	// 流程派的活不带附图；以前聊天里附的是给别的画面看的。
+	if (
+		entries.find((e) => e.kind === 'message' && e.actor === 'user')?.origin ===
+		'pipeline'
+	)
+		return []
+	for (const entry of entries) {
 		const context = entry.content.context as
 			| { attachmentPaths?: string[] }
 			| undefined

@@ -30,56 +30,78 @@ export function selection(book: Book) {
 	}
 }
 
-export async function details(book: Book) {
-	const { workId } = book
-	const { progress, installed } = window.novelive.host
-	let chapters: Chapter[]
-	let excerpt = ''
-	if ('version' in book) {
-		if (!installed) throw new Error('Missing installed library')
-		const release = await installed.outline(workId, book.version)
-		chapters = release.chapters.map((c) => ({
-			...c,
-			playable: c.content === 'playable',
-		}))
-	} else {
-		const result = await window.novelive.call('production.playerStatus', {
+const synopsis =
+	/^(?:内容|作品|故事)?(?:简介|簡介|梗概|介紹)$|^あらすじ$|^synopsis$/i
+
+/** 原书带简介就用简介，否则取正文开头几句。 */
+async function readExcerpt(workId: string) {
+	const read = (chapterId?: string) =>
+		window.novelive.call('bibleAssets.sourcePage', {
 			workId,
+			chapterId,
+			limit: 8,
 		}).promise
-		chapters = result.chapters.map((c) => ({
-			...c,
-			playable: c.playable ?? c.published,
-		}))
-		const source = await window.novelive.call('bibleAssets.sourcePage', {
-			workId,
-			limit: 3,
-		}).promise
-		excerpt = source.items
-			.map((p) => p.text)
-			.join(' ')
-			.slice(0, 150)
-	}
+	const opening = await read()
+	const own = opening.chapters.find((c) => synopsis.test(c.title.trim()))
+	const { items } = own ? await read(own.chapterId) : opening
+	return items
+		.map((p) => p.text)
+		.filter((text) => !synopsis.test(text.trim()))
+		.join(' ')
+		.slice(0, own ? 400 : 150)
+}
+
+async function readProgress(id: string, chapters: Chapter[]) {
 	// Validate the work/catalog independently, then classify only the progress read.
 	let progressCorrupt = false
-	const saved = await progress?.load(identity(book)).catch((error: unknown) => {
-		if (
-			!(error instanceof Error && error.message.endsWith(corruptProgressMarker))
-		)
-			throw error
-		progressCorrupt = true
-		return undefined
-	})
-	const last = chapters.find(
-		(ch) => ch.chapterId === saved?.mainline?.chapterId,
-	)
+	const saved = await window.novelive.host.progress
+		?.load(id)
+		.catch((error: unknown) => {
+			if (
+				!(
+					error instanceof Error &&
+					error.message.endsWith(corruptProgressMarker)
+				)
+			)
+				throw error
+			progressCorrupt = true
+			return undefined
+		})
+	const readChapters = new Set(saved?.read.map((p) => p.chapterId))
+	return {
+		last: chapters.find((ch) => ch.chapterId === saved?.mainline?.chapterId),
+		progressCorrupt,
+		readChapters,
+		read: progressCorrupt ? undefined : readChapters.size,
+	}
+}
+
+/** 工程作品的简介、目录与阅读进度。 */
+export async function projectDetails(workId: string) {
+	const [result, excerpt] = await Promise.all([
+		window.novelive.call('production.playerStatus', { workId }).promise,
+		readExcerpt(workId),
+	])
+	const chapters: Chapter[] = result.chapters.map((c) => ({
+		...c,
+		playable: c.playable ?? c.published,
+	}))
+	return { chapters, excerpt, ...(await readProgress(workId, chapters)) }
+}
+
+export async function details(book: Book) {
+	if (!('version' in book)) return projectDetails(book.workId)
+	const { installed } = window.novelive.host
+	if (!installed) throw new Error('Missing installed library')
+	const release = await installed.outline(book.workId, book.version)
+	const chapters: Chapter[] = release.chapters.map((c) => ({
+		...c,
+		playable: c.content === 'playable',
+	}))
 	return {
 		chapters,
-		last,
-		excerpt,
-		progressCorrupt,
-		read: progressCorrupt
-			? undefined
-			: new Set(saved?.read.map((p) => p.chapterId)).size,
+		excerpt: '',
+		...(await readProgress(identity(book), chapters)),
 	}
 }
 export async function openChapter(book: Book, chapterId: string) {

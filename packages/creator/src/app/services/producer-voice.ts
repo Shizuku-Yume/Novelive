@@ -16,7 +16,7 @@ import {
 import { createDisplayTextResolver, type DomainProject } from '../../domain'
 import { chapterHeading } from '../../domain/assets'
 import { preferences } from '../../domain/settings'
-import { usageConnections } from '../../infra/usage'
+
 import type { BoundTextModel } from '../../models'
 import { scopedUsage } from '../../usage'
 import { CREW_TOOL_DISPLAY_OPTIONS } from './event-projector'
@@ -117,7 +117,13 @@ export function createProducerVoice(deps: ProducerVoiceDeps) {
 		})
 		if (!target || signal.aborted) return
 		const { model, apiKey } = target
-		const usage = scopedUsage(project.database, workId, randomUUID(), 'chat')
+		const usage = scopedUsage(
+			project.database,
+			workId,
+			randomUUID(),
+			'chat',
+			'bulletin',
+		)
 		const { lastAssistantMessage } = await runCoreAgent({
 			model,
 			apiKey,
@@ -135,17 +141,7 @@ export function createProducerVoice(deps: ProducerVoiceDeps) {
 			streamFn: deps.streamFn,
 			fetch: deps.fetch,
 			signal,
-			onRequestUsage: (used) =>
-				usage.begin(
-					'chat',
-					model.id,
-					'text',
-					usageConnections.has(model) ? model : undefined,
-				)({
-					inputTokens: used.input,
-					outputTokens: used.output,
-					cacheReadTokens: used.cacheRead,
-				}),
+			beginUsage: (key) => usage.begin('chat', model.id, 'text', model, key),
 		})
 		const text = extractTextFromAssistantMessage(lastAssistantMessage)?.trim()
 		if (

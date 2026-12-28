@@ -97,9 +97,16 @@
 	align-items: center;
 	gap: var(--space-1);
 }
+.chapter[data-comparing] {
+	display: none;
+}
 /* 与其他面板的默认内边距一致。 */
 .editor {
 	padding: var(--space-5);
+}
+.editor:has(.chapter[data-comparing]) {
+	container-type: size;
+	padding-block: var(--space-2);
 }
 .notice {
 	margin-block-end: var(--space-4);
@@ -171,6 +178,12 @@
 	border-top: 1px solid var(--hairline);
 	padding-block-start: var(--space-6);
 }
+.audioFields {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-4) var(--space-4);
+}
 .sceneHeader {
 	display: flex;
 	align-items: center;
@@ -223,19 +236,25 @@
 	align-items: start;
 	grid-template-columns:
 		calc(var(--space-7) + var(--space-1))
-		minmax(var(--space-7), var(--space-8))
+		minmax(var(--space-7), var(--kv-label-w))
 		minmax(0, 1fr)
 		var(--space-8);
 	min-block-size: var(--row-h);
 	border-radius: var(--radius-control);
 	min-width: 0;
 }
+.speechRow[data-preview="true"] {
+	grid-template-columns: var(--space-8) minmax(
+			var(--space-7),
+			var(--kv-label-w)
+		) minmax(0, 1fr) calc(3 * var(--control-h-sm));
+}
 @media (max-width: 1100px) {
 	.speechRow {
 		position: relative;
 		grid-template-columns:
 			var(--space-6)
-			minmax(var(--space-7), var(--space-8))
+			minmax(var(--space-7), var(--kv-label-w))
 			minmax(0, 1fr);
 	}
 	.speechRow > .rowActions {
@@ -253,9 +272,12 @@
 .speechRow[data-selected="true"] {
 	background: var(--color-surface-container-high);
 }
-/* 预览里正放到的那一句。 */
+.speechRow[data-direction],
 .speechRow[data-playing="true"] {
 	background: var(--accent-wash);
+}
+.speechRow[data-playing="true"] {
+	box-shadow: inset var(--space-px-2) 0 var(--color-primary);
 }
 /* 心里话在稿子里也用斜体和次级色，和播放时一致。 */
 .speechRow[data-inner="true"] :is(.speaker, .text) {
@@ -328,6 +350,7 @@
 .speechRow:hover :is(.grip, .rowActions),
 .speechRow:focus-within :is(.grip, .rowActions),
 .speechRow[data-selected="true"] .grip,
+.speechRow[data-direction] .grip,
 .rowActions[data-expanded="true"] {
 	opacity: 1;
 }
@@ -455,6 +478,9 @@
 	flex-direction: column;
 	min-height: 0;
 }
+.applied {
+	margin: var(--space-5) var(--space-5) 0;
+}
 .workspaceBody {
 	flex: 1;
 	min-height: 0;
@@ -463,7 +489,19 @@
 	display: flex;
 	flex: none;
 	justify-content: center;
-	padding: var(--space-5) var(--space-5) 0;
+	padding: var(--space-5) var(--space-5) var(--space-3);
+}
+.previewArea + :where(.workspaceBody) .editor {
+	padding-block-start: var(--space-2);
+}
+.discussingPreview .editor,
+.discussingPreview .previewArea {
+	padding-inline-end: calc(
+		var(--space-5) +
+		var(--chat-width) +
+		var(--chat-gap) -
+		var(--pane-w-300)
+	);
 }
 .previewStage {
 	--scene-ratio: 16 / 9;
@@ -494,15 +532,15 @@
 	height: var(--icon-btn-size);
 	border: 0;
 	border-radius: var(--radius-control);
-	background: transparent;
+	background: var(--stage-scrim);
 	color: var(--stage-text);
 	cursor: pointer;
-	opacity: 0.8;
-	filter: drop-shadow(0 1px 2px var(--stage-scrim));
 }
 .stageTool:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--stage-text) 16%, transparent);
-	opacity: 1;
+	background: color-mix(in srgb, var(--stage-text) 16%, var(--stage-scrim));
+}
+.previewStage:has([data-capturing]) .stageTools {
+	visibility: hidden;
 }
 .stageTool:disabled {
 	cursor: default;

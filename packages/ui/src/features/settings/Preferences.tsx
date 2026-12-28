@@ -332,7 +332,6 @@ export function useOperation() {
 		try {
 			await job()
 		} catch (error) {
-			console.error('Settings', error)
 			toast(humanizeError(error).message, CircleAlert)
 		} finally {
 			set(false)
@@ -341,6 +340,7 @@ export function useOperation() {
 	return { busy, run }
 }
 export function Save({
+	label,
 	save,
 	reset,
 	dirty,
@@ -350,6 +350,7 @@ export function Save({
 	reset: () => void
 	dirty: boolean
 	valid: boolean
+	label?: string
 }) {
 	const { t } = useTranslation('settings')
 	const { busy, run } = useOperation()
@@ -374,7 +375,7 @@ export function Save({
 					})
 				}
 			>
-				{t('保存')}
+				{label ?? t('保存')}
 			</Button>
 		</div>
 	)

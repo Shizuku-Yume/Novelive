@@ -26,6 +26,7 @@ const work = obj({
 	readingOrder,
 	cover,
 	outlineRevision: readingOrder,
+	hasArtwork: bool(),
 	chapters: arr(chapter),
 	characterIds: arr(entityId),
 })

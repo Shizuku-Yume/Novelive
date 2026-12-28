@@ -1,3 +1,5 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core'
+
 export interface ChildAssignment {
 	task: string
 	summary: string
@@ -13,7 +15,8 @@ export interface ChildConclusion {
 
 export interface ChildRole<T> {
 	onStarted?: () => void
-	complete: () => boolean
+	material?: string
+	complete: (saved?: readonly AgentMessage[]) => boolean
 	systemPrompt: string
 	tools: readonly T[]
 	refreshRole: () => Promise<Pick<ChildRole<T>, 'systemPrompt' | 'tools'>>

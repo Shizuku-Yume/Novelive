@@ -642,7 +642,7 @@ test('G4 75 · 试玩卡批准当前发布，章节就绪指定章，作品完�
 	)
 })
 
-test('F23 · 停在出图时，从会话卡点继续就重画这一张', async () => {
+test('F23 · 停在出图时，从会话卡找到原图，允许后才继续重画', async () => {
 	await onStudio(
 		test.info(),
 		async (page, { workId }) => {
@@ -681,11 +681,16 @@ test('F23 · 停在出图时，从会话卡点继续就重画这一张', async (
 				const panel = page.getByTestId('shell-session')
 				const action = panel
 					.locator(`[data-item-id="${request.itemId}"]`)
-					.getByRole('button', { name: '继续制作' })
+					.getByRole('button', { name: '去制作队列' })
 				await expect(action).toBeInViewport({ ratio: 1 })
 				expect(server.requests).toHaveLength(count)
 				server.holdNextImages(true)
 				await action.click()
+				const pendingImage = page.getByTestId('queue-unknown')
+				await expect(pendingImage).toContainText(
+					'未收到图片，服务商可能已计费。重画可能重复计费。',
+				)
+				await pendingImage.getByRole('button', { name: '允许重画这张' }).click()
 				await expect
 					.poll(
 						async () =>
@@ -697,6 +702,11 @@ test('F23 · 停在出图时，从会话卡点继续就重画这一张', async (
 							).status,
 					)
 					.toBe('resolved')
+				expect(server.requests).toHaveLength(count)
+				await page
+					.getByTestId('queue-work')
+					.getByRole('button', { name: '继续制作' })
+					.click()
 				await expect.poll(() => server.requests.length).toBeGreaterThan(count)
 				await expect(page.getByRole('dialog')).toHaveCount(0)
 			} finally {

@@ -38,19 +38,30 @@ import {
 } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { splitChapterTitle } from '../../format/chapter'
-import { readDraft } from '../script'
-import { useSessions } from '../sessions'
-import { ChapterTitle } from './ChapterTitle'
-import type { PlayerControlsController } from './controls/controller'
 import {
 	minimalControlsController,
+	musicUrls,
+	type PlayerControlsController,
 	sentenceKey,
-} from './controls/minimal-controller'
+	stageCaptureRect,
+} from '../playback'
+import { readDraft } from '../script'
+import { useSessions } from '../sessions'
+import { StoryLink } from '../story'
+import { ChapterTitle } from './ChapterTitle'
 import { type ControlChapter, PlayerControls } from './controls/PlayerControls'
-import { containsSentence, restoredChapterMode } from './controls/position'
+import {
+	containsSentence,
+	isWorkFinale,
+	restoredChapterMode,
+} from './controls/position'
 import { useChapterWait } from './controls/useChapterWait'
 import { LoadSerializer } from './load-serializer'
-import { PlayActions, type PlaybackProject } from './PlayActions'
+import {
+	PlayActions,
+	type PlaybackProject,
+	usePlaytestApproval,
+} from './PlayActions'
 import { nearby, stageLayers } from './position'
 import './player.css'
 import {
@@ -70,9 +81,87 @@ import {
 	StageSurface,
 	useToast,
 } from '../../kit'
-import { stageCaptureRect } from './stage-capture'
 
 const t = scoped('player')
+
+function useLibraryWork(
+	id: string,
+	version: number | undefined,
+	active: boolean,
+) {
+	const [work, setWork] = useState<{ title: string }>()
+	const toast = useToast()
+	useEffect(() => {
+		if (!active) return
+		let revision = 0
+		async function refresh() {
+			const current = ++revision
+			setWork(undefined)
+			try {
+				const match =
+					version === undefined
+						? (
+								await window.novelive.call('library.list', {}).promise
+							).works.find((item) => item.workId === id)
+						: (await window.novelive.host.installed?.list())?.find(
+								(item) => item.workId === id && item.version === version,
+							)
+				if (current === revision && match) setWork({ title: match.title })
+			} catch (error) {
+				if (current !== revision) return
+				if (
+					commandError.check(error) &&
+					(error.code === 'cancelled' || error.code === 'creator_down')
+				)
+					return
+				toast(
+					`${t('无法读取作品信息，请重试。')} ${formatErrorText(humanizeError(error))}`,
+					CircleAlert,
+				)
+			}
+		}
+		const off = window.novelive.on('event', ({ event }) => {
+			if (
+				event.type === 'library.changed' &&
+				(!event.payload.workId || event.payload.workId === id)
+			)
+				void refresh()
+		})
+		void refresh()
+		return () => {
+			revision++
+			off()
+		}
+	}, [active, id, version, toast])
+	return work
+}
+
+// 每次结尾实际出现才核对来源。离开时撤下整个入口，不能沿用菜单或上次的结果。
+function FinaleStoryLink({
+	workId,
+	version,
+}: {
+	workId: string
+	version?: number
+}) {
+	const work = useLibraryWork(workId, version, true)
+	const navigate = useNavigate()
+	if (!work) return null
+	return (
+		<StoryLink
+			workId={workId}
+			version={version}
+			size="md"
+			onOpen={() => {
+				// 返回时续读主线，不重放最初从目录点选的章节。
+				navigate('/player', {
+					replace: true,
+					state: { player: { workId, version } },
+				})
+			}}
+		/>
+	)
+}
 
 export function PlayerPage() {
 	const place = useLocation().state?.player
@@ -89,23 +178,25 @@ function Playback({
 	version,
 	chapterId,
 	position,
-	playtest = false,
+	playtest: trial = false,
 	from,
 }: {
 	workId: string
 	version?: number
 	chapterId?: string
 	position?: SentenceRef
-	/** 试玩：带未应用的草稿和制作组入口，不动读者的阅读进度。 */
-	playtest?: boolean
+	/** 普通试玩带未应用的草稿；应用后重看只读发布稿，隔离读者存档。 */
+	playtest?: boolean | 'published'
 	from?: 'script'
 }) {
 	const requestedTarget = position ?? chapterId
+	const playtest = Boolean(trial)
+	const publishedOnly = trial === 'published'
 	const { active, open, closeWork } = useSessions()
 	const producerOpen = active?.workId === id
 	const progressId =
 		id && version ? installedProgressKey(id, Number(version)) : id
-	const progressApi = window.novelive.host.progress
+	const progressApi = publishedOnly ? undefined : window.novelive.host.progress
 	const navigate = useNavigate()
 	const host = useRef<HTMLDivElement>(null)
 	const directoryRef = useRef<string>(undefined)
@@ -138,22 +229,24 @@ function Playback({
 	const [loaded, setLoaded] = useState<{
 		workId: string
 		publicationId?: string | null
+		draft: boolean
 		restore?: StageSnapshot
 		start?: SentenceRef
 		chapterId: string
 		mode: PlaybackMode
 		scenes: CompiledScene[]
+		music?: Record<string, string>
 		paths: Map<string, string>
 		statures: Map<string, number | undefined>
 		speakerNames: Record<string, string>
 		customMarks: WorkSettings['customMarks']
 		accent?: string
 	}>()
-	const [workTitle, setWorkTitle] = useState<string>()
 
 	const loadedRef = useRef(loaded)
 	loadedRef.current = loaded
 	const [overlayActive, setOverlayActive] = useState(false)
+	const menuWork = useLibraryWork(id, version, overlayActive)
 
 	const [textFinished, setTextFinished] = useState(false)
 	const wheelAt = useRef(0)
@@ -213,40 +306,6 @@ function Playback({
 				)
 		}
 	}, [progressId, compare, toastError])
-	useEffect(() => {
-		let active = true
-		setWorkTitle(undefined)
-		// 作品标题只是菜单里的修饰：读取失败不阻断播放，但原因必须可见。
-		// 取消与创作端断开不算失败——断开已有醒目的 shell 中断横幅。
-		const titleFailure = (error: unknown) => {
-			if (!active) return
-			if (
-				commandError.check(error) &&
-				(error.code === 'cancelled' || error.code === 'creator_down')
-			)
-				return
-			toastError(
-				`${t('无法读取作品信息，请重试。')} ${formatErrorText(humanizeError(error))}`,
-			)
-		}
-		if (version && window.novelive.host.installed)
-			window.novelive.host.installed.list().then((works) => {
-				if (!active) return
-				setWorkTitle(
-					works.find(
-						(item) => item.workId === id && item.version === Number(version),
-					)?.title,
-				)
-			}, titleFailure)
-		else if (id)
-			void window.novelive.call('library.list', {}).promise.then((result) => {
-				if (!active) return
-				setWorkTitle(result.works.find((item) => item.workId === id)?.title)
-			}, titleFailure)
-		return () => {
-			active = false
-		}
-	}, [id, version, toastError])
 	const loadProject = useCallback(
 		async (
 			directory?: string,
@@ -434,9 +493,10 @@ function Playback({
 					customMarks: Object.keys(customMarks),
 					playback: true,
 				})
-				const draft = playtest
-					? await readDraft({ workId: id, chapterId: chapter.chapterId })
-					: undefined
+				const draft =
+					trial === true
+						? await readDraft({ workId: id, chapterId: chapter.chapterId })
+						: undefined
 				if (!loadSerializer.isCurrent(generation)) return false
 				if (!result.ok) {
 					fail?.({
@@ -498,10 +558,11 @@ function Playback({
 				)
 				setEnded(false)
 				setAwaitingClick(waitForClick)
-				localStorage.setItem(
-					'novelive.recentWork',
-					version ? `package:${id}:${version}` : id,
-				)
+				if (!publishedOnly)
+					localStorage.setItem(
+						'novelive.recentWork',
+						version ? `package:${id}:${version}` : id,
+					)
 				const anchor =
 					typeof target === 'object' && containsSentence(scenes, target)
 						? target
@@ -513,6 +574,8 @@ function Playback({
 						anchor ??
 						(resume && containsSentence(scenes, resume) ? resume : undefined),
 					publicationId: publication?.publicationId,
+					draft: !!draft,
+					music: musicUrls(draft ? draft.music : loadedChapter.music),
 					chapterId: chapter.chapterId,
 					mode: validatedMode,
 					scenes,
@@ -578,7 +641,16 @@ function Playback({
 				}
 			}
 		},
-		[id, compare, progressApi, progressId, version, loadSerializer, playtest],
+		[
+			id,
+			compare,
+			progressApi,
+			progressId,
+			version,
+			loadSerializer,
+			trial,
+			publishedOnly,
+		],
 	)
 	useEffect(() => {
 		void loadProject(
@@ -620,6 +692,10 @@ function Playback({
 			setRelocating(false)
 		}
 	}
+	// 读到章末时目录可能已经更新；不因发布状态变化重启本章。
+	const endText = useEffectEvent(() =>
+		loaded && isWorkFinale(chapters, loaded, playtest) ? null : '',
+	)
 	useEffect(() => {
 		if (!loaded || loaded.workId !== id || awaitingClick || !host.current)
 			return
@@ -639,7 +715,7 @@ function Playback({
 			const frame = controls.frame()
 			setEnded(frame.ended)
 			setTextFinished(
-				!frame.ended &&
+				frame.ready &&
 					host.current?.querySelector<HTMLElement>('.nl-player-text')?.dataset
 						.textFinished === 'true',
 			)
@@ -696,17 +772,29 @@ function Playback({
 				if (playerStage.current === entry) playerStage.current = undefined
 				throw error
 			}
+			// 舞台与菜单照常挂载，首帧须在本轮偏好已写入舞台后再显示。
+			await controls.settingsApplied
 			if (controller.signal.aborted) return
 			const started = await stage.play({
 				scenes: loaded.scenes,
+				music: loaded.music,
+				signal: controller.signal,
+				onAudioFailure: () => {
+					if (!controller.signal.aborted) toastError(t('部分声音无法播放。'))
+				},
 				onError: stageFail,
 				speakerNames: loaded.speakerNames,
 				onBeat: controls.rendered,
 				customMarks: loaded.customMarks,
-				endText: t('本章结束'),
+				get endText() {
+					return endText()
+				},
 				chapterId: loaded.chapterId,
 				restore: loaded.restore,
 				start: loaded.start,
+				// 仅从改动处进入时重演句前停顿及其动作；跳章、读档和热更新仍按原位置恢复。
+				includeLeadingWaits:
+					publishedOnly && !!position && loaded.start === position,
 				// 缺失素材已按占位降级、播放继续（产品契约）；原因用 toast 呈现，
 				// 不用全屏错误层——那会永久挡住仍在运行的舞台与菜单。
 				onAssetFailure: (_cause, assetId) =>
@@ -756,12 +844,14 @@ function Playback({
 		progressApi,
 		progressId,
 		playtest,
+		publishedOnly,
+		position,
 		loadProject,
 		toastError,
 		toast,
 	])
 	async function save(slot: SaveSlot) {
-		const api = window.novelive.host.progress
+		const api = progressApi
 		const stage = host.current?.querySelector('.nl-player-stage')
 		if (!progressId || !api || !latest.current || !stage)
 			throw new Error(t('当前无法存档'))
@@ -781,7 +871,7 @@ function Playback({
 	// PLY-3：删除与重命名存档——同步内存进度后一次性写回，与存档同一条
 	// 持久化路径；界面更新经 redraw 与存档一致。
 	async function deleteSave(slot: SaveSlot) {
-		const api = window.novelive.host.progress
+		const api = progressApi
 		if (!progressId || !api?.deleteSlot) throw new Error(t('当前无法删除存档'))
 		// deleteSlot 宿主端已持久化（并清理孤儿缩略图），内存镜像同步即可，
 		// 不再需要整份进度回写。
@@ -790,7 +880,7 @@ function Playback({
 		redraw((value) => value + 1)
 	}
 	async function renameSave(slot: SaveSlot, label: string) {
-		const api = window.novelive.host.progress
+		const api = progressApi
 		if (!progressId || !api?.renameSlot)
 			throw new Error(t('当前无法重命名存档'))
 		const trimmed = label.trim()
@@ -845,10 +935,15 @@ function Playback({
 	const nextChapter = version
 		? remaining.find((chapter) => chapter.published)
 		: remaining[0]
+	const approval = usePlaytestApproval(
+		id,
+		playtest && !loaded?.draft ? loaded?.chapterId : undefined,
+		loaded?.publicationId,
+	)
 	useChapterWait({
 		workId: id,
 		current: loaded,
-		ended,
+		ended: ended && !approval && !loaded?.draft,
 		nextChapterId: nextChapter?.chapterId,
 		nextChapterPublished: nextChapter?.published ?? false,
 		nextChapterRead: nextChapter?.read ?? false,
@@ -968,19 +1063,19 @@ function Playback({
 			off()
 		}
 	}, [id, version, loadProject, toastError, toast])
-	const replayChapter = useCallback(() => {
+	const complete = ended && !!loaded && isWorkFinale(chapters, loaded, playtest)
+	function replay() {
 		if (!loaded) return
-		setEnded(false)
 		void loadProject(
 			undefined,
-			loaded.chapterId,
-			loaded.mode,
+			complete ? chapters[0].chapterId : loaded.chapterId,
+			complete ? 'reread' : loaded.mode,
 			false,
 			undefined,
 			undefined,
 			true,
 		)
-	}, [loaded, loadProject])
+	}
 	const historyStep = useEffectEvent(restoreHistory)
 	useEffect(() => {
 		const key = (event: KeyboardEvent) => {
@@ -1077,6 +1172,7 @@ function Playback({
 					workId: id,
 					chapterId: loaded.chapterId,
 					publicationId: loaded.publicationId,
+					approval,
 					ask,
 					layers: stageLayers(currentSnapshot),
 					image: (assetId) => {
@@ -1148,6 +1244,7 @@ function Playback({
 		>
 			<StageSurface
 				className="play-player-surface"
+				data-finale={complete || undefined}
 				data-chat-open={producerOpen || undefined}
 				hidden={!loaded}
 				ref={host}
@@ -1165,12 +1262,16 @@ function Playback({
 			{loading && !loaded && (
 				<span className="play-enter-veil-loading">{t('正在载入章节…')}</span>
 			)}
-			{loaded && currentChapterTitle && !loaded.restore && !loaded.start && (
-				<ChapterTitle
-					key={`title:${loaded.chapterId}`}
-					{...splitChapterTitle(currentChapterTitle)}
-				/>
-			)}
+			{!complete &&
+				loaded &&
+				currentChapterTitle &&
+				!loaded.restore &&
+				!loaded.start && (
+					<ChapterTitle
+						key={`title:${loaded.chapterId}`}
+						{...splitChapterTitle(currentChapterTitle)}
+					/>
+				)}
 			{loaded?.mode === 'reread' && !overlayActive && (
 				<div className="play-reread-badge" aria-hidden="true">
 					{t('重看')}
@@ -1181,6 +1282,7 @@ function Playback({
 			)}
 			{loaded && (
 				<PlayerControls
+					key={progressId}
 					controller={control}
 					surface={host.current}
 					chapters={chapters}
@@ -1198,6 +1300,7 @@ function Playback({
 					history={progress.current.history}
 					legacySaves={packageLegacySaves}
 					workId={progressId ?? ''}
+					readOnly={publishedOnly}
 					onSave={save}
 					onDelete={deleteSave}
 					onRename={renameSave}
@@ -1227,6 +1330,7 @@ function Playback({
 						)
 					}
 					onEditor={edit}
+					onDraftEnd={loaded.draft ? () => edit(currentPosition) : undefined}
 					waiting={
 						!version && ended && !nextChapter?.published
 							? nextChapter
@@ -1234,7 +1338,7 @@ function Playback({
 					}
 					awaitingClick={awaitingClick}
 					onResume={() => setAwaitingClick(false)}
-					workTitle={workTitle}
+					workTitle={menuWork?.title}
 					exit={exit}
 					ended={ended}
 					reread={loaded.mode === 'reread'}
@@ -1243,7 +1347,11 @@ function Playback({
 							? chapters.find((c) => c.chapterId === loaded.chapterId)
 							: nextChapter
 					}
-					onReplayChapter={replayChapter}
+					complete={complete}
+					storyLink={
+						complete && <FinaleStoryLink workId={id} version={version} />
+					}
+					onReplay={replay}
 					onOverlayChange={setOverlayActive}
 					onCloseProducer={
 						playtest && producerOpen ? () => closeWork(id) : undefined
@@ -1364,6 +1472,7 @@ function Playback({
 				<PlayActions
 					key={project.chapterId}
 					project={project}
+					ended={ended}
 					open={producerOpen}
 					close={() => closeWork(id)}
 					edit={() => edit(currentPosition)}

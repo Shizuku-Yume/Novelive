@@ -214,6 +214,15 @@ const api: Novelive = {
 	},
 	pickFolder: () => ipcRenderer.invoke('novelive:pick-folder'),
 	pickFiles: (kind) => ipcRenderer.invoke('novelive:pick-files', kind),
+	async pickMusic(authorized) {
+		const picked = await ipcRenderer.invoke('novelive:pick-music', authorized)
+		if (!picked) return null
+		// 用播放器所在平台的解码器静默试读，不创建输出设备或把音频交给页面。
+		const decoder = new OfflineAudioContext(1, 1, 8000)
+		const track = await decoder.decodeAudioData(picked.bytes.buffer)
+		if (!track.length) throw new Error('无法解码配乐。')
+		return { path: picked.path, contentId: picked.contentId }
+	},
 	pickPackageDestination: (title) =>
 		ipcRenderer.invoke('novelive:pick-package-destination', title),
 	host: {
@@ -272,6 +281,11 @@ const api: Novelive = {
 			open: (kind) => ipcRenderer.invoke('novelive:about-open', kind),
 			checkUpdates: () => ipcRenderer.invoke('novelive:check-updates'),
 		},
+		captureStage: (rect) =>
+			ipcRenderer.invoke('novelive:progress', {
+				operation: 'captureStage',
+				rect,
+			}),
 		progress: {
 			listLegacy: (workId) =>
 				ipcRenderer.invoke('novelive:progress', {

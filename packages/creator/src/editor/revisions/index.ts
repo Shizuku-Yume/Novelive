@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { type ImageJobResult, projectFiles } from '@novelive/format/model'
+import { projectFiles } from '@novelive/format/model'
 import { formatScene, type Scene } from '@novelive/format/script'
 import type {
 	CommandInput,
@@ -73,9 +73,9 @@ export interface RevisionWorker {
 	): Promise<Scene>
 	redraw(
 		assetId: string,
-		target: { path: string; instruction?: string },
+		target: { save: (image: Buffer) => Promise<void>; instruction?: string },
 		signal: AbortSignal,
-	): Promise<ImageJobResult>
+	): Promise<void>
 	redo(chapterId: string, commitApproval?: CommitApproval): Promise<unknown>
 	/** Configured image concurrency bounding multi-candidate regeneration. */
 	imageConcurrency?: number | (() => number | Promise<number>)
@@ -294,7 +294,7 @@ export class CreativeRevisions {
 		await withResourceLock(this.project, `asset:${input.assetId}`, () =>
 			this.checkImage(input),
 		)
-		const ids = Array.from({ length: input.count }, () => randomUUID())
+		const batches = Array.from({ length: input.count }, (): string[] => [])
 		const actionId = randomUUID()
 		const startedAt = new Date().toISOString()
 		const progress = (done: boolean) =>
@@ -307,54 +307,40 @@ export class CreativeRevisions {
 				done,
 			})
 		progress(false)
-		// Multiple candidates are independent generations: they run concurrently
-		// through one lane pool bounded by the configured image concurrency
-		// (spec §2.7), while candidate IDs and ordering stay deterministic.
+		// Keep request order even if a later generation returns its images first.
 		const concurrency = this.worker.imageConcurrency
 		const limit =
 			typeof concurrency === 'function'
 				? await concurrency()
 				: (concurrency ?? defaultImageConcurrency)
 		const lanes = createLanePool(Math.max(1, limit))
-		// Contract errors are plain `{ code, message }` objects, which the lane
-		// pool marshals into Errors; carry them out as values and rethrow the
-		// first failure unchanged so the contract shape survives.
-		const failures: { code: string; message: string }[] = []
-		try {
-			await Promise.all(
-				ids.map((id) =>
-					lanes.run(async () => {
-						const result = await this.worker.redraw(
-							input.assetId,
-							{
-								path: candidatePath(input.assetId, id),
-								...(input.instruction
-									? { instruction: input.instruction }
-									: {}),
+		const results = await Promise.allSettled(
+			batches.map((batch) =>
+				lanes.run(() =>
+					this.worker.redraw(
+						input.assetId,
+						{
+							instruction: input.instruction,
+							save: async (image) => {
+								const id = randomUUID()
+								await this.project.writeFile(
+									candidatePath(input.assetId, id),
+									image,
+								)
+								batch.push(id)
 							},
-							signal,
-						)
-						if (result.status !== 'drawn')
-							failures.push({
-								code:
-									result.status === 'unsupported' ? 'unsupported' : 'internal',
-								message: result.issue,
-							})
-					}),
+						},
+						signal,
+					),
 				),
-			)
-		} catch (error) {
-			// A cancelled or failed run must not leave half-generated candidate
-			// files behind: they cost money to produce but have no outcome the
-			// creator can act on once the run itself is gone.
+			),
+		)
+		const ids = batches.flat()
+		const failed = results.find((result) => result.status === 'rejected')
+		if (failed) {
 			await this.removeCandidates(input.assetId, ids)
 			progress(true)
-			throw error
-		}
-		if (failures.length) {
-			await this.removeCandidates(input.assetId, ids)
-			progress(true)
-			throw failures[0]
+			throw failed.reason
 		}
 		if (ids.length === 1) {
 			const result = {

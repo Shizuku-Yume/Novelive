@@ -47,7 +47,6 @@ button.step:not(:disabled):hover {
 
 button.step:disabled {
 	cursor: default;
-	opacity: 0.6;
 }
 
 .sep {

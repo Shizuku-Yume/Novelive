@@ -7,6 +7,7 @@ export {
 	type SavedAttachment,
 	saveAttachment,
 } from './attachments'
+export { chapterSceneCount, invalidateChapterScenes } from './chapter-scenes'
 export { isProjectRelativePath } from './containment'
 export {
 	DOMAIN_CORE_TABLES,
@@ -39,6 +40,7 @@ export {
 	drainResourceLocks,
 	type LockableProject,
 	withResourceLock,
+	withWorkAssetRegistryLock,
 } from './locks'
 export { DomainProject } from './project'
 export {
@@ -74,6 +76,7 @@ export {
 	type UpsertWorkInput,
 	UsageStore,
 } from './stores'
+export { privateSample } from './stores/assets'
 export { fieldChanges, settingsChange } from './stores/changes'
 export { commitDomainWrite, type DomainWrite } from './tx'
 export {

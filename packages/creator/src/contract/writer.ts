@@ -21,6 +21,7 @@ export const writerPreparationTools = [
 	'script_read_chapter',
 	'script_read_context',
 	'script_search',
+	'craft_read',
 	'rules_list',
 	'writer_config_read',
 	'crew_delegate',

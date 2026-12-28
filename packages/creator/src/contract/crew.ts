@@ -17,17 +17,21 @@ import { attemptCommands, bibleAssetsCommands, canvasCommands } from './assets'
 import { boardChangedSchema, boardCommands, boardSummary } from './board'
 import { roleModelBindingSchema } from './config-schema'
 import { decisionCommands } from './decisions'
+import { directionCommands } from './direction'
 import { draftCommands } from './drafts'
 import { markProposalCommands } from './editor'
 import { itemCommands } from './items'
+import { musicCommands } from './music'
 import { outlineCommands } from './outline'
 import { publicationCommands } from './publication'
 import { crewQueueSnapshotSchema, queueCommands } from './queue'
 import { crewRoleSchema, crewRoles, workStatusSchema } from './refs'
 import { impactCommands, reworkChangedSchema, reworkCommands } from './rework'
+import { screeningCommands } from './screening'
 import { seriesCommands } from './series'
 import { sessionCommands, sessionSummarySchema } from './sessions'
 import { settingsChangedSchema, settingsCommands } from './settings'
+import { sideStoryCommands } from './side-story'
 import { sourceCommands } from './source-commands'
 import { storyCommands } from './story'
 import {
@@ -176,8 +180,10 @@ export const crewCoreCommands = {
 }
 
 // 聚合各能力分片的命令表——键位与拆分前内联定义完全一致。
+import { sampleCommands } from './sample'
 import { writerCommands } from './writer'
 export const crewCommands = {
+	...sampleCommands,
 	...writerCommands,
 	...alertCommands,
 	...settingsCommands,
@@ -189,6 +195,7 @@ export const crewCommands = {
 	...reworkCommands,
 	...decisionCommands,
 	...itemCommands,
+	...musicCommands,
 	...outlineCommands,
 	...publicationCommands,
 	...queueCommands,
@@ -201,5 +208,8 @@ export const crewCommands = {
 	...bibleAssetsCommands,
 	...attemptCommands,
 	...sourceCommands,
+	...directionCommands,
+	...screeningCommands,
+	...sideStoryCommands,
 	...storyCommands,
 }

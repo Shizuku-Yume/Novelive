@@ -1,6 +1,6 @@
 import { migrateWorkSettings, projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
-import { AgentRuntimeError } from '../../agent-runtime'
+import { AgentRuntimeError, imageFailureInfo } from '../../agent-runtime'
 import { contentCopy } from '../../cache-copy'
 import type { ConfigStore, ModelRef } from '../../config'
 import {
@@ -19,6 +19,7 @@ import {
 	writePreferences,
 } from '../../domain/settings'
 import { SourceIndex } from '../../domain/source'
+import { isStorageError } from '../../fs-error'
 import {
 	buildTextModel,
 	catalogCapabilities,
@@ -34,6 +35,7 @@ import type { ReplayOptions } from '../../replay'
 import type { StyleLibraryStore } from '../../style-library'
 import { beginCrewUsage, usageConnections } from '../../usage'
 import type { CrewAppDependencies } from '../runtime'
+import { extractLocalEdit, padLocalEdit } from './local-edit-canvas'
 
 function hasSourceParagraphTable(
 	database: ConstructorParameters<typeof SourceIndex>[0],
@@ -273,243 +275,313 @@ export function createCrewToolContextFactory(deps: {
 					| Parameters<ArtImageEngine['renderImage']>[0]
 					| Parameters<NonNullable<ArtImageEngine['resumeImage']>>[0],
 			): Promise<ArtImageRenderResult> {
-				req.signal?.throwIfAborted()
-				const baseImageConfig = await config.resolveImageModel()
-				const baseUrl = URL.parse(baseImageConfig.baseUrl)
-				const resumeBytes = req.resumeImage && 'bytes' in req.resumeImage
-				if (
-					!resumeBytes &&
-					(!baseUrl ||
-						(baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
-						(!req.resumeImage &&
-							(!baseImageConfig.apiKey || !baseImageConfig.model.trim())))
-				) {
-					throw new AgentRuntimeError({
-						code: 'invalid_state',
-						title: '图片模型未配置',
-						message:
-							'请先在设置中配置图片接口地址（HTTP 或 HTTPS）、API Key 和模型名。',
-						suggestion: '前往设置页完成图片模型配置后重试。',
-						actions: ['open_settings'],
-						retryable: false,
-					})
+				let sent = false
+				let refused = false
+				const refuse = () => {
+					if (refused || req.resumeImage) return
+					refused = true
+					req.onRefusal?.()
 				}
-				const effectiveQuality =
-					req.quality === 'hd'
-						? 'high'
-						: req.quality === 'standard'
-							? 'medium'
-							: baseImageConfig.quality
-				const effectiveImageConfig = {
-					...baseImageConfig,
-					quality: effectiveQuality,
-				}
-				const caps = resolveImageCapabilities(
-					effectiveImageConfig.family,
-					effectiveImageConfig.model,
-					effectiveImageConfig.resolution,
-				)
-				const portrait = req.height > req.width
-				const requestSize = imageSize(
-					caps,
-					effectiveImageConfig.nativeMaxEdge,
-					portrait,
-				)
-				// 配置在准备和发送之间变化时，不能静默截去提示词和快照中已有的图片；
-				// 这是准备后失败的已知原因，不算请求结果未知。
-				if (!req.resumeImage && req.references.length > caps.referenceLimit)
-					throw new AgentRuntimeError({
-						code: 'invalid_state',
-						title: '图片模型配置已变化',
-						message: '模型参考图上限已变化，请重新绘制。',
-						suggestion: '请重新发起绘制，将按当前模型上限重新组装参考图。',
-						actions: ['retry'],
-						retryable: true,
-					})
-				const refPngs = req.resumeImage
-					? []
-					: await Promise.all(
-							req.references.map(async (ref) => {
-								req.signal?.throwIfAborted()
-								const meta = await sharp(ref.bytes).metadata()
-								if (meta.format === 'png') {
-									return ref.bytes
-								}
-								return sharp(ref.bytes).png().toBuffer()
-							}),
-						)
-				req.signal?.throwIfAborted()
-				let requestKey = req.requestKey
-				const { onRefusedRetry, onUncertainRetry } = req
-				const render = imageRenderer(effectiveImageConfig, {
-					signal: req.signal,
-					requestKey: req.requestKey,
-					onAccepted: req.onAccepted,
-					onRefusal: req.onRefusal,
-					confirmedTransientRetries: onRefusedRetry
-						? effectiveImageConfig.retries
-						: 0,
-					onRefusedRetry:
-						onRefusedRetry &&
-						((message) => {
-							requestKey = onRefusedRetry(message)
-							return requestKey
-						}),
-					onUncertainRetry:
-						onUncertainRetry &&
-						((message) => {
-							requestKey = onUncertainRetry(message)
-							return requestKey
-						}),
-					checkpointUrl:
-						req.checkpoint &&
-						((url) => req.checkpoint?.({ url }) ?? Promise.resolve()),
-					resumeUrl:
-						req.resumeImage && 'url' in req.resumeImage
-							? req.resumeImage.url
-							: undefined,
-					onDispatch: () =>
-						beginCrewUsage(ctx.project, {
-							requestKey,
-							kind: 'image',
-							workId: ctx.workId,
-							sessionId: ctx.sessionId,
-							role: ctx.role,
-							model: effectiveImageConfig.model,
-							connection:
-								usageConnections.get(baseImageConfig)?.connection ??
-								effectiveImageConfig.baseUrl,
-						}),
-					replay: strictReplayOptions(),
-				})
-				const rendered =
-					req.resumeImage && 'bytes' in req.resumeImage
-						? { bytes: req.resumeImage.bytes }
-						: await render(req.prompt, refPngs, requestSize, req.transparent)
-				if ('error' in rendered) {
-					const { error } = rendered
-					if (error.code === 'cancelled' || req.signal?.aborted) {
-						throw (
-							req.signal?.reason ??
-							new DOMException('图片生成已取消。', 'AbortError')
-						)
-					}
-					if (error.code === 'moderation') {
-						return {
-							bytes: Buffer.alloc(0),
-							refusal: true,
-							refusalReason: error.message,
-						}
-					}
-					if (error.code === 'auth') {
+				try {
+					req.signal?.throwIfAborted()
+					const baseImageConfig = await config.resolveImageModel()
+					const baseUrl = URL.parse(baseImageConfig.baseUrl)
+					const resumeBytes = req.resumeImage && 'bytes' in req.resumeImage
+					if (
+						!resumeBytes &&
+						(!baseUrl ||
+							(baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
+							(!req.resumeImage &&
+								(!baseImageConfig.apiKey || !baseImageConfig.model.trim())))
+					) {
 						throw new AgentRuntimeError({
-							code: 'auth_failed',
-							title: '图片模型鉴权失败',
-							message: error.message,
-							suggestion: '请检查图片接口地址、API Key 和模型名。',
-							actions: ['open_settings', 'switch_model'],
+							code: 'invalid_state',
+							title: '图片模型未配置',
+							message:
+								'请先在设置中配置图片接口地址（HTTP 或 HTTPS）、API Key 和模型名。',
+							suggestion: '前往设置页完成图片模型配置后重试。',
+							actions: ['open_settings'],
 							retryable: false,
 						})
 					}
-					if (rendered.generationRefused) {
+					const effectiveQuality =
+						req.quality === 'hd'
+							? 'high'
+							: req.quality === 'standard'
+								? 'medium'
+								: baseImageConfig.quality
+					const effectiveImageConfig = {
+						...baseImageConfig,
+						quality: effectiveQuality,
+					}
+					const caps = resolveImageCapabilities(
+						effectiveImageConfig.family,
+						effectiveImageConfig.model,
+						effectiveImageConfig.resolution,
+					)
+					const portrait = req.height > req.width
+					const requestSize = imageSize(
+						caps,
+						effectiveImageConfig.nativeMaxEdge,
+						portrait,
+					)
+					// 配置在准备和发送之间变化时，不能静默截去提示词和快照中已有的图片；
+					// 这是准备后失败的已知原因，不算请求结果未知。
+					if (!req.resumeImage && req.references.length > caps.referenceLimit)
 						throw new AgentRuntimeError({
-							code: 'rate_limited',
-							title: '图片服务未受理绘制',
-							message: `${error.message}请等服务恢复后再继续这张图。`,
-							suggestion: '等待服务恢复后再继续这张图。',
+							code: 'invalid_state',
+							title: '图片模型配置已变化',
+							message: '模型参考图上限已变化，请重新绘制。',
+							suggestion: '请重新发起绘制，将按当前模型上限重新组装参考图。',
 							actions: ['retry'],
 							retryable: true,
 						})
-					}
-					if (rendered.doNotRegenerate) {
-						throw new AgentRuntimeError({
-							code: 'network_error',
-							title: '图片请求未完成交付',
-							message: error.message,
-							suggestion: '请先核对这一次请求是否已经交付。',
-							actions: ['none'],
-							retryable: false,
-						})
-					}
-					if (error.code === 'not_found' || error.code === 'unsupported') {
-						throw new AgentRuntimeError({
-							code: 'model_unsupported',
-							title: '图片模型不可用',
-							message: error.message,
-							suggestion: '请检查图片模型名称或更换支持当前能力的模型。',
-							actions: ['open_settings', 'switch_model'],
-							retryable: false,
-						})
-					}
-					throw new AgentRuntimeError({
-						code:
-							error.code === 'insufficient_balance'
-								? error.code
-								: error.code === 'validation'
-									? 'invalid_output'
-									: 'invalid_state',
-						title: '图片生成失败',
-						message: error.message,
-						suggestion: '请检查图片模型配置后重试。',
-						actions: ['open_settings', 'retry'],
-						retryable: false,
-					})
-				}
-
-				let stage = '保存本地绘图结果'
-				try {
+					const refPngs = req.resumeImage
+						? []
+						: await Promise.all(
+								req.references.map(async (ref) => {
+									req.signal?.throwIfAborted()
+									if (req.localEdit && ref.role === 'base')
+										return padLocalEdit(ref.bytes, req, requestSize)
+									const meta = await sharp(ref.bytes).metadata()
+									if (meta.format === 'png') {
+										return ref.bytes
+									}
+									return sharp(ref.bytes).png().toBuffer()
+								}),
+							)
 					req.signal?.throwIfAborted()
-					await req.checkpoint?.({ bytes: rendered.bytes })
-					stage = '处理本地绘图结果'
-					let workingBytes = rendered.bytes
-					if (req.transparent && !(await hasTransparency(workingBytes))) {
-						try {
-							workingBytes = await removeBackground(workingBytes, req.signal)
-						} catch (error) {
-							if (!(error instanceof MattingUnavailableError)) {
-								throw error
+					let requestKey = req.requestKey
+					const { onRefusedRetry } = req
+					const render = imageRenderer(effectiveImageConfig, {
+						signal: req.signal,
+						requestKey: req.requestKey,
+						onAccepted: req.onAccepted,
+						onRefusal: () => {
+							sent = false
+							refuse()
+						},
+						confirmedTransientRetries: onRefusedRetry
+							? effectiveImageConfig.retries
+							: 0,
+						onRefusedRetry:
+							onRefusedRetry &&
+							((message) => {
+								sent = false
+								requestKey = onRefusedRetry(message.split('原话：', 1)[0])
+								refused = false
+								return requestKey
+							}),
+						dispatchSignal: req.dispatchSignal,
+						checkpointImage: req.checkpoint,
+						resumeUrl:
+							req.resumeImage && 'url' in req.resumeImage
+								? req.resumeImage.url
+								: undefined,
+						onDispatch: () => {
+							if (
+								req.localEdit &&
+								ctx.project.store.getAsset(
+									ctx.workId,
+									req.localEdit.baseAssetId,
+								)?.currentContent?.contentId !== req.localEdit.contentId
+							)
+								throw new AgentRuntimeError({
+									code: 'invalid_state',
+									title: '基准背景已更换',
+									message: '局部变化的基准背景已更换，未发送绘图请求。',
+									suggestion: '请重新看图并框定范围。',
+									actions: ['none'],
+									retryable: false,
+								})
+							const usage = beginCrewUsage(ctx.project, {
+								requestKey,
+								kind: 'image',
+								workId: ctx.workId,
+								sessionId: ctx.sessionId,
+								role: ctx.role,
+								model: effectiveImageConfig.model,
+								connection:
+									usageConnections.get(baseImageConfig)?.connection ??
+									effectiveImageConfig.baseUrl,
+							})
+							sent = true
+							return usage
+						},
+						replay: strictReplayOptions(),
+					})
+					const rendered =
+						req.resumeImage && 'bytes' in req.resumeImage
+							? { bytes: req.resumeImage.bytes }
+							: await render(req.prompt, refPngs, requestSize, req.transparent)
+					if ('error' in rendered) {
+						const { error, statusCode, details } = rendered
+						if (error.code === 'cancelled' || req.signal?.aborted) {
+							throw (
+								req.signal?.reason ??
+								new DOMException('图片生成已取消。', 'AbortError')
+							)
+						}
+						if (rendered.doNotRegenerate) {
+							throw new AgentRuntimeError({
+								code: 'network_error',
+								statusCode,
+								details,
+								title: '图片请求未完成交付',
+								message: error.message,
+								suggestion: '请先核对这张图的结果，重新生成可能再次收费。',
+								actions: ['none'],
+								retryable: false,
+							})
+						}
+						if (error.code === 'moderation') {
+							return {
+								bytes: Buffer.alloc(0),
+								refusal: true,
+								refusalReason: error.message,
+								refusalInfo: imageFailureInfo(rendered),
 							}
 						}
+						refuse()
+						if (error.code === 'auth') {
+							throw new AgentRuntimeError({
+								code: 'auth_failed',
+								statusCode,
+								details,
+								title: '图片模型鉴权失败',
+								message: error.message,
+								suggestion: '请检查图片接口地址、API Key 和模型名。',
+								actions: ['open_settings', 'switch_model'],
+								retryable: false,
+							})
+						}
+						if (details?.imagePause) {
+							const quota = details.imagePause === 'quota'
+							throw new AgentRuntimeError({
+								code: quota ? 'insufficient_balance' : 'rate_limited',
+								statusCode,
+								details,
+								title: quota ? '图片额度不足' : '图片服务连续限流',
+								message: error.message,
+								suggestion: '等服务恢复后继续，或换一个图片模型。',
+								actions: ['switch_model', 'retry'],
+								retryable: false,
+							})
+						}
+						if (rendered.generationRefused) {
+							throw new AgentRuntimeError({
+								code: 'rate_limited',
+								statusCode,
+								details,
+								title: '图片服务未受理绘制',
+								message: `${error.message}请等服务恢复后再继续这张图。`,
+								suggestion: '等待服务恢复后再继续这张图。',
+								actions: ['retry'],
+								retryable: true,
+							})
+						}
+						if (error.code === 'not_found' || error.code === 'unsupported') {
+							throw new AgentRuntimeError({
+								code: 'model_unsupported',
+								statusCode,
+								details,
+								title: '图片模型不可用',
+								message: error.message,
+								suggestion: '请检查图片模型名称或更换支持当前能力的模型。',
+								actions: ['open_settings', 'switch_model'],
+								retryable: false,
+							})
+						}
+						throw new AgentRuntimeError({
+							code:
+								error.code === 'insufficient_balance'
+									? error.code
+									: error.code === 'validation'
+										? 'invalid_output'
+										: 'invalid_state',
+							statusCode,
+							details,
+							title: '图片生成失败',
+							message: error.message,
+							suggestion: '请检查图片模型配置后重试。',
+							actions: ['open_settings', 'retry'],
+							retryable: false,
+						})
 					}
 
-					req.signal?.throwIfAborted()
-					const meta = await sharp(workingBytes).metadata()
-					const fit =
-						meta.width &&
-						meta.height &&
-						Math.abs(meta.width / meta.height / (req.width / req.height) - 1) <=
-							0.01
-							? 'fill'
-							: 'cover'
-					const processed = await postprocess(
-						workingBytes,
-						{
-							mode: 'off',
-							tier: 'anime',
-							target: { width: req.width, height: req.height },
-							fit,
-						},
-						{ signal: req.signal },
-					)
-					req.signal?.throwIfAborted()
-					const webp = await sharp(processed).webp({ quality: 92 }).toBuffer()
+					const processImage = async (input: Buffer) => {
+						let workingBytes = input
+						if (req.transparent && !(await hasTransparency(workingBytes))) {
+							try {
+								workingBytes = await removeBackground(workingBytes, req.signal)
+							} catch (error) {
+								if (!(error instanceof MattingUnavailableError)) {
+									throw error
+								}
+							}
+						}
+
+						req.signal?.throwIfAborted()
+						const meta = await sharp(workingBytes).metadata()
+						if (req.localEdit) return extractLocalEdit(workingBytes, req, meta)
+						const fit =
+							meta.width &&
+							meta.height &&
+							Math.abs(
+								meta.width / meta.height / (req.width / req.height) - 1,
+							) <= 0.01
+								? 'fill'
+								: 'cover'
+						const processed = await postprocess(
+							workingBytes,
+							{
+								mode: 'off',
+								tier: 'anime',
+								target: { width: req.width, height: req.height },
+								fit,
+							},
+							{ signal: req.signal },
+						)
+						req.signal?.throwIfAborted()
+						return sharp(processed).webp({ quality: 92 }).toBuffer()
+					}
+					const images: Buffer[] = []
+					let failure: unknown
+					for (const image of [
+						rendered.bytes,
+						...(rendered.additionalImages ?? []),
+					]) {
+						req.signal?.throwIfAborted()
+						try {
+							images.push(await processImage(image))
+						} catch (error) {
+							if (req.signal?.aborted || isStorageError(error)) throw error
+							failure = error
+						}
+					}
+					if (!images.length)
+						throw new AgentRuntimeError(
+							{
+								code: 'network_error',
+								title: '图片请求未完成交付',
+								message: '图片已返回，但处理本地绘图结果失败。',
+								suggestion: '请继续处理已有结果，不要重新绘制。',
+								actions: ['none'],
+								retryable: false,
+							},
+							failure,
+						)
 					return {
-						bytes: webp,
+						bytes: images[0],
+						...(images.length > 1 && { additionalImages: images.slice(1) }),
 						mimeType: 'image/webp',
 					}
 				} catch (error) {
-					if (req.signal?.aborted) throw error
-					throw new AgentRuntimeError(
-						{
-							code: 'network_error',
-							title: '图片请求未完成交付',
-							message: `图片已返回，但${stage}失败。`,
-							suggestion: '请继续处理已有结果，不要重新绘制。',
-							actions: ['none'],
-							retryable: false,
-						},
-						error,
-					)
+					if (!sent && !req.resumeImage) {
+						refuse()
+						req.dispatchSignal?.throwIfAborted()
+					}
+					throw error
 				}
 			},
 		} satisfies ArtImageEngine
@@ -532,10 +604,6 @@ export function createCrewToolContextFactory(deps: {
 					throw { code: 'invalid_config', message: '配置不可读。' }
 				return current.production.roleSettings
 			},
-			roleModelId: JSON.stringify([
-				cfg.production.roleModels?.[ctx.role],
-				cfg.assignments,
-			]),
 			creationDefaults: cfg.creationDefaults,
 			workflowPresets: cfg.workflowPresets,
 			onPreferenceChange: deps.onPreferenceChange,

@@ -64,9 +64,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
 				await play.click()
 				await expect(
 					page.getByRole('heading', {
-						name: english
-							? 'Connect a model to get the crew started'
-							: '接上模型，制作组就能开工',
+						name: english ? 'Import a package to play' : '导入作品包，开始游玩',
 					}),
 				).toBeVisible()
 				await expect(

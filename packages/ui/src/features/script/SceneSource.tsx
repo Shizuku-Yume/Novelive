@@ -19,6 +19,7 @@ import {
 	inserted,
 	joinLines,
 	type Scene,
+	sourceLabel,
 	withSource,
 } from './document'
 import s from './Script.module.css'
@@ -73,10 +74,7 @@ export function SceneSource({
 	const image = registry.entries.find(
 		(a) => a.id === background && a.status === 'drawn',
 	)
-	const sourceRange = t('改编自第 {{from}} 至 {{to}} 段', {
-		from: start + 1,
-		to: end + 1,
-	})
+	const sourceRange = sourceLabel(start + 1, end + 1, t)
 	const sourceLink = ref ? (
 		<SourceLink
 			label={compact ? t('查看原文') : sourceRange}

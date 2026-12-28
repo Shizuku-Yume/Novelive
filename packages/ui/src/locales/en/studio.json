@@ -1,4 +1,8 @@
 {
+	"{{count}} 项待处理": "{{count}} to review",
+	"停在「{{stage}}」，已完成的内容会保留。": "Stopped at “{{stage}}”. Completed work will be preserved.",
+	"先看样片": "Preview Sample",
+	"还没有可玩的章节。": "No playable chapters yet.",
 	"{{chapters}}停在半路，重试会接着做。": "{{chapters}} stopped partway. Retry picks up where it left off.",
 	"{{count}} 个职务尚未完成模型配置": "{{count}} crew roles need model setup",
 	"{{count}} 张图因此停下": "{{count}} images stopped for this reason",
@@ -9,6 +13,7 @@
 	"事项已变化，请重新选择。": "This item changed. Select it again.",
 	"仅供参考，不参与改编": "Reference only. Excluded from adaptation.",
 	"优先制作": "Prioritize",
+	"成片检查": "Review playback",
 	"作品设置": "Work settings",
 	"全部": "All",
 	"准备中": "Preparing",
@@ -17,6 +22,14 @@
 	"分卷": "Volumes",
 	"制作中": "In production",
 	"制作台": "Studio",
+	"已画 {{drawn}} 张": "Images generated: {{drawn}}",
+	"最初预计 {{min}}–{{max}} 张": "Initial estimate: {{min}}–{{max}}",
+	"预计共 {{min}}–{{max}} 张": "Estimated total: {{min}}–{{max}}",
+	"导入时按原文粗估 {{min}}–{{max}} 张，已画 {{drawn}} 张。": "At import, the text suggested {{min}}–{{max}} images ({{drawn}} generated).",
+	"确认目录后按人物、造型和地点估计 {{min}}–{{max}} 张，已画 {{drawn}} 张。": "After outline approval, the cast, outfits and locations suggested {{min}}–{{max}} images ({{drawn}} generated).",
+	"分镜完成后按去重的待画清单估计 {{min}}–{{max}} 张，已画 {{drawn}} 张。": "After storyboarding, the remaining image list suggested {{min}}–{{max}} images in total ({{drawn}} generated).",
+	"含未采用和重画的图片，不含原文插图和复用的图片。": "Includes unused images and redraws. Excludes source illustrations and reused images.",
+	"已画 {{drawn}} 张，超过最初预计的 {{min}}–{{max}} 张。制作会继续。": "{{drawn}} images generated, above the initial estimate of {{min}}–{{max}}. Production will continue.",
 	"制作流程": "Production stages",
 	"前往设置": "Open settings",
 	"取消优先": "Remove priority",
@@ -77,8 +90,9 @@
 	"请先应用实际修改，再继续复审。": "Apply the changes before resuming review.",
 	"继续复审": "Resume review",
 	"有一条回复中断了，已完成的内容会保留。": "A reply was interrupted. Finished work is kept.",
-	"{{count}} 张图没拿到结果，继续制作会重新画。": "Images without a result: {{count}}. Continue production to redraw them.",
+	"未收到 {{count}} 张图，服务商可能已计费。请逐张确认是否重画。": "Images not received: {{count}}. You may have been charged. Choose which images to redraw.",
 	"{{chapters}}停在半路，继续制作会接着做。": "{{chapters}} stopped partway. Continue production to pick up from there.",
 	"「{{title}}」": "“{{title}}” ",
-	"通读原文 {{done}} / {{total}} 章": "Read {{done}} of {{total}} chapters"
+	"通读原文 {{done}} / {{total}} 章": "Read {{done}} of {{total}} chapters",
+	"{{chapters}}里有图没画成，先用别的图顶着，重试会重新画。": "Some images in {{chapters}} could not be drawn, so other images are standing in. Retry redraws them."
 }

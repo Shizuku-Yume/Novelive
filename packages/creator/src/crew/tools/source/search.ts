@@ -1,8 +1,14 @@
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema'
 import { projectFiles } from '@novelive/format/model'
 import { defineCrewTool, sanitizeCardText } from '../../../agent-runtime'
-import { hasSource, paragraphCitation } from '../../../domain/source'
 import {
+	decodeSearchCursor,
+	hasSource,
+	locatedParagraphs,
+	paragraphCitation,
+} from '../../../domain/source'
+import {
+	boundedChapters,
 	clampInt,
 	errorCard,
 	errorResult,
@@ -31,18 +37,6 @@ function buildSnippet(text: string, terms: readonly string[]): string {
 	return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
 }
 
-function decodeSearchCursor(cursor: string | undefined): number {
-	if (!cursor) return 0
-	if (!/^[0-9a-z]+$/.test(cursor)) {
-		throw new Error('检索游标格式无效，请从第一页重新检索。')
-	}
-	const offset = Number.parseInt(cursor, 36)
-	if (!Number.isSafeInteger(offset) || offset < 0) {
-		throw new Error('检索游标格式无效，请从第一页重新检索。')
-	}
-	return offset
-}
-
 /** 没找到多半是繁简或语言和原文不一样：给一句原文，让模型照着换写法。 */
 function sample({ project, workId }: SourceToolsContext) {
 	if (!hasSource(project.database, workId)) return ''
@@ -56,9 +50,41 @@ function sample({ project, workId }: SourceToolsContext) {
 		: ''
 }
 
+async function* diskParagraphs(
+	{ project, workId }: SourceToolsContext,
+	{ chapterId, volumeId }: { chapterId: string; volumeId: string },
+) {
+	const body = await readOptionalText(
+		project,
+		projectFiles.chapterText(chapterId),
+	)
+	if (!body) return
+	const chapter = await project.readOptional(
+		projectFiles.chapter({ volumeId, workId, chapterId }),
+	)
+	const texts = splitChapterBody(body)
+	const ids =
+		chapter?.paragraphIds.length === texts.length
+			? chapter.paragraphIds
+			: undefined
+	for (const [i, text] of texts.entries())
+		yield { id: ids?.[i] ?? makeParagraphId(i), text }
+}
+
 const sourceSearchParams = obj({
 	query: str({ minLength: 1 }),
-	chapterIds: opt(arr(str({ minLength: 1 }))),
+	chapterIds: opt(
+		arr(str({ minLength: 1 }), {
+			description: '指定章节；不设截止章时，找不到会再查全书。',
+		}),
+	),
+	throughChapterId: opt(
+		str({
+			minLength: 1,
+			description:
+				'只查截至本章（含）参与改编的章节，与 chapterIds 取交集，最近章优先。',
+		}),
+	),
 	limit: opt(int({ minimum: 1, maximum: MAX_SEARCH_LIMIT })),
 	cursor: opt(str({ minLength: 1 })),
 })
@@ -71,7 +97,7 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 		name: 'source_search',
 		label: '检索原作段落',
 		description:
-			'按关键词检索原作正文段落（支持分章过滤与游标分页，单次最多返回 30 条命中）。',
+			'查原作正文，空格分开的词须在同一段。默认查全书；查前文设 throughChapterId。每页最多 30 段，沿用条件传 cursor 续查。用 source_read 按章号和段号取原文。',
 		parameters: sourceSearchParams,
 		executionMode: 'parallel',
 		replay: 'safe',
@@ -81,12 +107,16 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 				DEFAULT_SEARCH_LIMIT,
 				MAX_SEARCH_LIMIT,
 			)
-			const chapterFilter =
-				params.chapterIds && params.chapterIds.length > 0
-					? params.chapterIds
-					: undefined
-
 			try {
+				if (!params.query.trim()) throw new Error('请输入要检索的原文关键词。')
+				const scope =
+					params.throughChapterId === undefined
+						? undefined
+						: boundedChapters(ctx, params.throughChapterId, params.chapterIds)
+				const chapterFilter =
+					scope?.map((c) => c.chapterId) ??
+					(params.chapterIds?.length ? params.chapterIds : undefined)
+				const anchored = hasSource(ctx.project.database, ctx.workId)
 				let hits: SourceSearchHitItem[] = []
 				let nextCursor: string | undefined
 				// 记错章节很常见：限定的章里没有，就到全书找，并说明不在那几章。
@@ -95,10 +125,11 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 				if (ctx.sourceIndex) {
 					let page = ctx.sourceIndex.search(ctx.workId, params.query, {
 						chapterIds: chapterFilter,
+						orderByChapterIds: !!scope,
 						limit,
 						cursor: params.cursor,
 					})
-					if (chapterFilter && !params.cursor && !page.hits.length) {
+					if (!scope && chapterFilter && !params.cursor && !page.hits.length) {
 						page = ctx.sourceIndex.search(ctx.workId, params.query, { limit })
 						elsewhere = page.hits.length > 0
 					}
@@ -108,37 +139,32 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 					const offset = decodeSearchCursor(params.cursor)
 					const terms = params.query.trim().split(/\s+/).filter(Boolean)
 					const folded = terms.map((t) => t.toLocaleLowerCase())
-					const chapters = ctx.project.store
-						.listChapters(ctx.workId)
-						.filter(
-							(ch) => !chapterFilter || chapterFilter.includes(ch.chapterId),
-						)
-					const allMatches: SourceSearchHitItem[] = []
-					for (const chapter of chapters) {
-						const body = await readOptionalText(
-							ctx.project,
-							projectFiles.chapterText(chapter.chapterId),
-						)
-						if (!body) continue
-						const chapterDoc = await ctx.project.readOptional(
-							projectFiles.chapter({
-								volumeId: chapter.volumeId,
-								workId: ctx.workId,
-								chapterId: chapter.chapterId,
-							}),
-						)
-						const texts = splitChapterBody(body)
-						const hasIds =
-							chapterDoc !== undefined &&
-							chapterDoc.paragraphIds.length === texts.length
-						for (let i = 0; i < texts.length; i += 1) {
-							const text = texts[i]
+					const chapters =
+						scope ??
+						ctx.project.store
+							.listChapters(ctx.workId)
+							.filter(
+								(ch) => !chapterFilter || chapterFilter.includes(ch.chapterId),
+							)
+					let matched = 0
+					readPage: for (const chapter of chapters) {
+						const paragraphs =
+							scope && anchored
+								? locatedParagraphs(
+										ctx.project.database,
+										ctx.workId,
+										chapter.chapterId,
+									)
+								: diskParagraphs(ctx, chapter)
+						for await (const { id: paragraphId, text } of paragraphs) {
 							const lower = text.toLocaleLowerCase()
 							if (folded.every((term) => lower.includes(term))) {
-								const paragraphId = hasIds
-									? (chapterDoc.paragraphIds[i] ?? makeParagraphId(i))
-									: makeParagraphId(i)
-								allMatches.push({
+								if (matched++ < offset) continue
+								if (hits.length === limit) {
+									nextCursor = (offset + limit).toString(36)
+									break readPage
+								}
+								hits.push({
 									chapterId: chapter.chapterId,
 									paragraphId,
 									text,
@@ -148,16 +174,11 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 							}
 						}
 					}
-					hits = allMatches.slice(offset, offset + limit)
-					const end = offset + hits.length
-					if (end < allMatches.length) {
-						nextCursor = end.toString(36)
-					}
 				}
 
 				const text =
 					hits.length === 0
-						? `未检索到包含「${params.query}」的原作段落。${sample(ctx)}`
+						? `未检索到包含「${params.query}」的原作段落。${scope ? '仅查指定范围，未扩大检索。' : sample(ctx)}`
 						: [
 								`${elsewhere ? '指定的章里没有，在其他章找到了。' : ''}检索「${params.query}」命中 ${hits.length} 条${nextCursor ? `（下一页 cursor=${nextCursor}）` : ''}：`,
 								...hits.map(
@@ -171,7 +192,7 @@ export function createSourceSearchTool(ctx: SourceToolsContext) {
 					details: {
 						ok: true,
 						query: params.query,
-						hits: hasSource(ctx.project.database, ctx.workId)
+						hits: anchored
 							? hits.map((hit) => ({
 									...hit,
 									title: ctx.project.store.getChapter(ctx.workId, hit.chapterId)

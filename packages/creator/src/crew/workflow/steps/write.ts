@@ -5,6 +5,7 @@ import {
 	continuationEntries,
 	loadSessionMessages,
 	looksLikeScriptText,
+	queuedInputId,
 } from '../../../agent-runtime'
 import {
 	type WriterComparison,
@@ -23,6 +24,7 @@ import {
 	DomainProjectError,
 	type SessionRecord,
 } from '../../../domain/project'
+import { adoptedSamplePrompt } from '../../../domain/sample'
 import {
 	readChapterScripts,
 	withChapterWriteLock,
@@ -65,6 +67,7 @@ export interface WriterRequest {
 	inputHash?: string
 	inputRef?: import('../../../contract/refs').InputRef
 	signal?: AbortSignal
+	onPhase?: (phase: 'preparing' | 'writing') => void
 	onUsage?: (turn: number, input: number, output: number) => void
 }
 export type PreparedWriterExecution = Awaited<
@@ -161,6 +164,16 @@ export async function presetFor(
 	)
 }
 
+// 只交接带本章出处的短注。备料全文和试写不进入导演会话。
+function stageNotes(notes: string, ids: string[]) {
+	const cues: string[] = []
+	for (const line of notes.split('\n')) {
+		const cue = /^\[演出 (p\d+)\]\s*(\S.{0,119})$/u.exec(line.trim())
+		if (cue && ids.includes(cue[1])) cues.push(`${cue[1]}：${cue[2]}`)
+	}
+	return cues
+}
+
 export async function prepareWriterExecution(
 	ctx: StepExecutionContext,
 	workId: string,
@@ -178,6 +191,9 @@ export async function prepareWriterExecution(
 	const baseCtx = await writerToolContext(ctx, ref, writerSession.sessionId)
 
 	const { signal, sceneId } = request
+	const excerpt = Boolean(
+		request.preview && request.sourceIds && !sceneId && !request.instruction,
+	)
 	const preset = request.preset ?? (await presetFor(ctx, workId, baseCtx))
 	const { style, constraints, replacements } = preset.writerSettings
 	const draft = await buildWriterDraftContext(project, {
@@ -192,9 +208,16 @@ export async function prepareWriterExecution(
 		sceneId,
 		blocks: preset.blocks,
 		sourceIds: request.sourceIds,
+		excerpt,
 	})
-	const knownCharacterIds = new Set(draft.revealedCharacterIds)
-	const userPrompt = [draft.userPrompt, request.instruction]
+	const knownCharacterIds = excerpt
+		? undefined
+		: new Set(draft.revealedCharacterIds)
+	const sample =
+		!request.preview && !sceneId && !request.sourceIds
+			? await adoptedSamplePrompt(project, chapter, baseCtx.creationDefaults)
+			: undefined
+	const userPrompt = [draft.userPrompt, sample, request.instruction]
 		.filter(Boolean)
 		.join('\n\n')
 	const resolvedRegistry = await resolveInheritedAssetRegistry(project, {
@@ -212,12 +235,55 @@ export async function prepareWriterExecution(
 				])
 			: undefined
 
-	let saved: WriterDraftSaveResult | undefined
+	const { sessionId } = writerSession
+	const isCorrection = (message: AgentMessage | undefined) => {
+		const id = message?.role === 'user' && queuedInputId(message)
+		return Boolean(
+			id &&
+				project.database
+					.prepare('SELECT effective_at FROM session_entry WHERE entry_id=?')
+					.get(id)?.effective_at === 'next_turn',
+		)
+	}
+	const hasCorrection = () =>
+		isCorrection(runtime.registry.get(sessionId)?.agent.peekQueuedMessages()[0])
+	const lastReplyId = () =>
+		project.database
+			.prepare(`SELECT entry_id FROM session_entry
+		WHERE session_id=? AND task_id=? AND actor='assistant' AND kind='message'
+		AND json_extract(content_json,'$.message.stopReason')='stop' ORDER BY seq DESC LIMIT 1`)
+			.get(sessionId, taskId)?.entry_id
+	const superseded = new Error('落笔时收到本轮纠正')
+	let recovering: AgentMessage[] | undefined
+	let rebuilding = false
+	let saved:
+		| Pick<WriterDraftSaveResult, 'chapterId' | 'sceneIds' | 'revision'>
+		| undefined
 	let comparison: WriterComparison | undefined
 	let issues: string[] = []
-	const finishTurn = createWriterChapterDraftHook({
+	const validate = createWriterChapterDraftHook({
 		project,
 		ref,
+		expectedRevision: chapter.revision,
+		hasCorrection,
+		rebuilding: () => rebuilding,
+		onRecord: (writingRevision, sceneIds) => {
+			// 与剧本同一事务记下写回版本。还有插话时，这只是现稿，不是最终交付。
+			// 等章节锁时才到的纠正也先处理。抛出后本场的文件和版本一起回滚。
+			if (hasCorrection()) throw superseded
+			progress.writingRevision = writingRevision
+			if (sceneIds) progress.heldReplyIds = []
+			const session = project.store.getSession(sessionId) ?? writerSession
+			project.store.updateSessionStatus(sessionId, session.status, {
+				progress: {
+					...progress,
+					phase: 'writing',
+					notesRef,
+					writingRevision,
+					...(sceneIds ? { savedReplyId: lastReplyId(), sceneIds } : {}),
+				},
+			})
+		},
 		customMarks: baseCtx.customMarks,
 		knownCharacterIds,
 		knownAssetIds,
@@ -225,10 +291,24 @@ export async function prepareWriterExecution(
 		sceneId,
 		paragraphIds: draft.chapterParagraphIds ?? draft.paragraphIds,
 		paragraphTexts: draft.paragraphTexts,
-		context: draft.context,
+		context: draft.previousTail,
 		trial: request.preview && !request.instruction,
-		onInvalid: (errors) => {
+		excerpt,
+		onInvalid: (errors, keepScenes) => {
 			issues = errors
+			// Record only replies that actually contributed to the partial draft. A
+			// correction can arrive before, during, or after validation of a reply.
+			const reply = lastReplyId()
+			if (!keepScenes) progress.heldReplyIds = []
+			else if (
+				typeof reply === 'string' &&
+				progress.heldReplyIds.at(-1) !== reply
+			)
+				progress.heldReplyIds.push(reply)
+			const session = project.store.getSession(sessionId) ?? writerSession
+			project.store.updateSessionStatus(sessionId, session.status, {
+				progress: { ...progress, phase: 'writing', notesRef },
+			})
 		},
 		onPreview: request.preview
 			? (value) => {
@@ -244,14 +324,14 @@ export async function prepareWriterExecution(
 				content: [{ type: 'text', text: fixPrompt }],
 				timestamp: Date.now(),
 			}
-			runtime.registry.steer(writerSession.sessionId, msg)
+			if (recovering) recovering.push(msg)
+			else runtime.registry.steer(sessionId, msg)
 		},
 		onSaved: (value) => {
 			saved = value
 		},
 	})
 
-	const { sessionId } = writerSession
 	const semanticInput = {
 		preset,
 		systemAddendum: draft.systemAddendum,
@@ -279,6 +359,15 @@ export async function prepareWriterExecution(
 		resume || (matching && point?.phase === 'preparing')
 			? (knownTask ?? randomUUID())
 			: randomUUID()
+	if (
+		resume &&
+		typeof point.writingRevision === 'number' &&
+		point.writingRevision !== chapter.revision
+	)
+		throw new DomainProjectError(
+			'conflict',
+			'本章剧本已变化，请核对现稿后再继续落笔。',
+		)
 	let prior = resume ? String(point.notesRef) : undefined
 	let prepared: Awaited<ReturnType<typeof writerInput>>
 	if (matching && point?.phase === 'preparing' && knownTask) {
@@ -303,8 +392,13 @@ export async function prepareWriterExecution(
 	}
 	const progress = {
 		taskId,
+		heldReplyIds:
+			resume && Array.isArray(point.heldReplyIds)
+				? (point.heldReplyIds as string[])
+				: [],
 		inputKey: key,
 		semanticKey,
+		writingRevision: chapter.revision,
 	}
 	if (!prior && !prepared) {
 		signal?.throwIfAborted()
@@ -315,19 +409,27 @@ export async function prepareWriterExecution(
 			})
 		})
 		const preparationPrompt = [
-			`请为「${chapter.title}」（${chapter.chapterId}）备料，输出带段落出处的工作笔记，供你接着写剧本用。本章原文、已揭示设定与上一章结尾都已附在下面，不用重读；角色规则和文风配置也已经生效，不用查。只在需要核对其他章节时才调用工具：前文某句话、某个词当时怎么写的，用 script_search 查，不必读整章。笔记只记写作时容易出错的地方：分场思路、说话人与称呼、伏笔和跨章呼应、容易误译的术语，不要复述剧情。`,
+			excerpt
+				? '试写片段原文：'
+				: `请为「${chapter.title}」（${chapter.chapterId}）备料，输出带段落出处的工作笔记，供你接着写剧本用。本章原文、已揭示设定与上一章结尾都已附在下面，不用重读；角色规则和文风配置也已经生效，不用查。只在需要核对其他章节时才调用工具：前文某句话、某个词当时怎么写的，用 script_search 查，不必读整章。笔记只记写作时容易出错的地方：分场思路、说话人与称呼、伏笔和跨章呼应、容易误译的术语，不要复述剧情。`,
+			!request.preview &&
+				'遇到需要导演留意的反应、视角或刻意留白时，单独写一行「[演出 p0003] 这里先让观众看听者的反应，别抢在他开口前揭底」。用实际段号，每条不超过 120 字，只说观众此刻应该注意什么，不写技术参数。没有就省略。',
 			draft.source,
 			draft.bible,
-			draft.context,
+			draft.previousTail,
+			sample,
 			request.instruction,
 		]
 			.filter(Boolean)
 			.join('\n\n')
+		request.onPhase?.('preparing')
 		const prep = await ctx.runRoleTurn({
 			...common,
-			preparation: true,
+			preparation: excerpt ? 'excerpt' : 'chapter',
 			initialMessages: [],
-			allowedTools: preset.preparationTools ?? writerPreparationTools,
+			allowedTools: excerpt
+				? []
+				: (preset.preparationTools ?? writerPreparationTools),
 			prompt: {
 				text: preparationPrompt,
 				displaySummary: `为${chapterHeading(chapter)}备料`,
@@ -359,7 +461,49 @@ export async function prepareWriterExecution(
 			progress: { ...progress, phase: 'writing', notesRef },
 		})
 	signal?.throwIfAborted()
-	const writing = composeWriting(preset, draft, notes)
+	const writing = {
+		...composeWriting(preset, draft, notes),
+		async recover(
+			turn: Parameters<typeof validate>[0],
+			correctionPending: boolean,
+		) {
+			if (
+				point?.savedReplyId &&
+				point.savedReplyId === lastReplyId() &&
+				Array.isArray(point.sceneIds)
+			) {
+				saved = {
+					chapterId: chapter.chapterId,
+					sceneIds: point.sceneIds,
+					revision: chapter.revision,
+				}
+				return
+			}
+			// 末条回复可能只是补场。沿接续链重做本地校验，先还原保留场次，
+			// 再按原文范围合并末条回复，避免把补场当成整章自动扩展出处。
+			recovering = turn.context.messages
+			try {
+				if (progress.heldReplyIds.length) {
+					const held = new Set(progress.heldReplyIds)
+					// A pending correction skips the last response as a final submission,
+					// but that response may itself be the last validated partial draft.
+					if (!correctionPending) held.delete(String(lastReplyId()))
+					const entries = project.store.sessions
+						.listTaskMessages(sessionId, taskId)
+						.filter((entry) => held.has(entry.entryId))
+					rebuilding = true
+					for (const message of await loadSessionMessages(project, entries)) {
+						if (message.role === 'assistant')
+							await validate({ ...turn, message }, signal)
+					}
+					rebuilding = false
+				}
+				if (!correctionPending) await validate(turn, signal)
+			} finally {
+				recovering = undefined
+			}
+		},
+	}
 	// 旧预设默认带一次笔记；显式来源（含关闭）完全交给预设编排。
 	const initialMessages = steers
 	if (!preset.blocks.some((b) => b.source === 'notes'))
@@ -368,12 +512,25 @@ export async function prepareWriterExecution(
 			content: `### 本轮备料笔记\n${notes}`,
 			timestamp: Date.now(),
 		})
+	request.onPhase?.('writing')
 	const result = await ctx.runRoleTurn({
 		...common,
 		initialMessages,
 		allowedTools: [],
 		writing,
-		finishTurn,
+		async finishTurn(turn, turnSignal) {
+			// 当前纠正先交给模型；之后再做的要求先保留本轮合格稿。即使在
+			// 保存时才收到插话，也让 Pi 自行排空两条队列，不能以 end 截断。
+			saved = undefined
+			comparison = undefined
+			if (hasCorrection()) return
+			try {
+				const decision = await validate(turn, turnSignal)
+				if (decision?.action === 'continue') return decision
+			} catch (error) {
+				if (error !== superseded) throw error
+			}
+		},
 		prompt: {
 			text: userPrompt,
 			displaySummary: request.preview
@@ -383,30 +540,40 @@ export async function prepareWriterExecution(
 				: `创作${chapterHeading(chapter)}剧本`,
 		},
 		systemAddendum: draft.systemAddendum,
-		checkpoint: () => ({
-			status: saved || comparison ? 'done' : 'error',
-			progress: {
-				...progress,
-				notesRef,
-				phase: saved ? 'validated' : comparison ? 'preview' : 'writing',
-				...(!saved && !comparison && issues.length
-					? { validationIssues: issues }
-					: {}),
-				...(saved
-					? {
-							...(draft.context && draft.prevChapterId
-								? { contextChapterId: draft.prevChapterId }
-								: {}),
-							validatedOutputRef: {
-								chapterId: saved.chapterId,
-								sceneIds: saved.sceneIds,
-								revision: saved.revision,
-							},
-						}
-					: {}),
-			},
-			inputHash: saved ? (request.inputHash ?? null) : null,
-		}),
+		checkpoint: () => {
+			if (saved) {
+				requireReviewVersion(
+					project.store.getChapter(workId, chapter.chapterId),
+					saved.revision,
+				)
+				project.store.markSessionSteered(sessionId, false)
+			}
+			return {
+				status: saved || comparison ? 'done' : 'error',
+				progress: {
+					...progress,
+					notesRef,
+					phase: saved ? 'validated' : comparison ? 'preview' : 'writing',
+					...(!saved && !comparison && issues.length
+						? { validationIssues: issues }
+						: {}),
+					...(saved
+						? {
+								...(draft.context && draft.prevChapterId
+									? { contextChapterId: draft.prevChapterId }
+									: {}),
+								stageNotes: stageNotes(notes, draft.paragraphIds),
+								validatedOutputRef: {
+									chapterId: saved.chapterId,
+									sceneIds: saved.sceneIds,
+									revision: saved.revision,
+								},
+							}
+						: {}),
+				},
+				inputHash: saved ? (request.inputHash ?? null) : null,
+			}
+		},
 	})
 	request.onUsage?.(2, result.usage.input, result.usage.output)
 	signal?.throwIfAborted()
@@ -414,6 +581,7 @@ export async function prepareWriterExecution(
 }
 
 const revisionTools = [
+	'craft_read',
 	'edit_scene',
 	'source_read',
 	'source_search',
@@ -524,15 +692,23 @@ export async function previewWriting(
 		origin: 'user',
 		title: request.sceneId ? '选场改写' : '编剧试写',
 	})
-	const result = await prepareWriterExecution(
-		ctx,
-		chapter.workId,
-		chapter,
-		session,
-		{ ...request, preview: true },
-	)
-	if (!result.comparison) throw new Error('编剧没有返回可校验的文本。')
-	return result.comparison
+	try {
+		const result = await prepareWriterExecution(
+			ctx,
+			chapter.workId,
+			chapter,
+			session,
+			{ ...request, preview: true },
+		)
+		if (!result.comparison) throw new Error('编剧没有返回可校验的文本。')
+		return result.comparison
+	} finally {
+		// 主动取消的试写没有待恢复的制作任务。保留会话与用量，但不挂起编剧。
+		if (request.signal?.aborted) {
+			ctx.project.store.updateSessionStatus(session.sessionId, 'idle')
+			ctx.runtime.publishWorkRoleSummary(chapter.workId)
+		}
+	}
 }
 
 // 审稿或后面的步骤开始过，说明本章初稿已经写完：继续制作一律沿用现稿，

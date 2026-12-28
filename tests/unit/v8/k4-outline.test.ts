@@ -7,6 +7,7 @@ import type {
 	CommandOutput,
 	OutlineSelection,
 } from '../../../packages/creator/src/contract'
+import { createSourceEditVolumesTool } from '../../../packages/creator/src/crew/tools/source/edit-volumes'
 import { readOutline } from '../../../packages/creator/src/domain/outline'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
 import { snapshot } from '../../../packages/creator/src/domain/publication'
@@ -28,6 +29,7 @@ import {
 	sceneId,
 	start,
 	upload,
+	volumeId,
 	workId,
 } from '../../fixtures/v8-k6'
 
@@ -371,6 +373,49 @@ it('72：两章交付后按实际后继合章再拆章，旧发布均可读，�
 			expect(right.publicationId).not.toBe(left.publicationId)
 			expect(await releases(h)).toEqual([left, saved[1]])
 			expect(h.requests).toHaveLength(calls + 6)
+
+			const retired = p.store.getChapter(workId, other)
+			expect(retired?.published).toBe(true)
+			const { sessionId } = p.store.createSession({
+				workId,
+				role: 'archivist',
+				anchorKind: 'work',
+				anchorId: workId,
+				title: '调整章节顺序',
+				origin: 'user',
+			})
+			const tool = createSourceEditVolumesTool({
+				project: p,
+				workId,
+				volumeId,
+				sessionId,
+				role: 'archivist',
+			})
+			const reordered = await tool.execute('reorder', {
+				action: 'reorder_chapters',
+				chapterOrder: ['bridge', chapterId],
+			})
+			expect(reordered.details).toMatchObject({
+				ok: true,
+				affectedChapterIds: ['bridge', chapterId],
+			})
+			expect((await catalog(h)).chapters).toMatchObject([
+				{ chapterId: 'bridge', seq: 1 },
+				{ chapterId, seq: 2 },
+			])
+			const moved = await tool.execute('move', {
+				action: 'move_chapter',
+				chapterId: 'bridge',
+				targetVolumeId: volumeId,
+				targetSeq: 3,
+			})
+			expect(moved.details).toMatchObject({ ok: true })
+			expect((await catalog(h)).chapters).toMatchObject([
+				{ chapterId, seq: 1 },
+				{ chapterId: 'bridge', seq: 2 },
+			])
+			expect(p.store.getChapter(workId, other)).toEqual(retired)
+			expect(await releases(h)).toEqual([left, saved[1]])
 		},
 		() => ({ offlineTurn }),
 	))
@@ -972,12 +1017,14 @@ it('81：确实交付过演出才调导演，并把新稿上的演出一并发�
 				if (last.role !== 'tool' && JSON.stringify(last).includes('art_direct'))
 					return kernelSse('art_direct', {
 						chapterId: JSON.stringify(last).includes(other) ? other : chapterId,
+						summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 						scenes: [
 							{
 								sceneId,
 								directives: [
 									{ atLineId: 'aaaa', op: 'cg', asset: 'cg-bridge' },
 								],
+								aftermath: [{ lineId: 'aaaa', mode: 'end' }],
 							},
 						],
 					})

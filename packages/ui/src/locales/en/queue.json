@@ -1,4 +1,9 @@
 {
+	"{{count}} 部作品已停止": "Stopped works: {{count}}",
+	"允许后，请回原会话重新发起绘制。": "After you allow the redraw, request it again in the original conversation.",
+	"允许后，继续制作才会重画。": "After you allow the redraw, resume production to generate the image again.",
+	"允许重画这张": "Allow redraw of this image",
+	"重新生成这张": "Regenerate this image",
 	"这条请求已不再待处理。": "This request is no longer pending.",
 	"需要处理": "Needs attention",
 	"{{published}} / {{total}} 章": "{{published}} / {{total}} chapters",
@@ -27,7 +32,9 @@
 	"立即切换": "Switch now",
 	"等待制作": "Queued",
 	"继续制作": "Resume",
-	"队列中有 {{count}} 部作品": "{{count}} works in queue",
+	"队列中有 {{count}} 部作品": "Works in queue: {{count}}",
+	"队列中有 {{count}} 部作品_one": "{{count}} work in queue",
+	"队列中有 {{count}} 部作品_other": "{{count}} works in queue",
 	"制作中断，请继续制作。": "Production was interrupted. Resume to continue.",
 	"已让出制作槽，等待继续": "Slot released. Waiting to resume.",
 	"章节优先": "Chapter priority",
@@ -36,6 +43,5 @@
 	"优先制作": "Prioritize",
 	"取消优先": "Remove priority",
 	"回复中断": "Reply interrupted",
-	"没有拿到结果": "No result received",
 	"继续这条回复": "Continue this reply"
 }

@@ -88,13 +88,15 @@ it.each(['stable', 'cut', 'policy'] as const)(
 			return response
 		})
 		const text = vi.fn()
+		const recordUsage = vi.fn(() => text)
 		const result = await runVisionStructured({
 			...options,
 			connection,
 			signal: new AbortController().signal,
-			recordUsage: { text, image: vi.fn() },
+			recordUsage,
 		})
 		expect(requests).toHaveLength(kind === 'cut' ? 2 : 1)
+		expect(recordUsage).toHaveBeenCalledTimes(requests.length)
 		expect(
 			requests.every(
 				({ key, body }) => key && body.includes('data:image/png;base64,'),
@@ -108,9 +110,7 @@ it.each(['stable', 'cut', 'policy'] as const)(
 		} else {
 			expect(result).toEqual({ status: 'ok', value: { answer: '白花' } })
 			expect(text).toHaveBeenCalledExactlyOnceWith(
-				connection.model,
-				expect.objectContaining({ input: 20, output: 7 }),
-				expect.any(Object),
+				expect.objectContaining({ inputTokens: 20, outputTokens: 7 }),
 			)
 		}
 	},

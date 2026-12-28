@@ -7,6 +7,7 @@ import {
 	DOMAIN_DB_VERSION,
 	DOMAIN_SCHEMA_STATEMENTS,
 } from './schema'
+import { usageColumnsV2 } from './schema/usage'
 
 export { DOMAIN_CORE_TABLES, DOMAIN_DB_VERSION } from './schema'
 
@@ -76,7 +77,7 @@ export function openDomainDatabase(
 			return database
 		}
 
-		if (userVersion !== DOMAIN_DB_VERSION) {
+		if (userVersion !== 1 && userVersion !== DOMAIN_DB_VERSION) {
 			throw new DomainProjectError(
 				'unsupported_database',
 				`Unsupported database version ${userVersion}; expected ${DOMAIN_DB_VERSION}`,
@@ -104,6 +105,16 @@ export function openDomainDatabase(
 		}
 		database.exec('PRAGMA foreign_keys = ON;')
 		database.exec('PRAGMA journal_mode = WAL;')
+		if (userVersion === 1) {
+			database.exec('BEGIN IMMEDIATE')
+			// A concurrent opener may have upgraded the ledger before we got the lock.
+			if (database.prepare('PRAGMA user_version').get()?.user_version === 1) {
+				for (const column of usageColumnsV2)
+					database.exec(`ALTER TABLE usage ADD COLUMN ${column}`)
+				database.exec('PRAGMA user_version = 2')
+			}
+			database.exec('COMMIT')
+		}
 		ensureDomainAuxiliaryTables(database)
 		return database
 	} catch (error) {

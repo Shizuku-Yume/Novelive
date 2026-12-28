@@ -128,6 +128,7 @@ export type DirectRoleChatResult =
 	  }
 
 export interface CrewWorkflowSchedulerOptions {
+	readImagePause?: () => Promise<string | undefined>
 	readWriterCatalog?: () => Promise<
 		import('../../../contract/writer').WriterCatalog
 	>
@@ -191,7 +192,7 @@ export interface CrewWorkflowSchedulerOptions {
 	) => Promise<AssetPoolInspectVerdict>
 	stepExecutors?: readonly StepExecutor[]
 	onRework?: (batch: import('../../../contract/rework').Batch) => void
-	onEvent?: (event: SchedulerEvent) => void
+	onEvent?: (event: SchedulerEvent, localOnly?: boolean) => void
 }
 
 export interface StepRunRoleTurnInput {
@@ -199,14 +200,23 @@ export interface StepRunRoleTurnInput {
 	handoffFrom?: string
 	taskId?: string
 	checkpoint?: RunRoleSessionOptions['checkpoint']
-	writing?: ReturnType<typeof import('../../writer').composeWriting>
-	preparation?: boolean
+	writing?: {
+		prefix: string
+		inject: NonNullable<RunRoleSessionOptions['injectMessages']>
+		/** 已收到完整落笔回复，接续时只补本地校验、保存或修正提示。 */
+		recover: (
+			turn: Parameters<FinishTurn>[0],
+			correctionPending: boolean,
+		) => Promise<void>
+	}
+	preparation?: 'chapter' | 'excerpt'
 	stepId?: string
 	allowedTools?: readonly string[]
 	/** 其中任一工具交付后本轮就结束，不再让模型总结。 */
 	deliverWith?: readonly string[]
 	/** 本轮只画这一张：由程序锁定，不看模型填的编号。 */
 	paintAssetId?: string
+	portraitReview?: CrewToolsetContext['portraitReview']
 	proposalOnly?: boolean
 	project: DomainProject
 	runtime: RoleSessionRuntime
@@ -256,10 +266,13 @@ export interface StepExecutionResult {
 }
 
 export interface StepExecutionContext {
+	initialImagePause?: string
 	executionId?: string
 	productionTaskId?: string
+	repaintIds?: ReadonlySet<string>
 	appliedReview?: AppliedReview
 	reuseReviewedWrite?: boolean
+	publicationRetry?: { only?: boolean }
 	project: DomainProject
 	runtime: RoleSessionRuntime
 	assetPool: ConcurrentAssetPool

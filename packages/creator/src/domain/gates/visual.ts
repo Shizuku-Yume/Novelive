@@ -1,3 +1,4 @@
+import type { Character } from '@novelive/format/model'
 import {
 	attemptIsCurrent,
 	DomainAssetError,
@@ -5,9 +6,25 @@ import {
 	type getAttempt,
 	primaryStyle,
 } from '../assets'
-import { biblePage } from '../bible'
+import { biblePage, eventOnlyLook } from '../bible'
 import { adaptationChapters } from '../outline'
 import type { AssetRecord, DomainProject } from '../project'
+
+// 同一个批次可以画好几轮；监修只看每次回执的首图。
+export function outfitPrimaryIds(
+	project: DomainProject,
+	workId: string,
+	assetId: string,
+) {
+	const rows = project.database
+		.prepare(`SELECT s.candidate_id,s.primary_id
+		FROM asset_candidate c JOIN asset_candidate_sibling s USING(candidate_id)
+		WHERE c.work_id=? AND c.asset_id=?`)
+		.all(workId, assetId)
+	return new Map(
+		rows.map((row) => [String(row.candidate_id), String(row.primary_id)]),
+	)
+}
 
 export function outfitOwner(asset: AssetRecord) {
 	const [character, outfit] = asset.assetId.split('/')
@@ -34,6 +51,8 @@ export function initialOutfits(
 		string,
 		{ characterId: string; outfitId: string; description: string }
 	>()
+	const eventLooks = new Map<string, Character>()
+	const singleLook = new Set<string>()
 	const first = adaptationChapters(project, workId)[0]
 	if (first) {
 		let cursor: string | null = null
@@ -46,11 +65,19 @@ export function initialOutfits(
 				...(cursor ? { cursor } : {}),
 			})
 			for (const character of page.resolved.character) {
+				if (character.costumes?.some((look) => look.eventOnly))
+					eventLooks.set(character.id, character)
 				if (!character.major) continue
 				const costumes = character.costumes?.length
 					? character.costumes
 					: [{ id: 'default', description: '' }]
+				let eligible = 0
 				for (const costume of costumes) {
+					if (costume.eventOnly) continue
+					// 临时造型仍可上台，判断是否只有一套时也要算上。
+					eligible++
+					const reuse = 'reuse' in costume ? costume.reuse : character.reuse
+					if (reuse === 'one-off') continue
 					needed.set(`${character.id}/${costume.id}`, {
 						characterId: character.id,
 						outfitId: costume.id,
@@ -63,25 +90,39 @@ export function initialOutfits(
 							.join('；'),
 					})
 				}
+				if (eligible === 1) singleLook.add(character.id)
 			}
 			cursor = page.nextCursor
 		} while (cursor)
 	}
 	// 前面各卷带来的造型早就定过，不重审。编号对不上时，只有一套的角色仍是那一套。
+	const eventOnly = (id: string, outfit: string) => {
+		const character = eventLooks.get(id)
+		return character && eventOnlyLook(character, outfit)
+	}
 	const carried = new Map<string, Set<string>>()
 	for (const asset of assets) {
 		if (asset.metadata.initialVisual !== false || asset.baseAssetId) continue
 		const { characterId, outfitId } = outfitOwner(asset)
+		if (eventOnly(characterId, outfitId)) continue
+		if (asset.metadata.chapterId) {
+			// 样片只定了被采用的那一套，不能让另一套新造型也免画。
+			if (asset.status === 'drawn' && asset.currentContent)
+				needed.delete(`${characterId}/${outfitId}`)
+			continue
+		}
 		carried.set(
 			characterId,
 			(carried.get(characterId) ?? new Set()).add(outfitId),
 		)
 	}
-	for (const [characterId, looks] of carried) {
-		const own = [...needed].filter(([, n]) => n.characterId === characterId)
-		for (const [key, { outfitId }] of own)
-			if (looks.has(outfitId) || (own.length === 1 && looks.size === 1))
-				needed.delete(key)
+	for (const [key, { characterId, outfitId }] of needed) {
+		const looks = carried.get(characterId)
+		if (
+			looks?.has(outfitId) ||
+			(looks?.size === 1 && singleLook.has(characterId))
+		)
+			needed.delete(key)
 	}
 	// 已有基准图按「角色 / 造型」复用；保留单独交给首章门禁的候选。
 	const existing = new Map<string, AssetRecord>()
@@ -91,9 +132,9 @@ export function initialOutfits(
 		const key = `${characterId}/${outfitId}`
 		if (
 			asset.metadata.initialVisual === false ||
+			eventOnly(characterId, outfitId) ||
 			(!needed.has(key) &&
-				asset.metadata.chapterId &&
-				!asset.metadata.initialVisual)
+				(asset.metadata.chapterId || asset.metadata.initialVisual))
 		)
 			continue
 		if (!existing.has(key) || asset.assetId === `${key}/neutral`)

@@ -393,7 +393,7 @@ it('S39：批准改画面与普通重试共用一个失败回执，改写措辞�
 	)
 })
 
-it('S38：请求已受理而没有结果，重启不重发，选「重试」立即重画', async () => {
+it('S38：请求已受理而没有结果，重启与普通重试不重发，核对原请求才重画', async () => {
 	let images: string[] = []
 	await replayScenario(
 		async (h, p) => {
@@ -407,17 +407,23 @@ it('S38：请求已受理而没有结果，重启不重发，选「重试」立�
 				status: 'unknown',
 				providerRef: 'pending-remote',
 			})
-			expect(item.actions).toContain('same')
-			assert(a.requestKey, '待核实的远端请求必须有本地关联键')
-			expect(
-				p.database
-					.prepare('SELECT state FROM model_request WHERE request_key=?')
-					.get(a.requestKey)?.state,
-			).toBe('unknown')
+			assert(item.imageDeliveryUnknown)
+			expect(item.imageDeliveryUnknown.requestKey).toBe(a.requestKey)
+			const exact = { workId, ...item.imageDeliveryUnknown }
 			const calls = h.requests.length
 			await h.restart()
 			expect(h.requests).toHaveLength(calls)
-			await h.call('workflow.asset.retry', { ...binding, mode: 'same' })
+			expect(
+				(await h.call('crew.item', { workId, itemId: item.itemId }))
+					.imageDeliveryUnknown,
+			).toEqual(item.imageDeliveryUnknown)
+			for (const mode of ['same', 'rephrase'] as const)
+				await expect(
+					h.call('workflow.asset.retry', { ...binding, mode }),
+				).rejects.toThrow()
+			expect(images).toHaveLength(1)
+			await h.call('crew.request.retry', exact)
+			await expect(h.call('crew.request.retry', exact)).rejects.toThrow()
 			await h.idle()
 			expect(images).toHaveLength(2)
 			expect(p.store.getAsset(workId, 'cg-storm')?.status).toBe('drawn')
@@ -570,6 +576,78 @@ it('S38 / R:613：只中止所选单图，下一张意见绑定另一尝试；�
 				offlineTurn: assistant,
 				beforeModel: async (_work, role) => {
 					if (role === 'painter') await release.promise
+				},
+			}
+		},
+	)
+})
+
+it('W4：单图已受理后叫停，继续制作和重启都不自动生成，明确重试只发一次', async () => {
+	let accepted = Promise.withResolvers<void>()
+	let images: string[] = []
+	await replayScenario(
+		async (h, p) => {
+			const assetId = 'cg-storm'
+			pending(p, assetId)
+			await scene(p, '@cg cg-storm\n: 从远处传来雷声。 #aaaa')
+			await plan(h, p)
+			await h.call('crew.start', { workId })
+			await accepted.promise
+			const painting = h.events.flatMap((e) =>
+				e.type === 'workflow.assetChanged' && e.payload.status === 'painting'
+					? [e.payload]
+					: [],
+			)[0]
+			assert(painting.sessionId)
+			await h.call('session.send', {
+				workId,
+				sessionId: painting.sessionId,
+				assetAttemptId: painting.attemptId,
+				imageTiming: 'interrupt_one',
+				text: '请停下这张图。',
+			})
+			await h.idle()
+			const { item, binding } = await failure(h, assetId)
+			const attempt = getAttempt(p, workId, binding.failedAttemptId)
+			expect(attempt).toMatchObject({
+				status: 'unknown',
+				providerRef: 'received',
+			})
+			expect(images).toHaveLength(1)
+			await h.restart()
+			await h.call('crew.resume', { workId })
+			await h.idle()
+			expect(images).toHaveLength(1)
+			assert(item.imageDeliveryUnknown)
+			await h.call('crew.request.retry', {
+				workId,
+				...item.imageDeliveryUnknown,
+			})
+			await h.idle()
+			expect(images).toHaveLength(2)
+			expect(p.store.getAsset(workId, assetId)?.status).toBe('drawn')
+		},
+		(p, _, mode) => {
+			accepted = Promise.withResolvers<void>()
+			images = []
+			const transport = artTransport(p, mode, () => 'draw')
+			return {
+				offlineTurn: assistant,
+				imageEngine: {
+					async renderImage(req) {
+						images.push(req.prompt)
+						if (images.length === 1) {
+							req.onAccepted('received')
+							accepted.resolve()
+							await new Promise<void>((resolve) =>
+								req.signal?.addEventListener('abort', () => resolve(), {
+									once: true,
+								}),
+							)
+							req.signal?.throwIfAborted()
+						}
+						return transport.imageEngine.renderImage(req)
+					},
 				},
 			}
 		},
@@ -817,7 +895,7 @@ it('S39：通用 bibleAssets.adoptCandidate 认领同一失败并使旧改画面
 	)
 })
 
-it('G2 B1：画师复用手动会话，停止后点继续会重画没有结果的图', async () => {
+it('G2 B1：画师复用手动会话，停止后点继续只画后章，不重发没有结果的图', async () => {
 	let entered = Promise.withResolvers<void>(),
 		release = Promise.withResolvers<void>()
 	let images: string[] = []
@@ -826,6 +904,8 @@ it('G2 B1：画师复用手动会话，停止后点继续会重画没有结果�
 			const assetId = 'cg-bridge'
 			pending(p, assetId)
 			await scene(p, '@cg cg-bridge\n: 雨落。 #aaaa')
+			pending(p, 'cg-tree', 'ch-2')
+			await scene(p, '@cg cg-tree\n: 树。 #bbbb', 'ch-2')
 			const { session } = await h.call('session.open', {
 				workId,
 				role: 'painter',
@@ -853,8 +933,21 @@ it('G2 B1：画师复用手动会话，停止后点继续会重画没有结果�
 			await h.restart()
 			expect(images).toHaveLength(1)
 			await h.call('crew.resume', { workId })
-			await h.idle()
+			const queue = await h.idle()
 			expect(images).toHaveLength(2)
+			expect(images[1]).toContain('cg-tree')
+			expect(p.store.getAsset(workId, 'cg-tree')?.status).toBe('drawn')
+			const ref = queue.entries[0].resumeRefs.find(
+				(r) => r.requestKind === 'image',
+			)
+			assert(ref?.requestKey)
+			await h.call('crew.request.retry', {
+				workId,
+				requestKey: ref.requestKey,
+				executionId: ref.executionId,
+			})
+			await h.idle()
+			expect(images).toHaveLength(3)
 			expect(
 				p.database
 					.prepare(

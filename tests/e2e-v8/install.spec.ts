@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installedProgressKey } from '@novelive/creator/contract'
+import { emptyStage } from '@novelive/format/playback'
 import { expect, type Page, test } from '@playwright/test'
-import { emptyStage } from '../../packages/player/src/stage/state'
 import { formatBytes } from '../../packages/ui/src/format/bytes'
 import { withLibrary } from './support/library-window'
 import {

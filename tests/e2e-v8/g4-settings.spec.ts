@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { buffer } from 'node:stream/consumers'
 import { expect, type Page, test } from '@playwright/test'
-import { kernelSse, textSse } from '../fixtures/kernel-sse'
+import { kernelSseTurn, textSse } from '../fixtures/kernel-sse'
 import { callCreator, publishV8Chapter } from './support/project'
 import { configureCrew, onStudio } from './support/studio'
 
@@ -342,10 +342,16 @@ test('G4-83 · 作品设置与外观分开保存，双向接续本窗口的修�
 })
 
 // 只在环回地址提供模型协议响应。普通规则仍须经真实制片会话、工具权限和存储写入。
-async function memberRule(page: Page, workId: string, text: string) {
+async function memberRule(
+	page: Page,
+	workId: string,
+	text: string,
+	rejected: string,
+	example: string,
+) {
 	const requests: string[] = []
 	const errors: unknown[] = []
-	const updatedPrompt = '规则已确认，只需简短答复。'
+	const updatedPrompt = '规则已提议，只需简短答复。'
 	const provider = createServer(async (req, res) => {
 		try {
 			if (req.method !== 'POST' || req.url !== '/v1/chat/completions')
@@ -368,8 +374,22 @@ async function memberRule(page: Page, workId: string, text: string) {
 			}
 			const result =
 				requests.length === 1
-					? kernelSse('rules_write', { action: 'add', targetRole: 'all', text })
-					: textSse('已记下标点规则。')
+					? kernelSseTurn('请分别核对这两条建议。', [
+							{
+								name: 'rules_write',
+								args: {
+									action: 'add',
+									targetRole: 'writer',
+									scopeChapterId: 'ch0001',
+									text: rejected,
+								},
+							},
+							{
+								name: 'rules_write',
+								args: { action: 'add', targetRole: 'all', text, example },
+							},
+						])
+					: textSse('两条建议都已提交。')
 			res.writeHead(result.status, { 'content-type': 'text/event-stream' })
 			res.end(await result.text())
 		} catch (cause) {
@@ -403,7 +423,7 @@ async function memberRule(page: Page, workId: string, text: string) {
 		const key = { workId, sessionId: session.sessionId }
 		const turn = await callCreator(page, 'session.send', {
 			...key,
-			text: '请新增以下全员规则：' + text,
+			text: `请提议两条规则：首章编剧${rejected}另请${text}`,
 		})
 		expect(turn.mode).toBe('started')
 		await expect
@@ -415,7 +435,7 @@ async function memberRule(page: Page, workId: string, text: string) {
 						(e) =>
 							e.seq > turn.entry.seq &&
 							e.messageRole === 'assistant' &&
-							e.text === '已记下标点规则。',
+							e.text === '两条建议都已提交。',
 					),
 				}
 			})
@@ -441,9 +461,10 @@ async function memberRule(page: Page, workId: string, text: string) {
 		})
 		expect(JSON.parse(requests[0]).tools).toContainEqual(readRules)
 		expect(JSON.parse(requests[1]).tools).not.toContainEqual(readRules)
-		expect(JSON.parse(requests[1]).messages).toContainEqual(
-			expect.objectContaining({ role: 'tool', tool_call_id: 'call_fixture' }),
-		)
+		for (const id of ['call_fixture_0', 'call_fixture_1'])
+			expect(JSON.parse(requests[1]).messages).toContainEqual(
+				expect.objectContaining({ role: 'tool', tool_call_id: id }),
+			)
 		return key.sessionId
 	} finally {
 		await provider[Symbol.asyncDispose]()
@@ -451,7 +472,7 @@ async function memberRule(page: Page, workId: string, text: string) {
 	}
 }
 
-test('G4-79 · 首章正式修改可追溯到改动；制片会话产生的普通规则不算学习', async () => {
+test('G4-79 · W3 制片会话逐条拒绝和采纳规则建议；首章正式修改可追溯到改动', async () => {
 	test.setTimeout(300000)
 	await onStudio(
 		test.info(),
@@ -468,7 +489,41 @@ test('G4-79 · 首章正式修改可追溯到改动；制片会话产生的普�
 				page.getByRole('button', { name, exact: true })
 			const before = await chapter()
 			const text = '全员遵守简体中文标点规范。'
-			const member = await memberRule(page, workId, text)
+			const rejected = '旁白统一使用第一人称。'
+			const example = '她轻声问：“还在下雨吗？”'
+			await page.getByRole('button', { name: /空闲成员/ }).click()
+			await page
+				.getByTestId('studio-crew-scroll')
+				.getByRole('button', { name: /制片/ })
+				.click()
+			const panel = page.getByTestId('shell-session')
+			await expect(panel.getByTestId('session-compose')).toBeVisible()
+			const member = await memberRule(page, workId, text, rejected, example)
+			const card = (content: string) =>
+				panel.getByTestId('decision').filter({ hasText: content })
+			await expect(card(rejected)).toContainText('第一章 旧校舍走廊')
+			await expect(
+				card(rejected).getByText('编剧', { exact: true }),
+			).toBeVisible()
+			await expect(card(text).getByText('全组', { exact: true })).toBeVisible()
+			await expect(card(text).getByText('全作', { exact: true })).toBeVisible()
+			await expect(card(text)).toContainText(example)
+			expect(await rules()).toEqual([])
+			await card(rejected)
+				.getByRole('button', { name: '拒绝', exact: true })
+				.click()
+			await expect(card(rejected)).toContainText('你已拒绝')
+			expect(await rules()).toEqual([])
+			await shot('g4-settings-rule-proposal', card(text))
+			await card(text)
+				.getByRole('button', { name: '采纳建议', exact: true })
+				.click()
+			await expect(card(text)).toContainText('你已同意')
+			await expect(
+				card(text).getByRole('button', { name: '采纳建议' }),
+			).toHaveCount(0)
+			await page.keyboard.press('Escape')
+			await expect(panel).toHaveCount(0)
 			expect(await rules()).toEqual([
 				expect.objectContaining({ text, role: 'all', sourceSessionId: member }),
 			])

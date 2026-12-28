@@ -121,13 +121,21 @@ function speakerLabel(
 	project: Pick<DomainProject, 'database'>,
 	workId: string,
 	id: string,
+	through?: ReadonlySet<string>,
 ) {
 	const row = project.database
-		.prepare(`SELECT json_extract(b.body,'$.name') AS name FROM work w JOIN bible_object b ON b.scope IN
+		.prepare(`SELECT json_extract(b.body,'$.name') AS name, json_extract(b.body,'$.firstSeenChapter') AS debut, json_extract(b.body,'$.revealedChapter') AS reveal FROM work w JOIN bible_object b ON b.scope IN
 			('', 'volumes/' || w.volume_id || '/', 'volumes/' || w.volume_id || '/works/' || w.work_id || '/')
 			WHERE w.work_id=? AND b.domain='character' AND b.object_id=?
 			ORDER BY length(b.scope) DESC LIMIT 1`)
 		.get(workId, id)
+	if (
+		through &&
+		(!row?.name ||
+			(row.debut && !through.has(String(row.debut))) ||
+			(row.reveal && !through.has(String(row.reveal))))
+	)
+		return '角色'
 	return row?.name
 		? String(row.name)
 		: (plannedAssetName(project, workId, id) ?? '角色')
@@ -137,11 +145,14 @@ function speakerLabel(
 export function scriptLabeler(
 	project: Pick<DomainProject, 'database'>,
 	workId: string,
+	through?: ReadonlySet<string>,
 ) {
 	return (id: string) =>
 		id.includes('/') || id.startsWith('cg-')
-			? workAssetLabel(project, workId, id)
-			: speakerLabel(project, workId, id)
+			? through
+				? '素材'
+				: workAssetLabel(project, workId, id)
+			: speakerLabel(project, workId, id, through)
 }
 
 /** 提案目标等按类型给出展示名；查不到时退回目标类型的通用中文词。 */

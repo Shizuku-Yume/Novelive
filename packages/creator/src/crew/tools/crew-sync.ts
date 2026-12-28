@@ -37,7 +37,11 @@ import {
 	type ProposalRecord,
 	type SessionRecord,
 } from '../../domain/project'
-import { freezeLegacy } from '../../domain/rework'
+import {
+	dispatchScopeLabel,
+	freezeLegacy,
+	planDispatch,
+} from '../../domain/rework'
 
 export interface CrewSyncToolsContext {
 	project: DomainProject
@@ -527,91 +531,102 @@ export function createCrewSyncTools(ctx: CrewSyncToolsContext): CrewTool[] {
 				params.targetKind,
 				params.targetId,
 			)
-			const affectedTargets = params.affectedTargets ?? []
+			const { affectedTargets, fields, producerSession, proposal } =
+				ctx.project.store.runInTransaction(() => {
+					const plan = planDispatch(ctx.project, {
+						workId: ctx.workId,
+						actionKind: params.actionKind,
+						targetKind: params.targetKind,
+						targetId: params.targetId,
+						reason: cleanReason,
+						payload: { affectedTargets: params.affectedTargets },
+					})
+					const affectedTargets = plan
+						? plan.frozenTargets.map((t) => t.targetId)
+						: (params.affectedTargets ?? [])
 
-			const fields: UiCardField[] = [
-				{ label: '发起角色', value: roleDisplayName(ctx.role) },
-				{ label: '下游动作', value: actionLabel },
-				{
-					label: '目标对象',
-					value: `${targetKindLabel}：${targetLabel}`,
-				},
-				{ label: '提请原因', value: cleanReason },
-			]
-			if (params.targetRole) {
-				fields.push({
-					label: '目标角色',
-					value: roleDisplayName(params.targetRole),
-				})
-			}
-			if (affectedTargets.length > 0) {
-				fields.push({
-					label: '影响范围',
-					value: affectedTargets
-						.map((targetId) =>
-							syncTargetDisplayLabel(ctx.project, ctx.workId, targetId),
-						)
-						.join('、'),
-				})
-			}
-
-			const producerSession = findOrCreateProducerSession(
-				ctx.project,
-				ctx.workId,
-			)
-			const targetRevision =
-				ctx.project.store.getTargetRevision(
-					ctx.workId,
-					params.targetKind,
-					params.targetId,
-				) ?? 1
-
-			const proposalId = randomUUID()
-			const card = buildPendingProposalCard(
-				proposalId,
-				title,
-				cleanReason,
-				fields,
-			)
-			signal?.throwIfAborted()
-			const proposal = ctx.project.store.runInTransaction(() => {
-				const cardEntry = persistUiCard(
-					ctx.project,
-					producerSession.sessionId,
-					card,
-					{ actor: 'assistant', sourceSessionId: ctx.sessionId },
-				)
-				const pending = ctx.project.store.createProposal({
-					proposalId,
-					workId: ctx.workId,
-					sessionId: producerSession.sessionId,
-					entryId: cardEntry.entryId,
-					actionKind: params.actionKind,
-					status: 'pending',
-					targetKind: params.targetKind,
-					targetId: params.targetId,
-					targetRevision,
-					summary: {
-						title,
-						summary: cleanReason,
-						fields,
-						payload: {
-							requestedByRole: ctx.role,
-							sourceSessionId: ctx.sessionId,
-							...(params.targetRole ? { targetRole: params.targetRole } : {}),
-							affectedTargets,
+					const fields: UiCardField[] = [
+						{ label: '发起角色', value: roleDisplayName(ctx.role) },
+						{ label: '下游动作', value: actionLabel },
+						{
+							label: '目标对象',
+							value: `${targetKindLabel}：${targetLabel}`,
 						},
-					},
-				})
-				freezeLegacy(ctx.project, pending)
-				return pending
-			})
+						{ label: '提请原因', value: cleanReason },
+					]
+					if (params.targetRole) {
+						fields.push({
+							label: '目标角色',
+							value: roleDisplayName(params.targetRole),
+						})
+					}
+					if (affectedTargets.length > 0) {
+						fields.push({
+							label: '影响范围',
+							value: plan
+								? dispatchScopeLabel(ctx.project, plan)
+								: affectedTargets
+										.map((targetId) =>
+											syncTargetDisplayLabel(ctx.project, ctx.workId, targetId),
+										)
+										.join('、'),
+						})
+					}
 
-			signal?.throwIfAborted()
-			ctx.project.store.updateSessionStatus(
-				producerSession.sessionId,
-				'waiting_confirm',
-			)
+					const producerSession = findOrCreateProducerSession(
+						ctx.project,
+						ctx.workId,
+					)
+					const targetRevision =
+						ctx.project.store.getTargetRevision(
+							ctx.workId,
+							params.targetKind,
+							params.targetId,
+						) ?? 1
+
+					const proposalId = randomUUID()
+					const card = buildPendingProposalCard(
+						proposalId,
+						title,
+						cleanReason,
+						fields,
+					)
+					signal?.throwIfAborted()
+					const cardEntry = persistUiCard(
+						ctx.project,
+						producerSession.sessionId,
+						card,
+						{ actor: 'assistant', sourceSessionId: ctx.sessionId },
+					)
+					const pending = ctx.project.store.createProposal({
+						proposalId,
+						workId: ctx.workId,
+						sessionId: producerSession.sessionId,
+						entryId: cardEntry.entryId,
+						actionKind: params.actionKind,
+						status: 'pending',
+						targetKind: params.targetKind,
+						targetId: params.targetId,
+						targetRevision,
+						summary: {
+							title,
+							summary: cleanReason,
+							fields,
+							payload: {
+								requestedByRole: ctx.role,
+								sourceSessionId: ctx.sessionId,
+								...(params.targetRole ? { targetRole: params.targetRole } : {}),
+								affectedTargets,
+							},
+						},
+					})
+					if (plan) freezeLegacy(ctx.project, proposalId, plan)
+					ctx.project.store.updateSessionStatus(
+						producerSession.sessionId,
+						'waiting_confirm',
+					)
+					return { affectedTargets, fields, producerSession, proposal: pending }
+				})
 			signal?.throwIfAborted()
 			ctx.project.store.emitSyncEntry({
 				sourceSessionId: ctx.sessionId,

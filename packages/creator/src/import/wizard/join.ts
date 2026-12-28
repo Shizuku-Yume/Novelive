@@ -195,7 +195,13 @@ export async function joinImportedVolumes(
 		creation.steps,
 		async (workIds) => {
 			for (const id of workIds)
-				seedPreferences(project.database, id, options, idea?.visualIdea)
+				seedPreferences(
+					project.database,
+					id,
+					options,
+					creation.steps,
+					idea?.visualIdea,
+				)
 			await register?.(workIds, project.root)
 		},
 		options.signal,

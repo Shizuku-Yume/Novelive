@@ -1,16 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { arr, compile } from '@earendil-works/pi-schema'
 import {
 	type AssetRegistry,
 	type Chapter,
+	type MusicTrack,
+	musicTrack,
 	projectFiles,
 	type Work,
 	type WorkSettings,
 } from '@novelive/format/model'
 import { PackageCodecError } from '@novelive/format/package/codec'
+import { parseScript, sceneAudio } from '@novelive/format/script'
+import { readPublishedMusic, workMusicPath } from '../domain/music'
 import { type ImportedImage, indexImportedSource } from '../domain/source'
 import type { Project } from '../project'
+
+const checkMusic = compile(arr(musicTrack))
 
 type Document = Chapter & {
 	publication?: {
@@ -18,6 +25,7 @@ type Document = Chapter & {
 		chapterRevision: number
 		placeholderIds: string[]
 		assets: AssetRegistry['entries']
+		music?: MusicTrack[]
 		speakers: string[]
 		speakerNames: Record<string, string>
 		customMarks: WorkSettings['customMarks']
@@ -45,6 +53,9 @@ export async function indexRelease(
 	const ids: string[] = []
 	const chapters = []
 	const images: ImportedImage[] = []
+	const tracks = new Map(work.music?.map((track) => [track.id, track]))
+	const used = new Set<string>()
+	const verified = new Set<string>()
 	project.registerWork({ workId, title: work.title, volumeId, status: 'done' })
 	const db = project.database
 	const now = Date.now()
@@ -103,6 +114,44 @@ export async function indexRelease(
 			).join('\n\n')
 			const { speakers, speakerNames, customMarks, placeholderIds } =
 				publication
+			const music = publication.music ?? []
+			if (!checkMusic.check(music))
+				throw new PackageCodecError('corrupt_package', '章节配乐清单无效。')
+			if (music.length || /@(?:music|sound)/.test(script)) {
+				const { scenes, diagnostics } = parseScript(script, {
+					customMarks: Object.keys(customMarks),
+					musicIds: new Set(music.map((track) => track.id)),
+				})
+				const audio = scenes.map(sceneAudio)
+				if (
+					diagnostics.some((d) => d.code.startsWith('E_')) ||
+					(work.minReaderVersion < 3 && audio.some(Boolean))
+				)
+					throw new PackageCodecError('corrupt_package', '章节声音指令无效。')
+				const referenced = new Set(audio.map((cue) => cue?.music))
+				for (const track of music) {
+					const expected = tracks.get(track.id)
+					if (
+						!referenced.delete(track.id) ||
+						expected?.contentId !== track.contentId ||
+						expected.extension !== track.extension ||
+						expected.bytes !== track.bytes
+					)
+						throw new PackageCodecError(
+							'corrupt_package',
+							'章节配乐与作品清单不符。',
+						)
+					used.add(track.id)
+					const path = workMusicPath(volumeId, workId, track)
+					if (verified.has(path)) continue
+					if (!(await readPublishedMusic(project, path, track)))
+						throw new PackageCodecError(
+							'corrupt_package',
+							'配乐文件缺失或损坏。',
+						)
+					verified.add(path)
+				}
+			}
 			const assets = publication.assets.map((asset) => {
 				const prefix = `volumes/${volumeId}/works/${work.workId}/assets/published/`
 				if (
@@ -127,6 +176,7 @@ export async function indexRelease(
 				revision,
 				JSON.stringify({
 					chapter,
+					...(music.length ? { music } : {}),
 					script,
 					speakers,
 					speakerNames,
@@ -166,6 +216,8 @@ export async function indexRelease(
 			await project.removeFile(original.path)
 		}
 	}
+	if (used.size !== tracks.size)
+		throw new PackageCodecError('corrupt_package', '作品包包含未使用的配乐。')
 	if (chapters.length)
 		indexImportedSource(db, [{ workId, volumeId, chapters }], images)
 	return ids

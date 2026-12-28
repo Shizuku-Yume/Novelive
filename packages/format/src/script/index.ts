@@ -1,3 +1,4 @@
+export * from './audio'
 export * from './compile'
 export * from './editing'
 export * from './editing/portraits'

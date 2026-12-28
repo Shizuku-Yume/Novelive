@@ -62,12 +62,19 @@ export function readModelRequest(
 export function unverifiedImageRequests(
 	project: DomainProject,
 	workId: string,
+	exceptRequestKey?: string,
 ) {
 	const rows = project.database
 		.prepare(
-			"SELECT r.target_id, r.request_key FROM model_request r JOIN task_execution e USING(execution_id) WHERE e.work_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id AND r.state IN ('requested','accepted','unknown') AND r.retry_approved_at IS NULL AND COALESCE(r.result_ref,'') != ?",
+			`SELECT r.target_id, r.request_key FROM model_request r JOIN task_execution e USING(execution_id)
+			WHERE e.work_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id AND r.state IN ('requested','accepted','unknown')
+			AND r.request_key IS NOT ? AND COALESCE(r.result_ref,'') != ? AND (r.retry_approved_at IS NULL OR (
+				e.session_id IS NOT NULL AND e.status='interrupted' AND json_extract(e.input_ref,'$.productionExecutionId') IS NULL
+				AND NOT EXISTS (SELECT 1 FROM asset_attempt a WHERE a.request_key=r.request_key)
+				AND EXISTS (SELECT 1 FROM crew_item i WHERE i.work_id=e.work_id AND i.source_kind='request' AND i.source_id=r.request_key AND i.result_route IS NULL AND i.status='resolved')
+			))`,
 		)
-		.all(workId, localImageStage)
+		.all(workId, exceptRequestKey ?? null, localImageStage)
 	return new Map(rows.map((r) => [String(r.target_id), String(r.request_key)]))
 }
 
@@ -153,13 +160,20 @@ export function startModelRequest(
 					.run(old.executionId, id)
 				executions.start(id)
 			}
-			// 旧作第一次补齐选库样本后，后继请求也要冻结实际发出的画风。
-			if (input.inputRef.styleSnapshotRef)
-				project.database
-					.prepare(
-						`UPDATE task_execution SET input_ref=json_set(input_ref,'$.styleSnapshotRef',json(?)) WHERE execution_id=?`,
-					)
-					.run(JSON.stringify(input.inputRef.styleSnapshotRef), id)
+			// 只继承画面依据，调用身份属于实际发送的这一轮。
+			const { toolCallId, assistantEntryId, styleSnapshotRef } = input.inputRef
+			project.database
+				.prepare(
+					`UPDATE task_execution SET input_ref=json_patch(input_ref,json(?)) WHERE execution_id=?`,
+				)
+				.run(
+					JSON.stringify({
+						toolCallId: toolCallId ?? null,
+						assistantEntryId: assistantEntryId ?? null,
+						styleSnapshotRef,
+					}),
+					id,
+				)
 		} else if (ownsExecution) {
 			executions.create({
 				taskId: input.taskId ?? randomUUID(),
@@ -197,9 +211,13 @@ export function startModelRequest(
 		reject() {
 			project.database
 				.prepare(
-					"UPDATE model_request SET state='rejected' WHERE request_key=? AND state='requested'",
+					`UPDATE model_request SET state='rejected' WHERE request_key=? AND
+					(state='requested' OR (? AND state='accepted' AND result_ref IS NULL))`,
 				)
-				.run(requestKey)
+				.run(
+					requestKey,
+					Number(ownsExecution && input.inputRef.assetId === input.targetId),
+				)
 		},
 		rejectText() {
 			project.database
@@ -213,13 +231,6 @@ export function startModelRequest(
 				.prepare(
 					`UPDATE model_request SET state=CASE WHEN state='rejected' THEN state ELSE 'unknown' END, retry_approved_at=?
 					 WHERE request_key=? AND state IN ('requested','accepted','unknown','rejected')`,
-				)
-				.run(Date.now(), requestKey)
-		},
-		allowImageReplay() {
-			project.database
-				.prepare(
-					"UPDATE model_request SET retry_approved_at=? WHERE request_key=? AND state='unknown' AND provider_ref IS NULL AND result_ref IS NULL",
 				)
 				.run(Date.now(), requestKey)
 		},
@@ -264,29 +275,38 @@ export function startModelRequest(
 // was saved by this work's image delivery path. It is not a provider query.
 const localImageStage = 'local-image-delivery'
 
-// The pipeline's first visual has one slot. Never infer an ordinary
-// candidate's request from a shared asset revision or from a manual session.
-export function pendingStyleImageDeliveryKey(
+// 批内画面由 attempt 精确绑定。没有 attempt 的手动画图和流水线主视觉
+// 只接续原会话、原目标、同一修订下唯一的本地交付，不能相互借用。
+export function pendingSessionImage(
 	project: DomainProject,
 	workId: string,
-	assetRevision: number,
 	sessionId: string,
+	assetId: string,
+	assetRevision: number,
 ) {
-	if (!currentProductionExecutionId(project, workId)) return
+	const production = Boolean(currentProductionExecutionId(project, workId))
+	if (production && assetId !== 'main_visual') return
 	const rows = project.database
-		.prepare(`SELECT r.request_key AS requestKey
-		FROM model_request r JOIN task_execution e USING(execution_id)
-		WHERE e.work_id=? AND e.session_id=? AND r.target_id='main_visual' AND r.result_ref=?
-		AND json_extract(e.input_ref,'$.productionExecutionId') IS NOT NULL
-		AND json_extract(e.input_ref,'$.assetId')=r.target_id
-		AND json_extract(e.input_ref,'$.assetRevision')=?
+		.prepare(`SELECT r.request_key AS requestKey,e.input_ref FROM model_request r JOIN task_execution e USING(execution_id)
+		WHERE e.work_id=? AND e.session_id=? AND e.task_kind IS NULL AND r.target_id=? AND r.result_ref=?
+		AND (json_extract(e.input_ref,'$.productionExecutionId') IS NOT NULL)=?
+		AND json_extract(e.input_ref,'$.assetId')=r.target_id AND json_extract(e.input_ref,'$.assetRevision')=?
+		AND NOT EXISTS (SELECT 1 FROM asset_attempt a WHERE a.request_key=r.request_key)
 		AND r.state IN ('requested','accepted','unknown') LIMIT 2`)
-		.all(workId, sessionId, localImageStage, assetRevision)
-	return rows.length > 1
-		? { ambiguous: true as const }
-		: rows[0]
-			? { requestKey: String(rows[0].requestKey) }
-			: undefined
+		.all(
+			workId,
+			sessionId,
+			assetId,
+			localImageStage,
+			Number(production),
+			assetRevision,
+		)
+	if (rows.length > 1) return { ambiguous: true as const }
+	if (rows[0])
+		return {
+			requestKey: String(rows[0].requestKey),
+			input: JSON.parse(String(rows[0].input_ref)) as InputRef,
+		}
 }
 
 export function imageDeliveryCheckpoint(
@@ -327,7 +347,8 @@ export function imageDeliveryCheckpoint(
 						candidateId,
 						workId,
 						assetId,
-						assetRevision,
+						// 第一次登记新画面时，空目标的修订 0 落为正式素材修订 1。
+						assetRevision || 1,
 					)
 				if (!changes)
 					throw new DomainProjectError(
@@ -373,7 +394,7 @@ export async function resolveModelRequest(
 	project.database
 		.prepare(
 			`UPDATE model_request SET state = ?, result_ref = ?
-		 WHERE request_key = ? AND state != 'delivered' AND COALESCE(result_ref,'') != ?`,
+		 WHERE request_key = ? AND state IN ('requested','accepted','unknown') AND COALESCE(result_ref,'') != ?`,
 		)
 		.run(
 			result === undefined ? 'unknown' : 'delivered',

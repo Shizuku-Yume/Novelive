@@ -1,6 +1,6 @@
 export { ExecutionStore, type TaskExecution } from './executions'
 export * from './production'
-export { releaseStrayImages, terminalPaintInputs } from './recovery'
+export { terminalPaintInputs } from './recovery'
 export {
 	type ActiveModelRequest,
 	currentProductionExecutionId,
@@ -9,7 +9,7 @@ export {
 	interruptedImageExecution,
 	type ModelRequest,
 	type ModelRequestInput,
-	pendingStyleImageDeliveryKey,
+	pendingSessionImage,
 	productionOwnerJoin,
 	readModelRequest,
 	resolveModelRequest,

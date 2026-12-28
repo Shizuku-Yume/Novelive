@@ -1,16 +1,27 @@
+import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { expect, it } from 'vitest'
-import { classifyRuntimeError } from '../../../packages/creator/src/agent-runtime'
+import {
+	AgentRuntimeError,
+	classifyRuntimeError,
+	imageFailureInfo,
+	persistUiCard,
+	presentCrewToolCall,
+} from '../../../packages/creator/src/agent-runtime'
 import { createCreatorRuntime } from '../../../packages/creator/src/app'
+import { createCrewToolContextFactory } from '../../../packages/creator/src/app/host/crew-bridge'
+import { createConfigStore } from '../../../packages/creator/src/config'
 import type {
 	Command,
 	CommandInput,
 	CommandOutput,
 } from '../../../packages/creator/src/contract'
 import type { WorkflowStepDto } from '../../../packages/creator/src/contract/workflow'
+import { createArtPaintTool } from '../../../packages/creator/src/crew/tools/art/paint'
 import { adoptFormalAssetCandidate } from '../../../packages/creator/src/domain/assets'
 import { initialOutfits } from '../../../packages/creator/src/domain/gates/visual'
 import { DomainProject } from '../../../packages/creator/src/domain/project'
@@ -21,7 +32,14 @@ import {
 } from '../../fixtures/crew-decisions'
 import { textSse } from '../../fixtures/kernel-sse'
 import { createTestCipher } from '../../fixtures/test-cipher'
-import { chapterId, start, volumeId, workId } from '../../fixtures/v8-k6'
+import {
+	chapterId,
+	paint,
+	pending,
+	start,
+	volumeId,
+	workId,
+} from '../../fixtures/v8-k6'
 import { bo } from '../../fixtures/v8-w2/outfits'
 
 const text = { providerId: 'local', modelId: 'text' }
@@ -274,7 +292,16 @@ it('71 + 73 · 已采用画风且关闭章节绘图，未登记的首章造型�
 		await call('config.update', connections)
 		const input = { workId }
 		const queue = () => call('crew.queue', {})
-		expect(initialOutfits(p, workId).missing).toEqual([])
+		await p.write(projectFiles.character({ level: 'series' }, 'bo'), {
+			formatVersion,
+			entries: [
+				{
+					...bo,
+					costumes: [{ id: 'wrap', description: '灰布', eventOnly: true }],
+				},
+			],
+		})
+		expect(initialOutfits(p, workId)).toEqual({ outfits: [], missing: [] })
 		expect((await call('config.preflight', input)).ok).toBe(true)
 		expect(
 			(await call('crew.start', { workId, autoStart: false })).queued,
@@ -444,6 +471,225 @@ it('73 · 两个同职务检查按有效计划逐个显示，真实交付和重�
 			},
 		}),
 	))
+
+it('真实 HTTP 拒绝到失败卡：数字码、带点码和鉴权码重开仍在，凭据、地址和非结构化原文不落库', async () => {
+	const cases = [
+		[401, 'invalid_api_key', 'Basic dXNlcjpwYXNz'],
+		[404, 'model_not_found', 'private-sample'],
+		[400, 'content_filter', 'https://private.invalid/v1'],
+		[400, 'InvalidParameter.UnsupportedParameter', 'relay:8443'],
+		[400, 402, 'Basic dXNlcjpwYXNz'],
+		[400, 'PRIVATE.INVALID', 'relay:8443', 'Api.Example.Com'],
+		[400, undefined, 'unstructured private-sample'],
+	] as const
+	const expected = cases.map(([, code]) => {
+		if (code === undefined) return undefined
+		if (code === 'PRIVATE.INVALID') return { providerMessage: 'Rejected.' }
+		return { providerCode: String(code), providerMessage: 'Rejected.' }
+	})
+	let requests = 0
+	const server = createServer((req, res) => {
+		req.resume()
+		const [status, code, tail, type] = cases[requests++]
+		if (code === undefined) {
+			res.writeHead(status).end(tail)
+			return
+		}
+		res.writeHead(status, { 'content-type': 'application/json' }).end(
+			JSON.stringify({
+				error: {
+					code,
+					type,
+					message: `Rejected. ${tail}`,
+					request: { prompt: 'private-request' },
+				},
+			}),
+		)
+	})
+	server.listen(0, '127.0.0.1')
+	await once(server, 'listening')
+	try {
+		const address = server.address()
+		if (!address || typeof address === 'string')
+			throw new Error('离线服务没有分配端口')
+		await replayScenario(async (h, project, _, mode) => {
+			const { session } = await h.call('session.create', {
+				workId,
+				role: 'painter',
+			})
+			const config = createConfigStore(project.root, createTestCipher(), true)
+			await config.update({
+				models: {
+					image: {
+						baseUrl: `http://127.0.0.1:${address.port}/v1`,
+						apiKey: 'private-sample',
+						model: 'gpt-image-2',
+					},
+				},
+			})
+			const context = {
+				project,
+				workId,
+				volumeId,
+				role: 'painter' as const,
+				sessionId: session.sessionId,
+			}
+			for (const [index, [status]] of cases.entries()) {
+				const assetId = `cg-shore-${index}`
+				pending(project, assetId)
+				const factory = createCrewToolContextFactory({
+					config,
+					strictReplayOptions: () => ({
+						mode,
+						directory: join(project.root, '..', '..', assetId),
+					}),
+				})
+				const { imageEngine } = await factory(context)
+				const tool = createArtPaintTool({ ...context, imageEngine })
+				const args = {
+					assetId,
+					kind: 'cg' as const,
+					subject: '河岸',
+					pose: '远景',
+					mood: '静谧',
+				}
+				const result = await tool.execute('draw', args)
+				const card = presentCrewToolCall(tool, args, result, {
+					toolName: 'art_paint',
+					toolCallId: 'draw',
+					status: 'error',
+				})
+				expect(card.error?.statusCode, card.summary).toBe(status)
+				expect(card.summary).not.toContain('Rejected.')
+				expect(card.error?.diagnostic).toEqual(expected[index])
+				persistUiCard(project, session.sessionId, card, { actor: 'tool' })
+			}
+			const saved = project.store.listSessionEntries(session.sessionId)
+			expect(JSON.stringify(saved)).not.toMatch(
+				/private-sample|private-request|private\.invalid|api\.example\.com|unstructured|Basic|dXNlcjpwYXNz|relay:8443|127\.0\.0\.1/i,
+			)
+			await h.restart()
+			const { entries } = await h.call('session.get', {
+				workId,
+				sessionId: session.sessionId,
+			})
+			const failures = entries.flatMap((entry) =>
+				entry.card?.error ? [entry.card.error] : [],
+			)
+			expect(failures.map((failure) => failure.diagnostic)).toEqual(expected)
+		})
+		expect(requests).toBe(cases.length)
+	} finally {
+		server.closeAllConnections()
+		await server[Symbol.asyncDispose]()
+	}
+})
+
+function refusal(details: Record<string, string | number>) {
+	return new AgentRuntimeError({
+		code: 'rate_limited',
+		title: '图片服务未受理绘制',
+		message: '图片服务限流。原话：不应出现在概要里。',
+		suggestion: '稍后再试。',
+		actions: [],
+		retryable: false,
+		statusCode: 429,
+		details,
+	})
+}
+
+it('图片失败卡只保留脱敏的服务原文，重开后仍能查看，不带请求或内部详情', async () => {
+	const assetId = 'cg-river'
+	await replayScenario(
+		async (h, project) => {
+			pending(project, assetId)
+			const { session } = await h.call('session.create', {
+				workId,
+				role: 'painter',
+			})
+			const target = { workId, sessionId: session.sessionId }
+			await h.call('session.send', { ...target, text: '画一张河面。' })
+			await h.settled()
+			const saved = project.store.listSessionEntries(session.sessionId)
+			expect(JSON.stringify(saved)).not.toMatch(
+				/private-sample|不应出现在概要里|private\.invalid/,
+			)
+			await h.restart()
+			const { entries } = await h.call('session.get', target)
+			const card = entries.find(
+				(entry) => entry.card?.kind === 'asset_preview' && entry.card.error,
+			)?.card
+			expect(card?.summary).toBe('图片服务限流。')
+			expect(card?.error?.statusCode).toBe(429)
+			expect(card?.error?.diagnostic).toEqual({
+				providerCode: 'rate_limit_exceeded',
+				providerType: 'requests',
+				providerMessage: 'Too many requests. Retry in 30s.',
+			})
+		},
+		() => ({
+			offlineTurn: (n) =>
+				n === 1 ? paint(assetId) : textSse('已经停止绘制。'),
+			imageEngine: {
+				async renderImage(req) {
+					req.onRefusal?.()
+					throw refusal({
+						providerCode: 'rate_limit_exceeded',
+						providerType: 'requests',
+						providerMessage:
+							'Too many requests. Retry in 30s. Authorization: Bearer private-sample',
+						url: 'https://private.invalid/v1',
+						request: '{"prompt":"private-sample"}',
+					})
+				},
+			},
+		}),
+	)
+})
+
+it('无结构化原文不猜测，凭据、地址与请求不得混入任一字段', () => {
+	expect(imageFailureInfo({})).toBeUndefined()
+	expect(
+		imageFailureInfo(refusal({ message: 'private-sample' }).structured),
+	).toEqual({
+		statusCode: 429,
+	})
+	for (const tail of [
+		'Bearer private-sample',
+		'Basic dXNlcjpwYXNz',
+		'relay:8443',
+		'sk-private-sample',
+		'api_key=private-sample',
+		'https://private.invalid/v1',
+		'private.invalid/v1',
+		'127.0.0.1:8800/v1',
+		'prompt: private-sample',
+		'请求体：private-sample',
+		'{"prompt":"private-sample"}',
+	]) {
+		expect(
+			imageFailureInfo(
+				refusal({
+					providerCode: 'sk-private-sample',
+					providerType: 'private.invalid',
+					providerMessage: `Quota exhausted. ${tail}`,
+				}).structured,
+			),
+		).toEqual({
+			statusCode: 429,
+			diagnostic: { providerMessage: 'Quota exhausted.' },
+		})
+	}
+	expect(
+		imageFailureInfo(
+			refusal({ providerCode: 402, providerType: 'insufficient_quota' })
+				.structured,
+		)?.diagnostic,
+	).toEqual({
+		providerCode: '402',
+		providerType: 'insufficient_quota',
+	})
+})
 
 it('73 · 429 限流、503 服务故障和断网不可混为一类，额度不足优先，不输出供应商原文', () => {
 	expect(

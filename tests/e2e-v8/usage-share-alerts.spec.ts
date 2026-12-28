@@ -22,6 +22,43 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 			root,
 		)
 		await publishV8Chapter(page, workId)
+		await page.reload()
+		await page.getByRole('link', { name: '设置', exact: true }).click()
+		await page.getByTestId('nav-role-writer').click()
+		const form = page.getByTestId('settings-content')
+		const { effectiveBinding } = await callCreator(
+			page,
+			'crew.roleSettings.get',
+			{
+				role: 'writer',
+			},
+		)
+		expect(effectiveBinding).toMatchObject({
+			providerId: 'v8-offline',
+			actualModel: 'w4-text-model',
+		})
+		await expect(form).toContainText('离线模型 · w4-text-model')
+		const binding = form.getByRole('combobox', {
+			name: '使用的模型',
+			exact: true,
+		})
+		await binding.selectOption({ label: '跟随主模型' })
+		await button('查看供应商').press('Enter')
+		await expect(form.getByLabel('供应商名称')).toHaveValue('离线模型')
+		await expect(
+			page
+				.getByTestId('provider-list')
+				.getByRole('button', { name: /离线模型/ }),
+		).toBeFocused()
+		await button('通知').press('Enter')
+		await expect(page.getByTestId('shell-notifications')).toBeVisible()
+		await page.keyboard.press('Escape')
+		await expect(page.getByTestId('shell-notifications')).toHaveCount(0)
+		await expect(form.getByLabel('供应商名称')).toHaveValue('离线模型')
+		await page.keyboard.press('Escape')
+		await expect(button('查看供应商')).toBeFocused()
+		await expect(binding.locator('option:checked')).toHaveText('跟随主模型')
+		await shot('settings-provider-return')
 		await page.getByRole('link', { name: '用量' }).click()
 		const usage = page.getByTestId('usage')
 		const table = usage.getByTestId('usage-detail')
@@ -42,6 +79,7 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 			'requestCount',
 			'inputTokens',
 			'cacheReadTokens',
+			'cacheWriteTokens',
 			'outputTokens',
 			'imageCount',
 		] as const
@@ -49,14 +87,18 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 			requests
 				.reduce(
 					(total, x) =>
-						total + x[k] + (k === 'inputTokens' ? x.cacheReadTokens : 0),
+						total +
+						(x[k] ?? 0) +
+						(k === 'inputTokens'
+							? x.cacheReadTokens + (x.cacheWriteTokens ?? 0)
+							: 0),
 					0,
 				)
 				.toLocaleString('zh-CN'),
 		)
 		const missing = requests.filter((row) => row.unreported).length
 		const showValue = (i: number) => {
-			if (i === 0 || i === 4 || missing === 0) return values[i]
+			if (i === 0 || i === 5 || missing === 0) return values[i]
 			if (missing === requests.length) return '未报告'
 			return values[i]
 		}
@@ -64,7 +106,7 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 		const grid = usage.getByRole('group', { name: '图表指标' })
 		const cards = grid.getByRole('button')
 		const chart = usage.getByTestId('usage-chart')
-		await expect(cards).toHaveCount(5)
+		await expect(cards).toHaveCount(6)
 		await expect(usage.getByRole('combobox', { name: '图表指标' })).toHaveCount(
 			0,
 		)
@@ -72,11 +114,12 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 			'调用次数',
 			'总输入 Token',
 			'其中缓存读取',
+			'其中缓存写入',
 			'输出 Token',
 			'图片',
 		]
 		await expect(cards.first()).toHaveAttribute('aria-pressed', 'true')
-		for (const i of [1, 2, 3, 4, 0]) {
+		for (const i of [1, 2, 3, 4, 5, 0]) {
 			const card = cards.nth(i)
 			if (i === 1) await card.press('Space')
 			else await card.click()
@@ -84,7 +127,7 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 				labels[i],
 			)
 			const inactive = grid.getByRole('button', { pressed: false })
-			await expect(inactive).toHaveCount(4)
+			await expect(inactive).toHaveCount(5)
 			await expect(card).not.toHaveCSS(
 				'border-top-color',
 				await inactive
@@ -119,6 +162,21 @@ test('C38–40 / R621–622 / S44 · 真实请求、两卷清单与实际版本'
 		await tab('模型')
 		const models = Array.from(new Set(requests.map((x) => x.model)))
 		for (const model of models) await expect(table).toContainText(model)
+		const dispatched = requests.find(
+			(r) => r.role === 'writer' && r.kind === 'text',
+		)
+		expect(dispatched).toMatchObject({
+			provider: '离线模型',
+			model: effectiveBinding.actualModel,
+		})
+		await table
+			.getByRole('row')
+			.filter({ hasText: 'w4-text-model' })
+			.press('Enter')
+		const detail = page.getByTestId('usage-requests')
+		await expect(detail).toContainText('离线模型 · w4-text-model')
+		await page.keyboard.press('Escape')
+		await expect(detail).toHaveCount(0)
 		await tab('职务')
 		const roles = await callCreator(page, 'usage.list', {
 			workId,
@@ -293,7 +351,7 @@ test('C25 / S45 · 铃铛已读不销项，系统深链按真实事项重新定�
 				'\n\n爱丽丝用钥匙推开门，把提灯举到一幅旧画前。\n画框背后写着一个陌生的地址。\n',
 		)
 		const { workId } = await createV8Project(page, root, source)
-		await publishV8Chapter(page, workId)
+		await publishV8Chapter(page, workId, { failCG: true })
 		const read = () => callCreator(page, 'crew.alerts', { workId })
 		const original = await read()
 		const group = original.groups[0]
@@ -445,10 +503,12 @@ test('C25 / S45 · 铃铛已读不销项，系统深链按真实事项重新定�
 })
 
 test('未报告与真零：总计、模型明细和合并柱位不混淆', async () => {
-	await withLibrary(async ({ page, root }) => {
+	await withLibrary(async ({ page, root, shot }) => {
 		const { workId, projectDir } = await createV8Project(page, root)
 		const today = new Date()
 		today.setHours(12, 0, 0, 0)
+		const legacy = new Date(today)
+		legacy.setDate(legacy.getDate() - 8)
 		const yesterday = new Date(today)
 		yesterday.setDate(yesterday.getDate() - 1)
 		// 只造隔离工程账本记录；用真实 Creator 查询与用量页面，无需模型。
@@ -456,13 +516,58 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 			using db = new DatabaseSync(join(projectDir, 'project.db'))
 			const add = db.prepare(`INSERT INTO usage
 				(request_key, kind, settled, work_id, role, model, connection,
-				 input_tokens, cache_read_tokens, output_tokens, created_at)
-				VALUES (?, 'text', ?, ?, 'writer', ?, 'offline', ?, ?, ?, ?)`)
+				 input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, created_at, origin)
+				VALUES (?, 'text', ?, ?, 'writer', ?, 'offline', ?, ?, ?, ?, ?, ?)`)
+			add.run('legacy', 1, workId, 'untracked', 8, 3, null, 2, +legacy, null)
 			for (let i = 1; i <= 5; i++)
-				add.run(`known-${i}`, 1, workId, `known-${i}`, 8, 3, 2, +today)
-			add.run('one-known-missing', 0, workId, 'known-1', 0, 0, 0, +today)
-			add.run('zero-today', 1, workId, 'fixture-zero', 0, 0, 0, +today)
-			add.run('missing-today', 0, workId, 'fixture-missing', 0, 0, 0, +today)
+				add.run(
+					`known-${i}`,
+					1,
+					workId,
+					`known-${i}`,
+					8_000_000,
+					3_000_000,
+					9_000_000,
+					2,
+					+today,
+					'production',
+				)
+			add.run(
+				'one-known-missing',
+				0,
+				workId,
+				'known-1',
+				0,
+				0,
+				null,
+				0,
+				+today,
+				'production',
+			)
+			add.run(
+				'zero-today',
+				1,
+				workId,
+				'fixture-zero',
+				0,
+				0,
+				0,
+				0,
+				+today,
+				'chat',
+			)
+			add.run(
+				'missing-today',
+				0,
+				workId,
+				'fixture-missing',
+				0,
+				0,
+				null,
+				0,
+				+today,
+				'bulletin',
+			)
 			add.run(
 				'missing-yesterday',
 				0,
@@ -470,9 +575,15 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 				'fixture-missing',
 				0,
 				0,
+				null,
 				0,
 				+yesterday,
+				'story',
 			)
+			db.exec(`UPDATE usage SET origin = 'sample', connection = '青空 / 文字'
+				WHERE request_key = 'known-1';
+				UPDATE usage SET connection = 'Acme / East / 文字'
+				WHERE request_key = 'one-known-missing'`)
 		}
 		await page.getByRole('link', { name: '用量' }).click()
 		const usage = page.getByTestId('usage')
@@ -483,17 +594,32 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 		await kpis.getByRole('button', { name: /总输入 Token/ }).click()
 		await expect(kpis.locator('strong')).toHaveText([
 			'9',
-			'55',
-			'15',
+			'100,000,000',
+			'15,000,000',
+			'45,000,000',
 			'10',
 			'0',
 		])
 		await expect(usage).toContainText('次请求没有返回 Token 数')
+		await expect(kpis).toContainText('占总输入 15%')
+		await usage.getByRole('tab', { name: '来源', exact: true }).click()
+		for (const origin of ['作品制作', '对话', '制片主动播报', '故事互动'])
+			await expect(table).toContainText(origin)
+		await shot('usage-origins')
+		const detail = page.getByTestId('usage-requests')
+		const dispatches = detail.getByRole('article')
+		await table.getByRole('row').filter({ hasText: '编剧试写' }).press('Enter')
+		await expect(dispatches).toHaveCount(1)
+		await expect(dispatches).toContainText('青空 · known-1')
+		await page.keyboard.press('Escape')
+		await expect(detail).toHaveCount(0)
+		await usage.getByRole('tab', { name: '模型', exact: true }).click()
 		const row = (name: string) =>
 			table.getByRole('row').filter({ hasText: name })
 		await expect(row('fixture-missing').getByRole('cell')).toHaveText([
 			'fixture-missing',
 			'2',
+			'未报告',
 			'未报告',
 			'未报告',
 			'未报告',
@@ -506,15 +632,43 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 			'0',
 			'0',
 			'0',
+			'0',
 		])
 		await expect(row('known-1').getByRole('cell')).toHaveText([
 			'known-1',
 			'2',
-			'11',
-			'3',
+			'20,000,000',
+			'3,000,000',
+			'9,000,000',
 			'2',
 			'0',
 		])
+		await row('known-1').press('Enter')
+		await expect(dispatches).toHaveCount(2)
+		const sample = dispatches.filter({ hasText: '青空 · known-1' })
+		await expect(sample).toContainText('编剧试写')
+		await expect(sample).toContainText('缓存写入 9,000,000')
+		const production = dispatches.filter({
+			hasText: 'Acme / East / 文字 · known-1',
+		})
+		await expect(production).toContainText('作品制作')
+		await expect(production).toContainText('未报告')
+		await expect(production).not.toContainText('输出 Token 0')
+		const requestList = detail.getByRole('region', { name: '请求明细' })
+		await expect(requestList).toBeFocused()
+		await page.keyboard.press('Tab')
+		await expect(detail.getByRole('button', { name: '关闭' })).toBeFocused()
+		await page.keyboard.press('Shift+Tab')
+		await expect(detail.getByRole('button', { name: '关闭' })).toBeFocused()
+		await shot('usage-model-requests')
+		await page.keyboard.press('Escape')
+		await expect(row('known-1')).toBeFocused()
+		await row('fixture-zero').press('Space')
+		await expect(dispatches).toHaveCount(1)
+		await expect(dispatches).toContainText('供应商未记录 · fixture-zero')
+		await expect(dispatches).toContainText('输出 Token 0')
+		await page.keyboard.press('Escape')
+		await expect(detail).toHaveCount(0)
 		const days = chart.getByRole('button')
 		await expect(days.nth(5)).toHaveAccessibleName(/其他 未报告$/)
 		await expect(days.last()).toHaveAccessibleName(/其他 0$/)
@@ -532,12 +686,35 @@ test('未报告与真零：总计、模型明细和合并柱位不混淆', async
 			'未报告',
 			'未报告',
 			'未报告',
+			'未报告',
 			'0',
 		])
 		await expect(days.last()).toHaveAccessibleName(/fixture-missing 未报告$/)
 		await expect(days.first()).toHaveAccessibleName(/fixture-missing 0$/)
 		await models.selectOption('fixture-zero')
-		await expect(kpis.locator('strong')).toHaveText(['1', '0', '0', '0', '0'])
+		await expect(kpis.locator('strong')).toHaveText([
+			'1',
+			'0',
+			'0',
+			'0',
+			'0',
+			'0',
+		])
 		await expect(days.last()).toHaveAccessibleName(/fixture-zero 0$/)
+		await expect(kpis).not.toContainText('占总输入')
+		await models.selectOption('untracked')
+		await usage.getByRole('tab', { name: '近 14 天', exact: true }).click()
+		await usage.getByRole('tab', { name: '来源', exact: true }).click()
+		await expect(row('来源未记录').getByRole('cell')).toHaveText([
+			'来源未记录',
+			'1',
+			'11',
+			'3',
+			'未报告',
+			'2',
+			'0',
+		])
+		await expect(usage).toContainText('1 次请求未记录缓存写入')
+		await expect(kpis).not.toContainText('占总输入')
 	})
 })

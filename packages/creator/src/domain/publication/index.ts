@@ -5,36 +5,56 @@ import {
 	type AssetRegistry,
 	type Chapter,
 	type ChapterRef,
+	type MusicTrack,
 	projectFiles,
 	type WorkSettings,
 } from '@novelive/format/model'
 import {
 	compileScript,
 	formatScript,
+	isAudioAction,
 	parseScript,
 	type Scene,
+	sceneAudio,
 	withExtraSpeakers,
 } from '@novelive/format/script'
 import type { Publication } from '../../contract/publication'
 import {
 	contentRefForBytes,
+	generatePlaceholderWebp,
 	plannedAssetName,
 	resolveInheritedAssetRegistry,
 	workAssetLabel,
 } from '../assets'
 import { resolveInheritedBible } from '../bible'
+import { readMusicCatalogue, readPublishedMusic, workMusicPath } from '../music'
 import {
+	type ChapterStatus,
 	chapterResourceLockKey,
 	commitDomainWrite,
 	type DomainProject,
 	DomainProjectError,
 	withResourceLock,
 } from '../project'
-import { replaceSceneRefs, sceneRefs, type Use } from './refs'
+import { nameplateRules, normalizeNameplates } from './nameplates'
+import {
+	compiledSceneRefs,
+	replaceSceneRefs,
+	sceneRefs,
+	type Use,
+} from './refs'
 
-export { referencedChapters, replaceSceneRefs, sceneRefs } from './refs'
+export { nameplateRules, normalizeNameplates } from './nameplates'
+export {
+	advanceSceneRefs,
+	compiledSceneRefs,
+	referencedChapters,
+	replaceSceneRefs,
+	sceneRefs,
+} from './refs'
 
 export type FrozenChapter = {
+	music?: MusicTrack[]
 	chapter: Chapter
 	script: string
 	speakers: string[]
@@ -44,6 +64,11 @@ export type FrozenChapter = {
 type FrozenAsset = AssetRegistry['entries'][number] & {
 	contentId: string
 	revision: number
+}
+export type ChapterSnapshot = {
+	publication: Publication
+	scene: FrozenChapter
+	assets: FrozenAsset[]
 }
 export function snapshot(db: DatabaseSync, workId: string, chapterId: string) {
 	const row = db
@@ -90,22 +115,24 @@ function structural(scenes: Scene[]) {
 		),
 	}))
 }
+function isStaging(line: Scene['lines'][number]) {
+	return line.type === 'action' && !isAudioAction(line)
+}
 // 删掉带演出的句子是创作者的意思；新句子或原本带演出的句子没了演出，才算丢。
 function lostStaging(scene: Scene, previous?: Scene) {
-	if (!previous || scene.lines.some((line) => line.type === 'action'))
-		return false
+	if (!previous || scene.lines.some(isStaging)) return false
 	const staged = new Map<string | undefined, boolean>()
 	let cue = false
 	for (const line of previous.lines) {
 		if (line.type === 'action') {
-			cue = true
+			if (isStaging(line)) cue = true
 			continue
 		}
 		staged.set(line.id, cue)
 		cue = false
 	}
 	return (
-		previous.lines.some((line) => line.type === 'action') &&
+		previous.lines.some(isStaging) &&
 		scene.lines.some(
 			(line) => line.type !== 'action' && staged.get(line.id) !== false,
 		)
@@ -147,7 +174,92 @@ function projection(
 		)
 }
 type Policy = 'inspect' | 'production' | 'text' | 'draft' | 'asset'
+
+// 导演登记的待绘图还不在素材文件里。只给发布快照补图，不动原图、候选和绘制任务。
+function pendingPictures(
+	db: DatabaseSync,
+	workId: string,
+	registry: AssetRegistry,
+	policy: Policy,
+	previous?: Publication,
+) {
+	const entries = new Map(registry.entries.map((entry) => [entry.id, entry]))
+	const pending = new Set<string>()
+	if (policy !== 'production' && !previous?.placeholderIds.length)
+		return { entries, pending }
+	// 已经交给创作者处理的失败、审核和未决请求不能用自动占位绕过。
+	const rows = db
+		.prepare(`SELECT asset_id,kind,file_path FROM asset a
+			WHERE work_id=? AND status='pending' AND current_content_json IS NULL
+			AND kind IN ('character','expression','location','variant','cg')
+			AND NOT EXISTS (SELECT 1 FROM asset_attempt t WHERE t.work_id=a.work_id
+				AND t.asset_id=a.asset_id AND t.status<>'superseded')`)
+		.all(workId)
+	for (const row of rows) {
+		const id = String(row.asset_id)
+		if (policy !== 'production' && !previous?.placeholderIds.includes(id))
+			continue
+		const entry = entries.get(id)
+		if (entry && (entry.status !== 'pending' || entry.type !== row.kind))
+			continue
+		if (!entry)
+			entries.set(id, {
+				id,
+				type: row.kind as FrozenAsset['type'],
+				path: String(row.file_path),
+				status: 'pending',
+				aliases: [],
+			})
+		pending.add(id)
+	}
+	return { entries, pending }
+}
+
+const placeholderImages = new Map<'character' | 'location', Buffer>()
+async function placeholderBytes(type: FrozenAsset['type']) {
+	const kind =
+		type === 'character' || type === 'expression' ? 'character' : 'location'
+	let bytes = placeholderImages.get(kind)
+	if (!bytes) {
+		bytes = await generatePlaceholderWebp(kind)
+		placeholderImages.set(kind, bytes)
+	}
+	return bytes
+}
+
 export type PublishedChapter = Publication & { publicationId: string }
+
+export function recordPublication(
+	db: DatabaseSync,
+	{ workId, chapterId }: ChapterRef,
+	publication: PublishedChapter,
+	scene: FrozenChapter,
+	assets: FrozenAsset[],
+	status?: ChapterStatus,
+) {
+	db.prepare(
+		`INSERT INTO chapter_publication(publication_id,work_id,chapter_id,chapter_revision,scene_refs,asset_refs,placeholder_ids,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+	).run(
+		publication.publicationId,
+		workId,
+		chapterId,
+		publication.chapterRevision,
+		JSON.stringify(scene),
+		JSON.stringify(assets),
+		JSON.stringify(publication.placeholderIds),
+		Date.now(),
+	)
+	db.prepare(
+		'UPDATE chapter SET publication_id=?,published=1,status=coalesce(?,status),updated_at=? WHERE work_id=? AND chapter_id=?',
+	).run(
+		publication.publicationId,
+		status ?? null,
+		Date.now(),
+		workId,
+		chapterId,
+	)
+}
+
 type PublishResult =
 	| { changed: false; publication: Publication; problem?: string }
 	| { changed: true; publication: PublishedChapter }
@@ -161,7 +273,11 @@ export async function publishChapter(
 	const { volumeId, workId, chapterId } = ref
 	return withResourceLock(
 		project,
-		[chapterResourceLockKey(workId, chapterId), `asset-registry:${workId}`],
+		[
+			chapterResourceLockKey(workId, chapterId),
+			`asset-registry:${workId}`,
+			`music:${workId}`,
+		],
 		async () => {
 			signal?.throwIfAborted()
 			const row = project.store.getChapter(workId, chapterId)
@@ -205,7 +321,8 @@ export async function publishChapter(
 					),
 				),
 			)
-			const parsed = parseScript(sources.join('\n\n'), { customMarks: marks })
+			const source = sources.join('\n\n')
+			const parsed = parseScript(source, { customMarks: marks })
 			if (
 				parsed.diagnostics.some((d) => d.code.startsWith('E_')) ||
 				parsed.scenes.length !== chapter.sceneIds.length
@@ -228,27 +345,45 @@ export async function publishChapter(
 					.all(workId)
 					.map((x) => String(x.asset_id)),
 			)
+			const { entries, pending } = pendingPictures(
+				db,
+				workId,
+				registry,
+				policy,
+				old,
+			)
+			for (const id of pending)
+				if (entries.get(id)?.type === 'cg') undrawn.add(id)
 			const held: Use[] = []
 			const scenes = parsed.scenes.map((scene, i) => ({
 				...scene,
 				lines: scene.lines.filter((line) => {
 					if (line.type !== 'action') return true
 					const assetId = String(line.args.asset)
-					if (line.name === 'fg') return !skipped.has(assetId)
-					if (line.name !== 'cg' || !undrawn.has(assetId)) return true
+					if (line.name === 'fg') {
+						if (skipped.has(assetId)) return false
+						if (!pending.has(assetId)) return true
+					} else if (line.name !== 'cg' || !undrawn.has(assetId)) return true
 					held.push({
 						assetId,
 						sceneId: chapter.sceneIds[i],
-						usage: 'cg',
+						usage: line.name,
 						required: false,
 					})
 					return false
 				}),
 			}))
-			const script =
-				skipped.size || held.length
-					? formatScript(scenes)
-					: sources.join('\n\n')
+			const filtered =
+				skipped.size || held.length ? formatScript(scenes) : source
+			const names = nameplateRules(project, workId, bible)
+			const script = normalizeNameplates(
+				filtered,
+				filtered === source
+					? scenes
+					: parseScript(filtered, { customMarks: marks }).scenes,
+				names.rules,
+				row.seq,
+			)
 			let textOnly = false
 			if (policy === 'text' || policy === 'draft') {
 				if (!current) return unchanged()
@@ -279,46 +414,76 @@ export async function publishChapter(
 					return unchanged()
 			}
 			const speakerNames = withExtraSpeakers(
-				Object.fromEntries(bible.character.map((c) => [c.id, c.name])),
+				names.speakerNames(chapterId),
 				scenes,
 				(id) => plannedAssetName(project, workId, id),
 			)
 			const speakers = Object.keys(speakerNames)
+			const catalogue = scenes.some((scene) => sceneAudio(scene)?.music)
+				? await readMusicCatalogue(project, volumeId, workId)
+				: []
 			const compiled = compileScript(script, {
+				musicIds: new Set(catalogue.map((track) => track.id)),
 				paragraphIds: chapter.paragraphIds,
 				sceneIds: chapter.sceneIds,
-				assets: registry.entries,
+				assets: pending.size ? [...entries.values()] : registry.entries,
 				speakers,
 				customMarks: marks,
 			})
+			const music: MusicTrack[] = []
+			let musicProblem: string | undefined
+			if (compiled.ok && catalogue.length) {
+				const referenced = new Set(compiled.scenes.map((s) => s.audio?.music))
+				for (const track of catalogue) {
+					if (!referenced.has(track.id)) continue
+					const path = workMusicPath(volumeId, workId, track)
+					if (!(await readPublishedMusic(project, path, track))) {
+						musicProblem = `配乐「${track.title}」缺失或损坏，请重新导入。`
+						break
+					}
+					music.push(track)
+				}
+			}
 			const uses: Use[] = compiled.ok
 				? compiled.scenes.flatMap((scene, i) =>
-						scene.beats.flatMap((beat) =>
-							beat.actions.flatMap((action) =>
-								action.assets.map((a) => ({
-									assetId: a.id,
-									sceneId: chapter.sceneIds[i],
-									usage: action.name,
-									required: action.name !== 'fg',
-								})),
-							),
-						),
+						compiledSceneRefs(scene, chapter.sceneIds[i]),
 					)
 				: scenes.flatMap((scene, i) => sceneRefs(scene, chapter.sceneIds[i]))
-			const entries = new Map(registry.entries.map((e) => [e.id, e]))
 			const files = new Map<string, Uint8Array>()
 			const assets: FrozenAsset[] = []
-			const placeholderIds = [...new Set(held.map((use) => use.assetId))]
+			const placeholders = new Set(held.map((use) => use.assetId))
 			for (const assetId of new Set(uses.map((u) => u.assetId))) {
 				const entry = entries.get(assetId)
 				const asset = project.store.getAsset(workId, assetId)
+				if (entry && pending.has(assetId)) {
+					if (policy === 'inspect') {
+						const frozen = current?.assets.find((a) => a.id === assetId)
+						if (!frozen || !(await project.exists(frozen.path)))
+							missing.add(assetId)
+						continue
+					}
+					const bytes = await placeholderBytes(entry.type)
+					const { contentId } = contentRefForBytes(entry.path, bytes)
+					const path = `volumes/${volumeId}/works/${workId}/published/${contentId}.webp`
+					if (!files.has(path) && !(await project.exists(path)))
+						files.set(path, bytes)
+					placeholders.add(assetId)
+					assets.push({
+						...entry,
+						status: 'placeholder',
+						path,
+						contentId,
+						revision: asset?.revision ?? 0,
+					})
+					continue
+				}
 				const marker = db
 					.prepare(
 						'SELECT placeholder_ref FROM asset WHERE work_id=? AND asset_id=?',
 					)
 					.get(workId, assetId)?.placeholder_ref
 				if (
-					!entry ||
+					!entry?.path.endsWith('.webp') ||
 					entry.status === 'pending' ||
 					(asset && (!asset.currentContent || asset.status === 'stale')) ||
 					!(await project.exists(entry.path))
@@ -347,7 +512,7 @@ export async function publishChapter(
 					missing.add(assetId)
 					continue
 				}
-				if (placeholder) placeholderIds.push(assetId)
+				if (placeholder) placeholders.add(assetId)
 				const path = `volumes/${volumeId}/works/${workId}/published/${contentId}.webp`
 				if (policy !== 'inspect' && !(await project.exists(path)))
 					files.set(path, bytes)
@@ -362,6 +527,7 @@ export async function publishChapter(
 			if (policy === 'inspect') return unchanged()
 			if (
 				!compiled.ok ||
+				musicProblem ||
 				!compiled.scenes.some((s) => s.beats.some((b) => b.line)) ||
 				missing.size
 			) {
@@ -380,14 +546,16 @@ export async function publishChapter(
 					: error
 						? `剧本第 ${error.line} 行：${error.message.replace(/。$/, '')}`
 						: '剧本没有正文'
-				return { ...unchanged(), problem }
+				return { ...unchanged(), problem: musicProblem ?? problem }
 			}
 			if (policy === 'draft' || (policy === 'text' && !textOnly)) {
 				// 画面齐全的改稿直接上线；这一章还有在途制作或用到的图正在重画时，等它们一起交付。
 				const frozen = textOnly && isDeepStrictEqual(assets, current?.assets)
 				if (hasDownstream(db, ref, frozen ? [] : assets)) return unchanged()
 			}
+			const placeholderIds = [...placeholders]
 			const scene: FrozenChapter = {
+				...(music.length ? { music } : {}),
 				chapter,
 				script,
 				speakers,
@@ -398,6 +566,7 @@ export async function publishChapter(
 				current &&
 				old?.chapterRevision === revision &&
 				isDeepStrictEqual(scene, current.scene) &&
+				isDeepStrictEqual(placeholderIds, old.placeholderIds) &&
 				isDeepStrictEqual(assets, current.assets)
 			)
 				return unchanged()
@@ -424,23 +593,12 @@ export async function publishChapter(
 							'conflict',
 							'章节已更新，保留当前可玩发布。',
 						)
-					db.prepare(
-						`INSERT INTO chapter_publication(publication_id,work_id,chapter_id,chapter_revision,scene_refs,asset_refs,placeholder_ids,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-					).run(
-						publicationId,
-						workId,
-						chapterId,
-						revision,
-						JSON.stringify(scene),
-						JSON.stringify(assets),
-						JSON.stringify(placeholderIds),
-						Date.now(),
-					)
-					projection(project, ref, revision, [...uses, ...held])
-					db.prepare(
-						'UPDATE chapter SET publication_id=?,published=1,status=?,updated_at=? WHERE work_id=? AND chapter_id=?',
-					).run(
-						publicationId,
+					recordPublication(
+						db,
+						ref,
+						publication,
+						scene,
+						assets,
 						placeholderIds.length ||
 							db
 								.prepare(
@@ -449,10 +607,8 @@ export async function publishChapter(
 								.get(workId, chapterId)
 							? 'needs_attention'
 							: 'published',
-						Date.now(),
-						workId,
-						chapterId,
 					)
+					projection(project, ref, revision, [...uses, ...held])
 					return { changed: true, publication }
 				},
 			})

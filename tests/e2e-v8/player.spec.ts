@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { installedProgressKey } from '@novelive/creator/contract'
+import { emptyStage } from '@novelive/format/playback'
 import { expect, type Page, test } from '@playwright/test'
 import { packageProgressId } from '../../apps/desktop/src/save-data/package-writes'
-import { emptyStage } from '../../packages/player/src/stage/state'
 import { hotPlayback } from './support/hot-playback'
+import { withLibrary } from './support/library-window'
 import { pictureServer } from './support/pictures'
 import {
 	openFollowingProjectChapter,
@@ -14,8 +15,28 @@ import {
 	openPlaytest,
 	publishProjectThroughGate,
 } from './support/player-paths'
-import { callCreator, installV8Work, publishV8Chapter } from './support/project'
+import {
+	callCreator,
+	createV8Project,
+	installV8Work,
+	publishV8Chapter,
+} from './support/project'
 import { onStudio } from './support/studio'
+
+async function slotLayout(page: Page) {
+	return page.locator('.play-save-grid').evaluate((grid) => {
+		const { top, height } = grid.getBoundingClientRect()
+		const frames = grid.querySelectorAll('.play-new-save, .play-save-thumb')
+		return {
+			top,
+			height,
+			frames: Array.from(frames, (frame) => {
+				const { x, y, width, height } = frame.getBoundingClientRect()
+				return { x, y, width, height }
+			}),
+		}
+	})
+}
 
 async function checkSlots(page: Page) {
 	const slots = page.locator('.play-save-slot')
@@ -36,13 +57,94 @@ async function checkSlots(page: Page) {
 	).toHaveCount(0)
 }
 
+test('从目录首章读完后进入故事，返回末句；未绑定工程只播放不入库', async () => {
+	test.setTimeout(300_000)
+	await withLibrary(async ({ page, root, pick, shot }) => {
+		const { workId, projectDir } = await createV8Project(page, root)
+		await publishV8Chapter(page, workId)
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		await button('雾港夜色').first().click()
+		await page
+			.getByTestId('shell-current-work')
+			.getByRole('link', { name: /作品页/ })
+			.click()
+		await page.getByRole('button', { name: /^游玩「第一章/ }).click()
+		const player = page.locator('.nl-player')
+		await expect(player).toHaveAttribute('data-chapter-id', 'ch0001')
+		await button('自动').click()
+		const next = button('下一章已就绪，点击开始')
+		await expect(next).toBeVisible({ timeout: 45_000 })
+		await next.click()
+		await expect(player).toHaveAttribute('data-chapter-id', 'ch0002')
+		const ending = page.getByRole('heading', { name: '全书完' })
+		await expect(ending).toBeVisible({ timeout: 45_000 })
+		const line = page.locator('.nl-text-display')
+		await expect(line).toBeVisible()
+		const last = await line.textContent()
+		if (!last) throw new Error('末句丢失')
+		await expect(button('进入故事')).toBeVisible()
+		await shot('player-complete-story')
+		const resume = async () => {
+			await expect(player).toHaveAttribute('data-chapter-id', 'ch0002')
+			await expect(player).toHaveAttribute('data-mode', 'main')
+			await expect(line).toHaveText(last)
+			await expect(page.locator('.nl-player-text')).toHaveAttribute(
+				'data-text-finished',
+				'true',
+			)
+		}
+		const finish = async () => {
+			await expect(page.getByRole('dialog')).toHaveCount(0)
+			await expect(page.locator('.nl-player-stage')).toHaveAttribute(
+				'aria-busy',
+				'false',
+			)
+			await page.locator('.nl-player-stage canvas').click()
+			await expect(ending).toBeVisible()
+		}
+		await button('进入故事').click()
+		await expect(page.getByRole('radio', { name: '自己写一个' })).toBeVisible()
+		await button('返回').click()
+		await resume()
+		// 目录在章末前被外部移动，不会发出书库变更事件。菜单中过去读到的书名不代表仍可打开。
+		await button('菜单').click()
+		await expect(page.getByRole('dialog')).toContainText('雾港夜色')
+		await button('返回游戏').click()
+		const moved = join(root, '移走的工程')
+		await rename(projectDir, moved)
+		await finish()
+		expect(
+			(await callCreator(page, 'library.list', {})).unreadable,
+		).toContainEqual(expect.objectContaining({ workId }))
+		await expect(button('进入故事')).toHaveCount(0)
+		await rename(moved, projectDir)
+		await button('菜单').click()
+		await button('返回游戏').click()
+		await expect(button('进入故事')).toBeVisible()
+		await callCreator(page, 'library.remove', { workId })
+		await expect(button('进入故事')).toHaveCount(0)
+		await page.reload()
+		await pick([projectDir], () => button('打开本地工程').click())
+		await resume()
+		await finish()
+		await expect(button('进入故事')).toHaveCount(0)
+		await expect(button('重新播放')).toBeVisible()
+		await button('回到书库').click()
+		await expect(page.getByTestId('library-page')).toBeVisible()
+		expect(
+			(await callCreator(page, 'library.list', {})).works,
+		).not.toContainEqual(expect.objectContaining({ workId }))
+	})
+})
+
 test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 	test.setTimeout(300000)
 	const info = test.info()
 
 	await onStudio(
 		info,
-		async (page, fixture, shot) => {
+		async (page, fixture, shot, resize) => {
 			page.setDefaultTimeout(20000)
 			const button = (name: string) =>
 				page.getByRole('button', { name, exact: true })
@@ -85,6 +187,21 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(history.last()).toContainText('你终于来了')
 			await shot('player-history')
 			await page.keyboard.press('Escape')
+			const narrowSlots = async (saved: boolean) => {
+				const { width, height } = await page.evaluate(() => ({
+					width: innerWidth,
+					height: innerHeight,
+				}))
+				await button('存读档').click()
+				await resize(640, 1080)
+				expect(await page.evaluate(() => innerWidth)).toBe(640)
+				await expect(button(saved ? '快速读档' : '快速存档')).toBeVisible()
+				const slots = await slotLayout(page)
+				await resize(width, height)
+				await button('返回游戏').click()
+				return slots
+			}
+			const beforeQuickSave = await narrowSlots(false)
 			await button('快存').click()
 			await expect
 				.poll(async () =>
@@ -94,6 +211,7 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(
 				page.getByRole('status').filter({ hasText: '存档成功' }),
 			).toBeVisible()
+			expect(await narrowSlots(true)).toEqual(beforeQuickSave)
 			await button('快读').click()
 			await expect(
 				page.getByRole('status').filter({ hasText: '读档完成' }),
@@ -103,6 +221,11 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(page.getByAltText('快速存档缩略图')).toBeVisible()
 			await expect(button('返回游戏')).toBeFocused()
 			const sixth = button('存入存档 6')
+			await expect(sixth).toHaveText('存档 6')
+			const empty = await slotLayout(page)
+			expect(empty.frames).toHaveLength(6)
+			for (const { width, height } of empty.frames)
+				expect(width / height).toBeCloseTo(16 / 9, 2)
 			await sixth.click()
 			await expect
 				.poll(async () =>
@@ -113,8 +236,42 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 				.toBe(true)
 			await button('存读档').click()
 			await expect(page.getByAltText('存档 6 缩略图')).toBeVisible()
+			expect(await slotLayout(page)).toEqual(empty)
+			const manual = page.locator('.play-save-slot').last()
+			await expect(manual.locator('.play-save-title')).toHaveText(/^你终于来了/)
+			await expect(manual.locator('.play-save-meta')).toContainText(
+				'存档 6 · 第 1 章',
+			)
+			const read = manual.getByRole('button', { name: '读取', exact: true })
+			const overwrite = manual.getByRole('button', { name: '覆盖保存' })
+			await expect(read).toBeInViewport({ ratio: 1 })
+			await expect(overwrite).toBeInViewport({ ratio: 1 })
 			await shot('player-saves', undefined, () => checkSlots(page))
-			await button('读取存档 6').press('Delete')
+			await overwrite.press('Tab')
+			const rename = manual.getByRole('button', { name: '重命名存档' })
+			await expect(rename).toBeFocused()
+			await expect(rename).toHaveCSS('opacity', '1')
+			await rename.press('Tab')
+			await expect(
+				manual.getByRole('button', { name: '删除存档' }),
+			).toBeFocused()
+			const previousSize = await page.evaluate(() => ({
+				width: innerWidth,
+				height: innerHeight,
+			}))
+			await resize(1280, 720)
+			await checkSlots(page)
+			const loadSixth = button('读取存档 6')
+			await loadSixth.press('Delete')
+			const prompt = page.getByTestId('delete-slot')
+			await expect(prompt).toContainText('删除「存档 6」？')
+			await expect(prompt).toBeInViewport({ ratio: 1 })
+			await expect(prompt.getByRole('button', { name: '取消' })).toBeFocused()
+			await page.keyboard.press('Escape')
+			await expect(prompt).toBeHidden()
+			await expect(loadSixth).toBeFocused()
+			await resize(previousSize.width, previousSize.height)
+			await page.keyboard.press('Delete')
 			await page
 				.getByTestId('delete-slot')
 				.getByRole('button', { name: '删除', exact: true })
@@ -122,7 +279,12 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect
 				.poll(async () => (await saved())?.saves.map(({ slot }) => slot))
 				.toEqual([{ kind: 'quick' }])
+			const currentPage = page
+				.getByRole('navigation', { name: '存档分页' })
+				.getByRole('button', { name: '1', exact: true })
+			await expect(currentPage).toBeFocused()
 			await expect(button('重命名存档')).toHaveCount(1)
+			await page.locator('.play-quicksave-strip').hover()
 			await button('重命名存档').click()
 			const nickname = page.getByLabel('存档名称')
 			await nickname.fill('灯下')
@@ -134,7 +296,14 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 				)
 				.toBe('灯下')
 
-			for (let index = 0; index < 10; index++) await button('下一页').click()
+			await expect(
+				page.locator('.play-quicksave-strip .play-save-title'),
+			).toHaveText('灯下')
+			const firstPage = await slotLayout(page)
+			await button('下一页').press('Enter')
+			await expect(button('存入存档 7')).toHaveText('存档 7')
+			expect(await slotLayout(page)).toEqual(firstPage)
+			for (let index = 1; index < 10; index++) await button('下一页').click()
 			await button('存入存档 61').click()
 			await expect
 				.poll(async () =>
@@ -146,6 +315,7 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await button('存读档').click()
 			await expect(page.locator('.play-quicksave-strip')).toContainText('灯下')
 			await button('快速读档').press('Delete')
+			await expect(prompt).toContainText('删除「快速存档」？')
 			await page
 				.getByTestId('delete-slot')
 				.getByRole('button', { name: '删除', exact: true })
@@ -153,8 +323,19 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect
 				.poll(async () => (await saved())?.saves.map((s) => s.slot))
 				.toEqual([{ kind: 'manual', slot: 61 }])
+			await expect(prompt).toBeHidden()
+			await expect(button('快速读档')).toHaveCount(0)
+			await expect(currentPage).toBeFocused()
 			await page.keyboard.press('Escape')
 			await button('设置').click()
+			const lighting = page.getByRole('switch', { name: '角色光照' })
+			await expect(lighting).toBeChecked()
+			await lighting.press('Space')
+			await expect(lighting).not.toBeChecked()
+			await expect(page.locator('.play-player-surface')).toHaveAttribute(
+				'data-character-lighting',
+				'false',
+			)
 			await page
 				.getByRole('slider', { name: '自动播放倍率' })
 				.press('ArrowRight')
@@ -173,7 +354,18 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			const alpha = Number(await opacity.inputValue())
 			await font.press('ArrowRight')
 			await opacity.press('ArrowLeft')
+			const reading = page.getByRole('tablist', { name: '本作阅读风格' })
+			await reading.getByRole('tab', { name: '墨青' }).click()
+			await expect(button('预览标题')).toBeEnabled()
+			await shot('player-reading-options', button('预览标题'))
+			await button('预览标题').press('Enter')
+			await expect(button('返回游玩设置')).toBeFocused()
+			await page.keyboard.press('PageDown')
+			await page.keyboard.press('Space')
+			await expect(button('预览标题')).toBeFocused()
+			await expect(player).toHaveAttribute('data-sentence-id', '0002')
 			await page.getByRole('tab', { name: '浅色纸笺' }).click()
+			await expect(reading).toHaveCount(0)
 			await expect
 				.poll(async () => {
 					const cfg = await callCreator(page, 'config.get', {})
@@ -184,6 +376,7 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 					fontSize: size + 1,
 					dialogueOpacity: Math.round((alpha - 0.05) * 100) / 100,
 					dialogueStyle: 'paper',
+					characterLighting: false,
 				})
 			await shot('player-options')
 			await button('进入全屏').click()
@@ -214,6 +407,22 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await page.keyboard.press('Escape')
 			await button('返回作品页').click()
 			await openPlaytest(page)
+			await expect(player).toHaveAttribute('data-sentence-id', '0001')
+			await expect(button('返回游玩设置')).toHaveCount(0)
+			await button('设置').click()
+			await page.getByRole('tab', { name: '柔边通栏' }).click()
+			await expect(reading.getByRole('tab', { name: '墨青' })).toHaveAttribute(
+				'aria-selected',
+				'true',
+			)
+			await button('返回游戏').click()
+			await expect(stage.locator('.nl-player-text')).toHaveCSS(
+				'font-family',
+				/Noto Serif/,
+			)
+			await button('设置').click()
+			await page.getByRole('tab', { name: '浅色纸笺' }).click()
+			await button('返回游戏').click()
 			await secondLine()
 			const rect = await stage.boundingBox()
 			await button('问制作组').click()
@@ -275,6 +484,10 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(player).toHaveAttribute('data-sentence-id', '0002')
 			await openFollowingProjectChapter(page, fixture.workId, shot)
 			await shot('player-hover', undefined, async () => {
+				await expect(player.locator('.play-player-surface')).toHaveAttribute(
+					'data-dialogue-style',
+					'paper',
+				)
 				await expect(player).toHaveCSS('background-color', 'rgb(10, 14, 19)')
 				await button('问制作组').hover()
 				await expect(button('问制作组')).toHaveCSS(
@@ -310,6 +523,15 @@ test('S24 S25 · B15 · 首章试玩、后续章与安装作品', async () => {
 			await expect(player).toHaveAttribute('data-mode', 'reread')
 			expect((await saved())?.mainline?.chapterId).toBe('ch0002')
 			await openInstalledSecondChapter(page, fixture, shot)
+			await button('设置').click()
+			await page.getByRole('tab', { name: '柔边通栏' }).click()
+			await expect(reading.getByRole('tab', { name: '默认' })).toHaveAttribute(
+				'aria-selected',
+				'true',
+			)
+			await expect(button('预览标题')).toHaveCount(0)
+			await page.getByRole('tab', { name: '浅色纸笺' }).click()
+			await button('返回游戏').click()
 			await button('章节').click()
 			await expect(
 				directory.getByText('雾港夜色', { exact: true }),

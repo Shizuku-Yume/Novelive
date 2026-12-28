@@ -11,7 +11,12 @@ import { type ComponentType, createContext, useContext } from 'react'
 import { call } from './api'
 export type Target = Pick<
 	DraftContent,
-	'focus' | 'page' | 'decisionRef' | 'citations' | 'replyToEntryId'
+	| 'focus'
+	| 'page'
+	| 'decisionRef'
+	| 'citations'
+	| 'replyToEntryId'
+	| 'authority'
 > & {
 	workId: string
 	role: CrewRoleDto
@@ -23,6 +28,8 @@ export type Target = Pick<
 	proposalId?: string
 	batchId?: string
 	item?: CrewItem
+	/** 创作者从预览主动带来的帧；仅加入待发送草稿。 */
+	stageFrame?: string
 	playback?: { image?: string; speaker?: string; line?: string }
 }
 export type SessionLink = ComponentType<{

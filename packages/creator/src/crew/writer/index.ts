@@ -40,7 +40,9 @@ function blockDepth(b: WriterBlock) {
 
 export function composeWriting(
 	preset: WriterPreset,
-	draft: Pick<Sources, 'source' | 'bible' | 'context'>,
+	draft: Pick<Sources, 'source' | 'bible' | 'context'> & {
+		previousTail: string
+	},
 	notes: string,
 ) {
 	const { style, constraints } = preset.writerSettings
@@ -54,10 +56,12 @@ export function composeWriting(
 	}
 	const active = preset.blocks
 		.filter((b) => b.enabled)
-		.map((b) => ({
-			...b,
-			text: b.source === 'custom' ? b.content : sources[b.source],
-		}))
+		.map((b) => {
+			const text = b.source === 'custom' ? b.content : sources[b.source]
+			// 用户可以在多处放章尾，自动补的同场摘句只随第一块出现。
+			if (b.source === 'context') sources.context = draft.previousTail
+			return { ...b, text }
+		})
 		.filter((b) => b.text.trim())
 	const prefix = active
 		.filter((b) => b.position === 'system_start')

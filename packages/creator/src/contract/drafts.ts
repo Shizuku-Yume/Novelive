@@ -41,6 +41,7 @@ export const sessionCitationSchema = union([
 export type SessionCitation = Static<typeof sessionCitationSchema>
 
 export const messageContext = {
+	authority: opt(oneOf(['read_only', 'no_images', 'selected_lines'])),
 	focus: opt(nullable(messageFocusSchema)),
 	page: opt(routeSchema),
 	replyToEntryId: opt(nonEmptyId),

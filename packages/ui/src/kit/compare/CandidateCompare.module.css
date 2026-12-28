@@ -135,6 +135,31 @@
 	align-items: start;
 }
 
+/* 只比较一组时，按容器余高给标题、标签和间距留位，横图也始终并排。 */
+.grid[data-fit-pair] .card:only-child {
+	grid-column: 1 / -1;
+	padding: var(--space-3);
+	gap: var(--space-2);
+}
+
+.grid[data-fit-pair] .card:only-child .pair {
+	--pair-h: clamp(
+		var(--tile-strip-h),
+		100cqh -
+		2 *
+		(var(--control-h-sm) + var(--space-3) + var(--space-2)) -
+		var(--space-px-2),
+		var(--compare-image-h)
+	);
+	--pair-track: minmax(0, calc(var(--pair-h) * var(--ratio)));
+	grid-template-columns: repeat(2, var(--pair-track));
+	justify-content: center;
+}
+
+.grid[data-fit-pair] .card:only-child .pair:has(> :only-child) {
+	grid-template-columns: var(--pair-track);
+}
+
 .optionWrap {
 	position: relative;
 	display: flex;

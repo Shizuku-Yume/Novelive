@@ -1,6 +1,6 @@
 import { commandError, type StyleDto } from '@novelive/creator/contract'
 import { Eraser, Sparkles, Trash2, WandSparkles } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useJob } from '../../hooks/useJob'
 import {
@@ -28,10 +28,12 @@ export function useTrialDraft() {
 export function Trial({
 	style,
 	locked,
+	unsaved,
 	draft,
 }: {
 	style: StyleDto
 	locked: boolean
+	unsaved: boolean
 	draft: ReturnType<typeof useTrialDraft>
 }) {
 	const { t } = useTranslation('styles')
@@ -41,16 +43,40 @@ export function Trial({
 	const { prompt, ref } = content
 	const [characterDescription, describe] = draft.description
 	const disabled = busy || locked
+	const generate = useRef<HTMLButtonElement>(null)
 	const styleId = style.id
 	const request = {
 		styleId,
 		assetType,
 		characterDescription: characterDescription.trim() || undefined,
 	}
-	const [confirm, ask] = useState(false)
+	const [attempt, track] = useState<{
+		style: StyleDto
+		content: typeof content
+		assetType: Kind
+		characterDescription: string
+		interrupted: boolean
+	}>()
+	// 重发只授权原请求。等待回执期间改过草稿或刷新过画风，就丢弃这次授权。
+	if (
+		attempt &&
+		(unsaved ||
+			locked ||
+			attempt.style !== style ||
+			attempt.content !== content ||
+			attempt.assetType !== assetType ||
+			attempt.characterDescription !== characterDescription)
+	)
+		track(undefined)
 	const draw = (confirmResend = false) =>
 		void run(async () => {
-			ask(false)
+			track({
+				style,
+				content,
+				assetType,
+				characterDescription,
+				interrupted: false,
+			})
 			try {
 				await call('styleLibrary.drawTrial', {
 					...request,
@@ -58,13 +84,16 @@ export function Trial({
 					confirmResend,
 					characterReference: ref ? await imageFile(ref) : undefined,
 				})
+				track(undefined)
 			} catch (error) {
 				if (
 					!commandError.check(error) ||
 					error.code !== 'image_delivery_unknown'
-				)
+				) {
+					track(undefined)
 					throw error
-				ask(true)
+				}
+				track((current) => current && { ...current, interrupted: true })
 			}
 		})
 	const compose = (mode: 'polish' | 'suggest') =>
@@ -133,6 +162,11 @@ export function Trial({
 						}
 					/>
 				</KvRow>
+				{unsaved && (
+					<p role="status">
+						{t('画风描述有改动，请先保存描述再使用 AI 或生成试画。')}
+					</p>
+				)}
 				<div className={s.batch}>
 					<div className={s.inlineGroup}>
 						<Button
@@ -140,7 +174,7 @@ export function Trial({
 							icon={WandSparkles}
 							size="sm"
 							onClick={() => compose('polish')}
-							disabled={disabled || !prompt.trim()}
+							disabled={disabled || unsaved || !prompt.trim()}
 						>
 							{t('AI 润色')}
 						</Button>
@@ -149,15 +183,16 @@ export function Trial({
 							icon={Sparkles}
 							size="sm"
 							onClick={() => compose('suggest')}
-							disabled={disabled}
+							disabled={disabled || unsaved}
 						>
 							{ref ? t('根据图片写提示词') : t('AI 想一张')}
 						</Button>
 					</div>
 					<div>
 						<Button
+							ref={generate}
 							icon={WandSparkles}
-							disabled={disabled || !prompt.trim()}
+							disabled={disabled || unsaved || !prompt.trim()}
 							onClick={() => draw()}
 						>
 							{busy ? t('正在处理') : t('生成试画')}
@@ -165,15 +200,20 @@ export function Trial({
 					</div>
 				</div>
 			</div>
-			<ConfirmDialog
-				open={confirm}
-				title={t('重新发送这次试画？')}
-				message={t('未收到图片，服务商可能已经生成。再次发送可能重复计费。')}
-				confirmLabel={t('确认重发')}
-				busy={busy}
-				onCancel={() => ask(false)}
-				onConfirm={() => draw(true)}
-			/>
+			{attempt?.interrupted && (
+				<ConfirmDialog
+					open
+					title={t('重新发送这次试画？')}
+					message={t('未收到图片，服务商可能已经生成。再次发送可能重复计费。')}
+					confirmLabel={t('确认重发')}
+					busy={busy}
+					onCancel={() => {
+						track(undefined)
+						generate.current?.focus()
+					}}
+					onConfirm={() => draw(true)}
+				/>
+			)}
 			<div className={s.history}>
 				<h3>{t('试画结果')}</h3>
 				{!style.trials.length && (

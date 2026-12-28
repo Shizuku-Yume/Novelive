@@ -1,5 +1,5 @@
 export { AutoImageReview } from './AutoImageReview'
-export { configErrorLabel } from './labels'
+export { configErrorLabel, stepName } from './labels'
 export { Binding } from './Models'
 export { RolePrompt } from './Role'
 export { CreatorStatus, ThemeControl, useSettings } from './Settings'

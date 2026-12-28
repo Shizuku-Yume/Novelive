@@ -13,7 +13,7 @@ export const onCreatorReady = (listener: () => void) =>
 export const thumbnail = (path: string) => window.novelive.resourceUrl(path)
 export async function readBoard(workId: string) {
 	const input = { workId }
-	const [overview, series, flow, preflight, chapters, items] =
+	const [overview, series, flow, preflight, chapters, items, pictures] =
 		await Promise.all([
 			readRoles(workId),
 			call('crew.series', input),
@@ -21,6 +21,7 @@ export async function readBoard(workId: string) {
 			call('config.preflight', input),
 			call('crew.chapters', input),
 			call('crew.items', { workId, status: 'open' }),
+			call('crew.pictureForecast', input),
 		])
 	while (chapters.nextCursor) {
 		const page = await call('crew.chapters', {
@@ -46,6 +47,7 @@ export async function readBoard(workId: string) {
 		preflight,
 		rows: chapters.rows,
 		needs: items.items,
+		pictures,
 	}
 }
 export type Board = Awaited<ReturnType<typeof readBoard>>

@@ -43,6 +43,8 @@ export interface CandidateCompareProps {
 	onSelect: (itemId: string, optionId: string) => void
 	/** 'grid' 为多列对比网格（默认），'single' 为单卡通栏详情态 */
 	layout?: 'grid' | 'single'
+	/** 在有尺寸容器的有限空间里，让唯一一组对照占满网格并保留图下标签。 */
+	fitPair?: boolean
 	/** 开启后悬停/聚焦候选项浮现查看大图灯箱按钮 */
 	zoomable?: boolean
 	empty?: ReactNode
@@ -57,6 +59,7 @@ export function CandidateCompare({
 	items,
 	onSelect,
 	layout = 'grid',
+	fitPair = false,
 	zoomable = true,
 	empty,
 	className,
@@ -73,7 +76,10 @@ export function CandidateCompare({
 	}
 	return (
 		<div className={classes} data-testid={testId}>
-			<div className={layout === 'single' ? styles.single : styles.grid}>
+			<div
+				className={layout === 'single' ? styles.single : styles.grid}
+				data-fit-pair={fitPair || undefined}
+			>
 				{items.map((item) => (
 					<CompareCard
 						key={item.id}

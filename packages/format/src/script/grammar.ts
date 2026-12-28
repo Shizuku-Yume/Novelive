@@ -1,6 +1,14 @@
 import { assetPathId, cgId, idPattern } from '../model/metadata'
 
 export const slots = ['left', 'center', 'right'] as const
+export const ambientSounds = [
+	'rain',
+	'wind',
+	'crowd',
+	'fire',
+	'insects',
+] as const
+export type AmbientSound = (typeof ambientSounds)[number]
 const easings = [
 	'linear',
 	'ease',
@@ -32,6 +40,16 @@ export const builtInMarks = [
 	'glitch',
 	'hl',
 ] as const
+
+export type NarrationForm = 'letter' | 'signature' | 'announcement'
+
+// Only a whole-line wrapper has layout semantics. A registered {form} without
+// an argument remains an ordinary custom mark.
+export function readNarrationForm(text: string) {
+	const match =
+		/^\{form\s+(letter|signature|announcement)\}(.*)\{\/form\}$/.exec(text)
+	if (match) return { form: match[1] as NarrationForm, body: match[2] }
+}
 
 export type Value = string | number
 type Read = (token: string) => Value | undefined
@@ -82,6 +100,8 @@ const sceneTarget = choice(['stage', ...slots])
 const cg = matching(new RegExp(`^(?:${cgId}|none)$`))
 
 export const actions = {
+	sound: { required: [arg('preset', choice([...ambientSounds, 'none']))] },
+	music: { required: [arg('track', id)] },
 	bg: {
 		required: [arg('asset', typedAsset(2))],
 		optional: [transition('fade'), duration(0.4)],
@@ -100,6 +120,7 @@ export const actions = {
 		optional: [easing('ease-in-out'), duration(0.3)],
 	},
 	face: { required: [arg('asset', asset)], optional: [duration(0.2)] },
+	shadow: { required: [arg('target', id), arg('mode', choice(['on', 'off']))] },
 	costume: {
 		required: [arg('asset', typedAsset(2))],
 		optional: [duration(0.2)],

@@ -1,17 +1,30 @@
+import type { ProposedMarkDto } from '@novelive/creator/contract'
 import {
+	ArrowRightLeft,
 	Check,
 	ChevronDown,
+	type LucideIcon,
 	MessageCircle,
+	Play,
 	Plus,
 	Quote,
 	Settings2,
 	Trash2,
+	UserRound,
 	X,
 } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import {
+	type MouseEventHandler,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
 	Button,
+	Checkbox,
 	IconButton,
 	Popover,
 	SegmentedTabs,
@@ -21,16 +34,18 @@ import {
 	Textarea,
 	TextInput,
 } from '../../kit'
+import { useCueLabels } from './cueLabels'
+import type { DirectionSelection } from './Direction'
 import {
 	addMark,
 	allocate,
 	amend,
 	assetDisplayName,
 	assetUrl,
-	type CueLabels,
 	changeSpeaker,
 	type Editor,
 	formatCue,
+	formLabel,
 	type InlineMark,
 	inserted,
 	type Line,
@@ -38,48 +53,44 @@ import {
 	plain,
 	removeMark,
 	type Scene,
+	speakerLabel,
 	updatePlainText,
 } from './document'
 import s from './Script.module.css'
 
 type Range = { id: string; from: number; to: number; x: number; y: number }
 type Props = {
+	compact: boolean
 	editor: Editor
+	proposeMark?: (mark: ProposedMarkDto) => void
 	scene: Scene
 	scenes: Scene[]
 	change: (lines: Line[]) => void
 	focus: (line?: Line) => void
 	/** 预览里正放到的那一句。 */
 	playing?: string
+	direction?: DirectionSelection & { anchor?: string }
+	proposing?: boolean
+	direct?: (from?: string, to?: string, anchor?: string) => void
+	replay?: (id: string) => void
 	moveTo: (picked: Line[], target: Scene) => void
-	talk: (rows: Line[], quote: boolean, range?: Range) => void
+	talk: (rows: Line[], action: 'quote' | 'ask' | 'edit', range?: Range) => void
 }
 type Action = 'insert' | 'speaker' | 'batch' | 'move' | 'stage'
 
-function useCueLabels(): CueLabels {
-	const { t } = useTranslation('script')
-	return {
-		bg: t('背景'),
-		action: t('演出指令'),
-		hide: t('退场'),
-		wait: (sec) => t('停顿 {{sec}} 秒', { sec }),
-		picture: (n) => t('画面 {{n}}', { n }),
-		expression: (n) => t('表情 {{n}}', { n }),
-		slots: {
-			left: t('左侧'),
-			center: t('中央'),
-			right: t('右侧'),
-		},
-	}
-}
-
 export function Rows({
+	compact,
 	editor,
+	proposeMark,
 	scene,
 	scenes,
 	change,
 	focus,
 	playing,
+	direction,
+	proposing,
+	direct,
+	replay,
 	moveTo,
 	talk,
 }: Props) {
@@ -91,10 +102,32 @@ export function Rows({
 	const [expanded, expand] = useState<string>()
 	const [range, highlight] = useState<Range>()
 	const fields = useRef(new Map<string, HTMLTextAreaElement>())
+	const playingRow = useRef<HTMLDivElement>(null)
+	const selectedRow = useRef<HTMLDivElement>(null)
 	const anchorRef = useRef<HTMLElement | null>(null)
 	const last = useRef<string>('')
 	const current = lines.find((l) => l.id === id)
 	const picked = lines.filter((l) => selection.has(l.id))
+	const start = direction
+		? lines.findIndex((l) => l.id === direction.fromLineId)
+		: -1
+	const end = direction
+		? lines.findIndex((l) => l.id === direction.toLineId)
+		: -1
+	function selectLine(row: Line, extend: boolean) {
+		if (!direct) return
+		if (selection.size) select(new Set())
+		const anchor =
+			extend && direction ? (direction.anchor ?? direction.fromLineId) : row.id
+		const a = lines.findIndex((line) => line.id === anchor)
+		const b = lines.indexOf(row)
+		if (a < 0 || a === b) direct(row.id)
+		else direct(lines[Math.min(a, b)].id, lines[Math.max(a, b)].id, anchor)
+	}
+	const hasGaps =
+		picked.length > 1 &&
+		lines.indexOf(picked[picked.length - 1]) - lines.indexOf(picked[0]) + 1 !==
+			picked.length
 	function menu(next: Action, row?: Line, anchor?: HTMLElement | null) {
 		if (anchor) anchorRef.current = anchor
 		setId(row?.id)
@@ -113,15 +146,25 @@ export function Rows({
 	}
 	function toggle(row: Line, extend: boolean) {
 		const selected = new Set(selection)
-		const a = lines.findIndex((l) => l.id === last.current)
+		const anchor = direct
+			? (direction?.anchor ?? direction?.fromLineId ?? last.current)
+			: last.current
+		const a = lines.findIndex((l) => l.id === anchor)
 		const b = lines.indexOf(row)
 		if (extend && a >= 0) {
+			if (direct) selected.clear()
 			for (const line of lines.slice(Math.min(a, b), Math.max(a, b) + 1))
 				selected.add(line.id)
 		} else if (selected.has(row.id)) selected.delete(row.id)
 		else selected.add(row.id)
 		select(selected)
-		last.current = row.id
+		last.current = extend && a >= 0 && direct ? anchor : row.id
+		if (direct) {
+			const first = lines.findIndex((line) => selected.has(line.id))
+			const end = lines.findLastIndex((line) => selected.has(line.id))
+			if (first < 0 || end - first + 1 !== selected.size) direct()
+			else direct(lines[first].id, lines[end].id, last.current)
+		}
 	}
 	function move(next: Line[], from: number, to: number) {
 		if (!selection.has(lines[from].id) || picked.length < 2) {
@@ -152,18 +195,47 @@ export function Rows({
 				requestAnimationFrame(() => fields.current.get(current.id)?.focus())
 		}
 	}
+	function batchAction(
+		label: string,
+		icon: LucideIcon,
+		onClick: MouseEventHandler<HTMLButtonElement>,
+	) {
+		return compact ? (
+			<IconButton size="sm" label={label} icon={icon} onClick={onClick} />
+		) : (
+			<Button size="sm" variant="ghost" onClick={onClick}>
+				{label}
+			</Button>
+		)
+	}
 	function quote(row: Line, ask: boolean) {
 		if (!range) return
-		talk([row], !ask, range)
+		talk([row], ask ? 'ask' : 'quote', range)
 		highlight(undefined)
 	}
 	const text = lines.find((l) => l.id === range?.id)
+	// 扩选或开始预览时对齐首行，普通点击和后续回放只滚到刚好可见。
+	useLayoutEffect(() => {
+		if (!direction) return
+		selectedRow.current?.scrollIntoView({
+			block: proposing || start !== end ? 'start' : 'nearest',
+			behavior: 'instant',
+		})
+	}, [direction, proposing, start, end])
 	useEffect(() => {
-		const field = playing && fields.current.get(playing)
-		// 自己正在打字的那句不用滚，别的句子跟着舞台走。
-		if (field && document.activeElement !== field)
-			field.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-	}, [playing])
+		if (!playing) return
+		if (playing === direction?.fromLineId) {
+			selectedRow.current?.scrollIntoView({
+				block: 'nearest',
+				behavior: 'instant',
+			})
+		} else if (document.activeElement !== fields.current.get(playing)) {
+			playingRow.current?.scrollIntoView({
+				block: 'nearest',
+				behavior: 'smooth',
+			})
+		}
+	}, [playing, direction?.fromLineId])
 	return (
 		<>
 			<SortableList
@@ -180,11 +252,24 @@ export function Rows({
 							? t('停顿')
 							: line.kind === 'caption'
 								? t('字幕')
-								: (editor.speakerNames[line.speaker] ?? t('旁白'))
+								: line.form
+									? formLabel(line.form, t)
+									: (editor.speakerNames[line.speaker] ?? t('旁白'))
 					return (
 						<div
+							ref={
+								index === start
+									? selectedRow
+									: playing === line.id
+										? playingRow
+										: undefined
+							}
 							className={s.speechRow}
 							data-selected={selection.has(line.id)}
+							data-direction={
+								(start >= 0 && index >= start && index <= end) || undefined
+							}
+							data-preview={!!direct}
 							data-narration={line.kind === 'say' && !line.speaker}
 							data-inner={line.inner || undefined}
 							data-playing={playing === line.id || undefined}
@@ -197,6 +282,16 @@ export function Rows({
 									className={s.index}
 									aria-pressed={selection.has(line.id)}
 									aria-label={t('选择第 {{n}} 行', { n: index + 1 })}
+									onKeyDown={(e) => {
+										if (
+											direct &&
+											e.shiftKey &&
+											(e.key === 'Enter' || e.key === ' ')
+										) {
+											e.preventDefault()
+											toggle(line, true)
+										}
+									}}
 									onClick={(e) => toggle(line, e.shiftKey)}
 								>
 									{selection.has(line.id) ? <Check size={14} /> : index + 1}
@@ -209,7 +304,7 @@ export function Rows({
 								title={line.inner ? t('内心独白') : undefined}
 								onClick={(e) => menu('speaker', line, e.currentTarget)}
 							>
-								{line.alias || name}
+								{speakerLabel(line, name)}
 							</Button>
 							<div className={s.sentence}>
 								<Textarea
@@ -218,19 +313,26 @@ export function Rows({
 										else fields.current.delete(line.id)
 									}}
 									rows={1}
+									data-script-body=""
 									aria-label={t('第 {{n}} 行', { n: index + 1 })}
 									placeholder={
 										line.kind === 'wait' ? t('秒数') : t('输入台词，@ 选择人物')
 									}
 									className={s.text}
 									value={displayBody}
+									onMouseDown={(e) => {
+										if (direct && e.shiftKey) e.preventDefault()
+									}}
 									onFocus={() => {
-										focus(line)
+										if (!direct) focus(line)
 										if (expanded && expanded !== line.id) expand(undefined)
 										highlight(undefined)
 									}}
 									onClick={(e) => {
-										if (e.shiftKey) toggle(line, true)
+										if (direct) {
+											if (e.shiftKey) highlight(undefined)
+											selectLine(line, e.shiftKey)
+										} else if (e.shiftKey) toggle(line, true)
 										else last.current = line.id
 									}}
 									onSelect={(e) => {
@@ -250,6 +352,7 @@ export function Rows({
 										)
 									}}
 									onChange={(nextPlain) => {
+										if (direct && !direction) focus(line)
 										if (nextPlain.endsWith('@')) {
 											menu('speaker', line, fields.current.get(line.id))
 											return
@@ -306,6 +409,14 @@ export function Rows({
 								/>
 							</div>
 							<div className={s.rowActions} data-expanded={active || undefined}>
+								{replay && (
+									<IconButton
+										size="sm"
+										icon={Play}
+										label={t('从第 {{n}} 行播放', { n: index + 1 })}
+										onClick={() => replay(line.id)}
+									/>
+								)}
 								<IconButton
 									icon={Plus}
 									size="sm"
@@ -325,12 +436,18 @@ export function Rows({
 							</div>
 							{active && (
 								<Inspector
+									preview={!!direct}
+									proposeMark={proposeMark}
 									line={line}
 									editor={editor}
 									range={range?.id === line.id ? range : undefined}
 									update={(nextPatch) =>
 										change(
-											lines.map((l) => (l === line ? amend(l, nextPatch) : l)),
+											lines.map((l) =>
+												l === line
+													? amend(l, nextPatch, editor.speakerNames[l.speaker])
+													: l,
+											),
 										)
 									}
 									remove={() => {
@@ -351,25 +468,31 @@ export function Rows({
 				testId="batch-lines"
 				onClear={() => select(new Set())}
 			>
-				<Button
-					size="sm"
-					variant="ghost"
-					onClick={(e) => menu('batch', undefined, e.currentTarget)}
-				>
-					{t('改说话人')}
-				</Button>
-				{scenes.length > 1 && (
+				{direct && (
 					<Button
 						size="sm"
 						variant="ghost"
-						onClick={(e) => menu('move', undefined, e.currentTarget)}
+						disabled={hasGaps}
+						title={hasGaps ? t('请连续选择要调整的台词。') : undefined}
+						onClick={() => {
+							direct(picked[0].id, picked[picked.length - 1].id)
+							select(new Set())
+						}}
 					>
-						{t('移至场次')}
+						{t('调整选段演出')}
 					</Button>
 				)}
-				<Button size="sm" variant="ghost" onClick={() => talk(picked, false)}>
-					{t('问制作组')}
+				{batchAction(t('改说话人'), UserRound, (e) =>
+					menu('batch', undefined, e.currentTarget),
+				)}
+				{scenes.length > 1 &&
+					batchAction(t('移至场次'), ArrowRightLeft, (e) =>
+						menu('move', undefined, e.currentTarget),
+					)}
+				<Button size="sm" variant="ghost" onClick={() => talk(picked, 'edit')}>
+					{t('只改选段')}
 				</Button>
+				{batchAction(t('问制作组'), MessageCircle, () => talk(picked, 'ask'))}
 				<IconButton
 					size="sm"
 					label={t('删除选中行')}
@@ -412,6 +535,21 @@ export function Rows({
 				>
 					{t('引用到对话')}
 				</Button>
+				{text &&
+					range?.from === 0 &&
+					range.to === plain(text.body).length &&
+					text.kind !== 'wait' && (
+						<Button
+							size="sm"
+							variant="ghost"
+							onClick={() => {
+								talk([text], 'edit')
+								highlight(undefined)
+							}}
+						>
+							{t('只改选段')}
+						</Button>
+					)}
 				<Button
 					size="sm"
 					variant="ghost"
@@ -492,19 +630,21 @@ export function Rows({
 							{action === 'insert' && current && (
 								<>
 									<div className={s.menuDivider} />
-									<Button
-										size="sm"
-										variant="ghost"
-										className={s.menuOption}
-										onClick={() =>
-											menu(
-												'stage',
-												lines[lines.indexOf(current) + 1] ?? current,
-											)
-										}
-									>
-										{t('演出与表情')}
-									</Button>
+									{!direct && (
+										<Button
+											size="sm"
+											variant="ghost"
+											className={s.menuOption}
+											onClick={() =>
+												menu(
+													'stage',
+													lines[lines.indexOf(current) + 1] ?? current,
+												)
+											}
+										>
+											{t('演出与表情')}
+										</Button>
+									)}
 									<Button
 										size="sm"
 										variant="ghost"
@@ -542,7 +682,7 @@ function Materials({
 	add: (cue: string) => void
 }) {
 	const { t } = useTranslation('script')
-	const cueLabels = useCueLabels()
+	const cueLabels = useCueLabels(editor)
 	const [slot, setSlot] = useState('center')
 	const assets = editor.registry.entries.filter(
 		(a) =>
@@ -590,7 +730,72 @@ function Materials({
 	)
 }
 
+function MarkProposal({
+	submit,
+}: {
+	submit: NonNullable<Props['proposeMark']>
+}) {
+	const { t } = useTranslation('script')
+	const [open, setOpen] = useState(false)
+	const [name, setName] = useState('')
+	const [css, setCss] = useState('')
+	const [perChar, setPerChar] = useState(false)
+	const nameId = useId()
+	const cssId = useId()
+	return (
+		<>
+			<Button
+				size="sm"
+				variant="ghost"
+				icon={Plus}
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+			>
+				{t('新建标记提案')}
+			</Button>
+			{open && (
+				<div className={s.tools} data-testid="propose-mark">
+					<div className={s.inlineField}>
+						<label htmlFor={nameId}>{t('标记名')}</label>
+						<TextInput
+							id={nameId}
+							className={s.detailField}
+							value={name}
+							onChange={setName}
+						/>
+					</div>
+					<div className={s.inlineField}>
+						<label htmlFor={cssId}>{t('标记样式')}</label>
+						<TextInput
+							id={cssId}
+							className={s.detailField}
+							value={css}
+							onChange={setCss}
+						/>
+					</div>
+					<Checkbox
+						checked={perChar}
+						onChange={setPerChar}
+						label={t('逐字生效')}
+					/>
+					<Button
+						size="sm"
+						disabled={!/^[a-z][a-z0-9_-]*$/.test(name.trim()) || !css.trim()}
+						onClick={() =>
+							submit({ name: name.trim(), css: css.trim(), perChar })
+						}
+					>
+						{t('提交标记提案')}
+					</Button>
+				</div>
+			)}
+		</>
+	)
+}
+
 function Inspector({
+	preview,
+	proposeMark,
 	line,
 	editor,
 	range,
@@ -598,7 +803,9 @@ function Inspector({
 	remove,
 	close,
 }: {
+	preview: boolean
 	line: Line
+	proposeMark: Props['proposeMark']
 	editor: Editor
 	range?: Range
 	update: (patch: Partial<Line>) => void
@@ -606,10 +813,11 @@ function Inspector({
 	close: () => void
 }) {
 	const { t } = useTranslation('script')
-	const cueLabels = useCueLabels()
+	const cueLabels = useCueLabels(editor)
 	const [ruby, setRuby] = useState('')
 	const [amount, setAmount] = useState('1')
 	const aliasId = useId()
+	const sourceId = useId()
 	const rubyId = useId()
 	const amountId = useId()
 	const [rememberedSpeaker, setRememberedSpeaker] = useState(
@@ -679,6 +887,22 @@ function Inspector({
 								}
 							}}
 						/>
+						{!line.speaker && (
+							<SegmentedTabs
+								size="sm"
+								ariaLabel={t('旁白')}
+								value={line.form ?? 'default'}
+								items={[
+									{ value: 'default', label: t('默认') },
+									{ value: 'letter', label: t('书信') },
+									{ value: 'signature', label: t('署名') },
+									{ value: 'announcement', label: t('报幕') },
+								]}
+								onChange={(form) =>
+									update({ form: form === 'default' ? undefined : form })
+								}
+							/>
+						)}
 						{line.speaker && (
 							<div className={s.inlineField}>
 								<label htmlFor={aliasId}>{t('显示名')}</label>
@@ -689,6 +913,23 @@ function Inspector({
 									aria-label={t('显示名')}
 									placeholder={t('显示名')}
 									onChange={(alias) => update({ alias })}
+								/>
+							</div>
+						)}
+						{speechKind === 'dialogue' && (
+							<div className={s.inlineField}>
+								<label htmlFor={sourceId}>{t('声音来自')}</label>
+								<TextInput
+									id={sourceId}
+									className={s.detailField}
+									maxLength={24}
+									value={line.voiceSource?.source ?? ''}
+									onChange={(source) => {
+										if (/[:〔〕]/.test(source)) return
+										update({
+											voiceSource: source.trim() ? { source } : undefined,
+										})
+									}}
 								/>
 							</div>
 						)}
@@ -726,6 +967,7 @@ function Inspector({
 								{name}
 							</Button>
 						))}
+						{proposeMark && <MarkProposal submit={proposeMark} />}
 						{marks.length > 0 && (
 							<Button
 								size="sm"
@@ -803,49 +1045,51 @@ function Inspector({
 					)}
 				</>
 			)}
-			<details>
-				<summary>
-					<ChevronDown className={s.chevron} size={14} />
-					{t('演出与表情')}
-				</summary>
-				<div className={s.chipRow}>
-					{line.actions.map((cue, i) =>
-						cue.startsWith('@') ? (
-							<Button
-								size="sm"
-								key={line.actions.slice(0, i + 1).join(' ')}
-								variant="secondary"
-								icon={X}
-								className={s.markChip}
-								onClick={() =>
-									update({ actions: line.actions.filter((_, j) => j !== i) })
-								}
-							>
-								{formatCue(cue, editor, cueLabels)}
-							</Button>
-						) : null,
-					)}
-				</div>
-				<Materials
-					editor={editor}
-					line={line}
-					add={(cue) =>
-						update({
-							actions: [
-								...line.actions.filter((a) =>
-									cue.startsWith('@show')
-										? !(
-												a.startsWith('@show') &&
-												a.split(' ')[2] === cue.split(' ')[2]
-											)
-										: !a.startsWith('@bg'),
-								),
-								cue,
-							],
-						})
-					}
-				/>
-			</details>
+			{!preview && (
+				<details>
+					<summary>
+						<ChevronDown className={s.chevron} size={14} />
+						{t('演出与表情')}
+					</summary>
+					<div className={s.chipRow}>
+						{line.actions.map((cue, i) =>
+							cue.startsWith('@') ? (
+								<Button
+									size="sm"
+									key={line.actions.slice(0, i + 1).join(' ')}
+									variant="secondary"
+									icon={X}
+									className={s.markChip}
+									onClick={() =>
+										update({ actions: line.actions.filter((_, j) => j !== i) })
+									}
+								>
+									{formatCue(cue, editor, cueLabels)}
+								</Button>
+							) : null,
+						)}
+					</div>
+					<Materials
+						editor={editor}
+						line={line}
+						add={(cue) =>
+							update({
+								actions: [
+									...line.actions.filter((a) =>
+										cue.startsWith('@show')
+											? !(
+													a.startsWith('@show') &&
+													a.split(' ')[2] === cue.split(' ')[2]
+												)
+											: !a.startsWith('@bg'),
+									),
+									cue,
+								],
+							})
+						}
+					/>
+				</details>
+			)}
 		</div>
 	)
 }

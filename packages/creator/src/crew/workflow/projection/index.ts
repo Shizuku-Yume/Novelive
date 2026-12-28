@@ -5,6 +5,7 @@ import { adaptationChapters } from '../../../domain/outline'
 import { type CrewRole, DomainProjectError } from '../../../domain/project'
 import { currentPublicationId } from '../../../domain/publication'
 import { detached, freezeChain } from '../../../domain/script'
+import { usageStep } from '../../../domain/usage'
 import { evaluateWorkflowPlan } from '../plan'
 import { requireInput } from '../plan/dispatch'
 import type {
@@ -95,24 +96,37 @@ export async function executeProjected(
 	save(enabled ? 'running' : 'disabled')
 	try {
 		if (enabled && chapter) await requireInput(project, chapter, stepId)
-		const result = await executor.execute(
+		const result = await usageStep.run(
 			{
-				...ctx,
-				emit(event) {
-					if (event.type === 'asset_attempt' && event.status === 'painting') {
-						sessionId = event.sessionId
-						role = 'painter'
-						save('running')
-					}
-					if (event.type === 'step_started') {
-						sessionId = event.sessionId
-						role = event.role
-						save('running')
-					}
-					ctx.emit(event)
-				},
+				stepId,
+				customLabel:
+					step?.options?.kind === 'custom_check'
+						? String(step.options.requirement)
+						: null,
 			},
-			input,
+			() =>
+				executor.execute(
+					{
+						...ctx,
+						emit(event) {
+							if (
+								event.type === 'asset_attempt' &&
+								event.status === 'painting'
+							) {
+								sessionId = event.sessionId
+								role = 'painter'
+								save('running')
+							}
+							if (event.type === 'step_started') {
+								sessionId = event.sessionId
+								role = event.role
+								save('running')
+							}
+							ctx.emit(event)
+						},
+					},
+					input,
+				),
 		)
 		const stop = result.haltOutcome?.status
 		const status = !enabled
@@ -128,7 +142,7 @@ export async function executeProjected(
 							? 'failed'
 							: 'completed'
 		sessionId = result.session?.sessionId ?? sessionId
-		save(status, result.haltOutcome?.detail)
+		save(status, result.haltOutcome?.detail ?? result.detail)
 		return result
 	} catch (error) {
 		save(

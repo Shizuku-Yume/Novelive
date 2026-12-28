@@ -8,7 +8,15 @@ import {
 	Palette,
 	SlidersHorizontal,
 } from 'lucide-react'
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import {
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { withoutOwner } from '../../format/asset'
 import { display } from '../../format/display'
@@ -34,7 +42,7 @@ import {
 } from '../../kit'
 import type { LibrarySelection } from '../library'
 import { useSessions } from '../sessions'
-import { call, type Series, Source, SourceLink } from '../source'
+import { call, type Series, SourceLink } from '../source'
 import { ArtView, References } from './Art'
 import {
 	type Archive,
@@ -46,6 +54,8 @@ import {
 	type Scope,
 } from './api'
 import s from './Bible.module.css'
+import { CostumeTrays } from './CostumeFacing'
+import { useBibleSections } from './links'
 import { Originals, useOriginals } from './Originals'
 import { PlannedLooks } from './PlannedLooks'
 import { useBibleSelection } from './selection'
@@ -59,15 +69,6 @@ const ageLabels = {
 	elder: msg('老年'),
 }
 
-const sections = () => [
-	{ value: 'people', label: t('角色') },
-	{ value: 'places', label: t('地点') },
-	{ value: 'gallery', label: t('插图') },
-	{ value: 'style', label: t('画风') },
-	{ value: 'world', label: t('世界与术语') },
-	{ value: 'source', label: t('原文') },
-	{ value: 'pending', label: t('待确认') },
-]
 const detailTabs = () =>
 	[
 		{ value: 'looks', label: t('造型与表情') },
@@ -108,7 +109,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 	const [data, setData] = useState<Archive>()
 	const [error, fail] = useState<string>()
 	const [version, invalidate] = useState(0)
-	const [tab, show] = useState('people')
+	const selectedPerson = useRef<HTMLButtonElement>(null)
 	const [subtab, showDetail] = useState<DetailTab>('looks')
 	const [range, showRange] = useState(false)
 	const detailsId = useId()
@@ -121,6 +122,14 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 	}, [wide])
 	const [query, search] = useState('')
 	const [object, pick] = useState('')
+	const { tab, tabName, reading, tabs, withSource } = useBibleSections(
+		work,
+		() => {
+			pick('')
+			search('')
+			showRange(false)
+		},
+	)
 	const [world, part] = useState(0)
 	const refresh = useCallback(() => invalidate((n) => n + 1), [])
 	const { open } = useSessions()
@@ -164,7 +173,8 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 		}
 	}, [workId, refresh])
 	useEffect(() => {
-		if (!scope.volumeId) return
+		// 查原文期间资料员仍能写入设定；返回时保留原位置并重读最新档案。
+		if (reading || !scope.volumeId) return
 		void version
 		let live = true
 		fail(undefined)
@@ -179,7 +189,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 		return () => {
 			live = false
 		}
-	}, [scope, version])
+	}, [scope, version, reading])
 	const person =
 		data?.bible.character.find((c) => c.id === object) ??
 		data?.bible.character.find((c) => c.major) ??
@@ -322,7 +332,6 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			live = false
 		}
 	}, [scope, art])
-	const tabName = sections().find((x) => x.value === tab)?.label
 	const artName = (a: Art) => {
 		if (a.name && a.kind !== 'style') return a.name
 		const [owner, look, pose] = a.assetId.split('/')
@@ -377,7 +386,16 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 									label: artName(art),
 								}
 							: { kind: 'custom', id: workId, label: tabName }
-	const { text, toolbar } = useBibleSelection(data, focus, through)
+	const { text, toolbar } = useBibleSelection(
+		reading ? undefined : data,
+		focus,
+		through,
+	)
+	const visiblePerson = tab === 'people' && !range && !query ? person?.id : null
+	useLayoutEffect(() => {
+		if (visiblePerson)
+			selectedPerson.current?.scrollIntoView({ block: 'nearest' })
+	}, [visiblePerson])
 	const ask = (target = focus) =>
 		open({
 			workId,
@@ -390,26 +408,6 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				chapterId: through || undefined,
 			},
 		})
-	const tabs = (
-		<SegmentedTabs
-			items={sections()}
-			value={tab}
-			onChange={(next) => {
-				show(next)
-				pick('')
-				search('')
-				showRange(false)
-			}}
-		/>
-	)
-	if (tab === 'source')
-		return (
-			<Source
-				selectedWork={work}
-				back={() => show('people')}
-				header={{ title: t('设定集'), tabs, discuss: t('让制作组改') }}
-			/>
-		)
 	const body = data?.bible
 	const names = (id: string) => body?.character.find((c) => c.id === id)?.name
 	const status = (entry: { conflict?: string; status: string }) => (
@@ -484,7 +482,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			) : null}
 		</>
 	)
-	const pictures = (rows: Art[], variant: 'scene' | 'expression' | 'look') => (
+	const pictures = (rows: Art[], variant: 'scene' | 'expression') => (
 		<div className={s.grid}>
 			{rows.map((a) => (
 				<ArtView
@@ -579,7 +577,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 							className={s.relatedName}
 							size="sm"
 							variant="ghost"
-							onClick={() => pick(id)}
+							onClick={() => select(id)}
 						>
 							{character && avatar(character)}
 							{names(id) ?? t('角色')}
@@ -678,6 +676,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			variant="unstyled"
 			className={s.entry}
 			key={c.id}
+			ref={c.id === person?.id ? selectedPerson : undefined}
 			aria-pressed={c.id === person?.id}
 			onClick={() => select(c.id)}
 		>
@@ -689,12 +688,15 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			{c.id === person?.id && <Check size={14} aria-hidden="true" />}
 		</Button>
 	)
-	const matches =
-		body?.character.filter((c) =>
-			[c.name, c.originalName, ...c.aliases].some((x) =>
-				x?.toLowerCase().includes(query.toLowerCase()),
-			),
-		) ?? []
+	const needle = query.toLowerCase()
+	const people = body?.character ?? []
+	const matches = needle
+		? people.filter((c) =>
+				[c.name, c.originalName, ...c.aliases].some((x) =>
+					x?.toLowerCase().includes(needle),
+				),
+			)
+		: people
 	const cutoff = (id: string) => {
 		if (id === through) return
 		setData(undefined)
@@ -723,6 +725,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			width={tab === 'pending' ? 300 : 240}
 			padding="compact"
 			className={s.indexPane}
+			viewportTestId="bible-index"
 			contentClassName={s.index}
 		>
 			{range ? (
@@ -806,6 +809,11 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						/>
 					</ScrollArea>
 				</nav>
+			)}
+			{!range && tab === 'people' && query && !matches.length && (
+				<p role="status" className={s.hint}>
+					{t('未找到匹配的角色。')}
+				</p>
 			)}
 			{!range &&
 				tab === 'people' &&
@@ -914,7 +922,8 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			const colors = c.appearance?.keyColors
 			const source = data.provenance.character[c.id]
 			const planned = (c.costumes ?? []).filter(
-				({ id }) =>
+				({ id, eventOnly }) =>
+					eventOnly ||
 					!visual.some(
 						(a) => a.currentContent && a.assetId.startsWith(`${c.id}/${id}/`),
 					),
@@ -992,32 +1001,15 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 						{subtab === 'looks' && (
 							<div className={s.wardrobe}>
 								<div className={s.trays}>
-									{visual.some(
-										(a) => a.kind === 'character' && a.currentContent,
-									) && (
-										<section>
-											<h3>{t('造型')}</h3>
-											{pictures(
-												visual.filter(
-													(a) => a.kind === 'character' && a.currentContent,
-												),
-												'look',
-											)}
-										</section>
-									)}
-									{visual.some(
-										(a) => a.kind === 'expression' && a.currentContent,
-									) && (
-										<section>
-											<h3>{t('表情')}</h3>
-											{pictures(
-												visual.filter(
-													(a) => a.kind === 'expression' && a.currentContent,
-												),
-												'expression',
-											)}
-										</section>
-									)}
+									<CostumeTrays
+										workId={workId}
+										volumeId={data.volumeId}
+										visual={visual}
+										facings={c.costumeFacings}
+										lookLabel={lookLabel}
+										refresh={refresh}
+										fail={fail}
+									/>
 									<PlannedLooks looks={planned} chapter={title} />
 									{!visual.some((a) => a.currentContent) &&
 										!planned.length &&
@@ -1420,7 +1412,7 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 			)
 		return empty
 	}
-	return (
+	return withSource(
 		<WorkbenchPage
 			testId="bible"
 			title={t('设定集')}
@@ -1431,7 +1423,11 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 					{tab === 'people' && (body?.character.length ?? 0) > 20 && (
 						<ExpandableSearch
 							value={query}
-							onChange={search}
+							shortcut={!reading}
+							onChange={(value) => {
+								showRange(false)
+								search(value)
+							}}
 							ariaLabel={t('搜索角色')}
 						/>
 					)}
@@ -1477,6 +1473,6 @@ function Book({ work, onSelectWork }: { work: LibrarySelection } & Switcher) {
 				)}
 			</div>
 			{toolbar}
-		</WorkbenchPage>
+		</WorkbenchPage>,
 	)
 }

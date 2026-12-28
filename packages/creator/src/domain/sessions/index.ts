@@ -6,6 +6,12 @@ export {
 	successorChapterId,
 } from './anchors'
 export {
+	advanceSelection,
+	type ManualTurn,
+	manualTurn,
+	type TurnAuthority,
+} from './authority'
+export {
 	assertParentSession,
 	hasMessage,
 	isChildSession,

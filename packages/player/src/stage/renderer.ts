@@ -1,3 +1,4 @@
+import { cameraProjection, type slotX } from '@novelive/format/playback'
 import type { CompiledAction } from '@novelive/format/script'
 import {
 	Application,
@@ -14,7 +15,9 @@ import {
 import { AdjustmentFilter, GlitchFilter } from 'pixi-filters'
 import type { SpriteState, StageState } from '../contract/stage'
 import type { AssetWindow } from './assets'
-import { slotX } from './state'
+import { portraitShadow, portraitTint } from './lighting'
+import { dissolvePortrait } from './motion'
+import { SpeakerPresence } from './speaker'
 import { captureThumbnail } from './thumbnail'
 
 type Tween = {
@@ -68,6 +71,62 @@ export class PixiStage {
 	private observer: ResizeObserver | undefined
 	private canvasFilter = 'none'
 	private portraits = new Map<string, Container>()
+	private readonly speaker = new SpeakerPresence()
+	private readonly shaded = new Map<Sprite, Texture>()
+	private lighting = true
+	private background?: Sprite
+	private outgoingPictures?: Container
+	private actions: readonly CompiledAction[] = []
+
+	set characterLighting(enabled: boolean) {
+		if (enabled === this.lighting) return
+		this.lighting = enabled
+		for (const [sprite, original] of this.shaded)
+			sprite.texture = enabled ? portraitShadow(original) : original
+		if (!enabled && this.outgoingPictures)
+			this.tintPortraits(this.outgoingPictures, 0xffffff)
+		this.lightPortraits(true)
+	}
+
+	// 换表情和转场时新旧立绘会同时在画面上，切换设置时两张都要更新。
+	private shade(sprite: Sprite) {
+		const original = sprite.texture
+		if (original === Texture.EMPTY) return
+		this.shaded.set(sprite, original)
+		sprite.once('destroyed', () => this.shaded.delete(sprite))
+		if (this.lighting) sprite.texture = portraitShadow(original)
+	}
+
+	private tintPortraits(pictures: Container, tint: number) {
+		// 背景与插图是直接挂载的 Sprite，立绘容器包含整组换装、表情。
+		for (const layer of pictures.children)
+			if (!(layer instanceof Sprite)) layer.tint = tint
+	}
+
+	private lightPortraits(instant: boolean) {
+		if (!this.state || !this.portraits.size) {
+			this.speaker.reset()
+			return
+		}
+		const { text } = this.state
+		if (
+			!this.lighting ||
+			this.portraits.size < 2 ||
+			text?.kind !== 'dialogue' ||
+			!text.speaker ||
+			!this.portraits.has(text.speaker)
+		) {
+			this.speaker.reset()
+			this.tintPortraits(this.pictures, 0xffffff)
+			return
+		}
+		this.tintPortraits(
+			this.pictures,
+			portraitTint(this.background?.texture, this.state),
+		)
+		this.speaker.commit(this.state, this.actions, this.portraits, instant)
+	}
+
 	/** 立绘随呼吸极轻地起伏。 */
 	breathing = false
 
@@ -125,9 +184,13 @@ export class PixiStage {
 	 */
 	reset() {
 		this.complete()
+		this.speaker.reset()
+		this.background = undefined
+		this.actions = []
 		const pictures = new Container()
 		this.world.addChildAt(pictures, 0)
 		this.pictures.destroy({ children: true })
+		this.portraits.clear()
 		this.pictures = pictures
 		this.weather.removeParticles()
 		this.particles = []
@@ -160,6 +223,7 @@ export class PixiStage {
 		assets: AssetWindow,
 		actions: readonly CompiledAction[] = [],
 		instant = false,
+		beatActions = actions,
 	) {
 		this.complete()
 		const previous = this.state
@@ -169,8 +233,8 @@ export class PixiStage {
 		this.world.addChildAt(pictures, this.world.getChildIndex(old) + 1)
 		this.pictures = pictures
 		this.portraits.clear()
-		const image = (id: string, layer: Container, portrait = false) => {
-			const sprite = new Sprite(assets.get(id))
+		const image = (texture: Texture, layer: Container, portrait = false) => {
+			const sprite = new Sprite(texture)
 			sprite.anchor.set(0.5, portrait ? 1 : 0.5)
 			const scale = portrait
 				? Math.min(540 / sprite.texture.height, 960 / sprite.texture.width)
@@ -180,39 +244,56 @@ export class PixiStage {
 			layer.addChild(sprite)
 			return sprite
 		}
-		if (state.background) image(state.background.assetId, pictures)
+		this.actions = beatActions
+		this.background = state.background
+			? image(assets.get(state.background.assetId), pictures)
+			: undefined
 		for (const [slot, item] of Object.entries(state.sprites).sort(
 			(a, b) => a[1].layer - b[1].layer,
 		)) {
 			const portrait = new Container()
 			pictures.addChild(portrait)
 			portrait.position.set(item.transform.x, item.transform.y)
-			this.portraits.set(item.assetId.split('/')[0], portrait)
-			const sprite = image(item.assetId, portrait, true)
+			const character = item.assetId.split('/')[0]
+			this.portraits.set(character, portrait)
+			const sprite = image(assets.get(item.assetId), portrait, true)
 			stand(sprite, item, assets)
+			if (item.shadow) this.shade(sprite)
 			const prior = previous?.sprites[slot as keyof typeof slotX]
 			const portraitChange = actions.find(
 				(action) =>
 					['face', 'costume'].includes(action.name) &&
 					action.assets.some((asset) => asset.id === item.assetId),
 			)
+			const duration = Number(portraitChange?.args.duration)
 			if (
 				prior &&
 				prior.assetId !== item.assetId &&
-				portraitChange &&
-				!instant
+				duration > 0 &&
+				prior.assetId.split('/')[0] === character &&
+				!instant &&
+				sprite.texture !== Texture.EMPTY &&
+				!state.cg &&
+				!state.foreground &&
+				!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 			) {
-				const outgoing = image(prior.assetId, portrait, true)
-				stand(outgoing, prior, assets)
-				portrait.setChildIndex(outgoing, portrait.getChildIndex(sprite))
-				this.animate(
-					Number(portraitChange.args.duration),
-					(p) => {
-						sprite.alpha = p
-						outgoing.alpha = 1 - p
-					},
-					() => outgoing.destroy(),
-				)
+				const texture = assets.get(prior.assetId)
+				if (texture !== Texture.EMPTY) {
+					const outgoing = image(texture, portrait, true)
+					stand(outgoing, prior, assets)
+					if (item.shadow) this.shade(outgoing)
+					this.animate(
+						duration,
+						dissolvePortrait(
+							this.app.renderer,
+							portrait,
+							outgoing,
+							sprite,
+							this.app.stage.scale.x *
+								Math.max(this.world.scale.x, state.camera.zoom.scale),
+						),
+					)
+				}
 			}
 			const move = actions.find(
 				(action) => action.name === 'move' && action.args.slot === slot,
@@ -228,14 +309,16 @@ export class PixiStage {
 				})
 			}
 		}
-		if (state.cg) image(state.cg, pictures)
-		if (state.foreground) image(state.foreground, pictures)
+		if (this.lighting) this.lightPortraits(instant)
+		if (state.cg) image(assets.get(state.cg), pictures)
+		if (state.foreground) image(assets.get(state.foreground), pictures)
 		const change = actions.find(
 			(action) =>
 				['bg', 'show', 'hide'].includes(action.name) &&
 				action.args.transition !== 'none',
 		)
 		if (change && !instant && previous) {
+			this.outgoingPictures = old
 			const duration = Number(change.args.duration)
 			const transition = String(change.args.transition ?? 'fade')
 			const clip = new Graphics()
@@ -280,6 +363,7 @@ export class PixiStage {
 					pictures.mask = null
 					clip.destroy()
 					old.destroy({ children: true })
+					this.outgoingPictures = undefined
 				},
 			)
 		} else old.destroy({ children: true })
@@ -288,15 +372,7 @@ export class PixiStage {
 		if (JSON.stringify(previous?.particle) !== JSON.stringify(state.particle))
 			this.setParticles(state)
 		this.drawMask()
-		const zoom = state.camera.zoom
-		const focus = zoom.target === 'stage' ? 480 : slotX[zoom.target]
-		const scale =
-			zoom.scale *
-			(state.camera.motion === 'push-in'
-				? 1.12
-				: state.camera.motion === 'sway'
-					? 1.03
-					: 1)
+		const { focus, scale } = cameraProjection(state.camera)
 		const from = this.world.scale.x
 		const camera = actions.find(
 			(action) => action.name === 'zoom' || action.name === 'camera',
@@ -334,6 +410,32 @@ export class PixiStage {
 		)
 	}
 
+	/** 立绘按绘制顺序叠放，重叠时命中最上层。全屏插画遮住的人物从列表选。 */
+	characterAt(clientX: number, clientY: number) {
+		if (this.state?.cg || this.state?.foreground || !this.portraits.size) return
+		const rect = this.app.canvas.getBoundingClientRect()
+		if (
+			clientX < rect.left ||
+			clientX >= rect.right ||
+			clientY < rect.top ||
+			clientY >= rect.bottom
+		)
+			return
+		const x = ((clientX - rect.left) / rect.width) * this.app.screen.width
+		const y = ((clientY - rect.top) / rect.height) * this.app.screen.height
+		let hit: string | undefined
+		for (const [character, portrait] of this.portraits) {
+			const bounds = portrait.getBounds()
+			if (
+				x >= bounds.minX &&
+				x <= bounds.maxX &&
+				y >= bounds.minY &&
+				y <= bounds.maxY
+			)
+				hit = character
+		}
+		return hit
+	}
 	/** 台上某个人的小动作：发抖、吓一跳、点头。 */
 	gesture(character: string, motion: 'shake' | 'jump' | 'nod') {
 		const portrait = this.portraits.get(character)
@@ -457,6 +559,7 @@ export class PixiStage {
 	}
 
 	private tick(seconds: number) {
+		this.speaker.tick(seconds)
 		this.time += seconds
 		if (this.state?.camera.motion === 'sway')
 			this.world.rotation = Math.sin(this.time * 1.5) * 0.008
@@ -495,6 +598,10 @@ export class PixiStage {
 
 	destroy() {
 		this.complete()
+		this.speaker.reset()
+		this.portraits.clear()
+		this.background = undefined
+		this.actions = []
 		this.observer?.disconnect()
 		this.app.destroy({ removeView: true }, { children: true })
 		this.particleTexture?.destroy(true)

@@ -15,7 +15,11 @@ export async function portraitPreview(bytes: Buffer): Promise<ImageContent> {
 	}
 }
 
-export async function preparePortraitReview(candidate: Buffer, base?: Buffer) {
+export async function preparePortraitReview(
+	candidate: Buffer,
+	base?: Buffer,
+	poseVariant = false,
+) {
 	const images = [await portraitPreview(candidate)]
 	const notes = [
 		'图 1 为本次候选。',
@@ -24,7 +28,9 @@ export async function preparePortraitReview(candidate: Buffer, base?: Buffer) {
 	if (base) {
 		images.push(await portraitPreview(base))
 		notes.push(
-			'图 2 为它的基准图。出图模型每次都会重画整张，发丝、褶皱和边缘有细微出入是正常的，人物大小和位置也已由程序核对过；只看表情对不对、是不是同一个人同一身衣服。',
+			poseVariant
+				? '图 2 为姿势差分的底图。允许指定动作改变轮廓，核对动作和视线能否读懂、手指和道具有无错漏或重复。人物身份、服装、光照、头部位置、比例和取景应一致，切换时不能明显跳动。'
+				: '图 2 为它的基准图。出图模型每次都会重画整张，发丝、褶皱和边缘有细微出入是正常的，人物大小和位置也已由程序核对过；只看表情对不对、是不是同一个人同一身衣服。',
 		)
 	}
 	return { images, note: notes.join('\n') }

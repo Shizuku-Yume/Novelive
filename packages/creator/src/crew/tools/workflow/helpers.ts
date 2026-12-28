@@ -42,7 +42,6 @@ export const DISPATCH_ACTION_LABELS = {
 	restage_chapter: '重排本章演出',
 	resynthesize_volume: '重新梳理整卷资料',
 	repaint: '重画画面',
-	finalize_canvas: '收尾封版画布',
 } as const
 
 export function stepLabel(step: WorkflowStep): string {

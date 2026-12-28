@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectFiles } from '@novelive/format/model'
+import { compileScript } from '@novelive/format/script'
 import { assert, expect, it } from 'vitest'
 import { persistAgentMessage } from '../../../packages/creator/src/agent-runtime'
 import { parseImportedRegexRules } from '../../../packages/creator/src/config'
@@ -10,8 +11,16 @@ import type {
 	WriterBlock,
 	WriterPreset,
 } from '../../../packages/creator/src/contract/writer'
+import { directPrompt } from '../../../packages/creator/src/crew/workflow/steps/direct'
 import { ExecutionStore } from '../../../packages/creator/src/domain/execution'
+import type { DomainProject } from '../../../packages/creator/src/domain/project'
+import {
+	readChapterScripts,
+	saveSceneScript,
+	withChapterWriteLock,
+} from '../../../packages/creator/src/domain/script'
 import { writePreferences } from '../../../packages/creator/src/domain/settings'
+import { indexImportedSource } from '../../../packages/creator/src/domain/source'
 import {
 	sampleDirectory,
 	sampleWorkId,
@@ -19,6 +28,7 @@ import {
 import { startW4OfflineModelServer } from '../../e2e/support/agent-crew-w4-mock-server'
 import {
 	crewHarness,
+	type Harness,
 	makeProject,
 	noChapterModel,
 	prepareVisualResult,
@@ -181,6 +191,7 @@ it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试
 					'script_read_chapter',
 					'script_read_context',
 					'script_search',
+					'craft_read',
 					'rules_list',
 					'writer_config_read',
 					'crew_delegate',
@@ -240,7 +251,9 @@ it('C33 C34 C35 C36 C37 S21 S22 S23 · JSON 交换、选择、真实备料与试
 		expect(line.match(/创作者专属文风/g)).toHaveLength(1)
 		expect(line.match(/限制句长/g)).toHaveLength(1)
 		expect(await project.readFile(scene)).toEqual(before)
-		expect((await call('usage.list', { workId })).totals.requestCount).toBe(2)
+		expect(
+			(await call('usage.list', { workId, groupBy: 'origin' })).groups,
+		).toMatchObject([{ groupKey: 'sample', requestCount: 2 }])
 		expect(
 			project.store
 				.listSessions(workId, { role: 'writer' })
@@ -539,6 +552,38 @@ it('S22 · 多次不同的校验错误持续修正；整章交付后才记录复
 				: textSse(n <= 7 ? '未交付，正在修正 ' + n : draft),
 	))
 
+it('只把当前稿有出处的表演提示交给导演，改稿后不再沿用', () =>
+	recorded(
+		async ({ project, configure, start }) => {
+			await configure()
+			expect(await start()).toMatchObject({ state: 'done' })
+			const chapter = project.store.getChapter(workId, chapterId)
+			assert(chapter)
+			const brief = await directPrompt(project, chapter)
+			expect(brief).toContain('p0001：让观众先听雨。')
+			expect(brief).not.toMatch(/无关备忘|不是这一章/)
+			expect(
+				(await project.readFile(projectFiles.scene(ref, sceneId)))
+					.toString()
+					.trim(),
+			).toBe(draft)
+			await saveSceneScript(project, {
+				ref,
+				sceneId,
+				source: draft.replace('雨中，雨声。', '天晴了。'),
+			})
+			expect(await directPrompt(project, chapter)).not.toContain(
+				'让观众先听雨。',
+			)
+		},
+		(r) =>
+			JSON.stringify(r.body.messages[0]).includes('Writer notes')
+				? textSse(
+						'无关备忘\n[演出 p0001] 让观众先听雨。\n[演出 p9999] 不是这一章。',
+					)
+				: writerReply(r),
+	))
+
 it('C37 · 试写校验问题保留位置，选场改写验证出处和角色，不伪造有效稿', () =>
 	recorded(
 		async ({ call, project }) => {
@@ -624,9 +669,81 @@ it('C37 · 不指定作品的片段试写独立记账，沿用供应商默认', 
 		expect(result.beforeText).toBe(draft)
 		expect(JSON.stringify(requests[1].body.messages)).toContain('独立片段')
 		expect(requests[1].body.top_p).toBeUndefined()
-		expect((await call('usage.list', {})).totals.requestCount).toBe(2)
+		expect(
+			(await call('usage.list', { groupBy: 'origin' })).groups,
+		).toMatchObject([{ groupKey: 'sample', requestCount: 2 }])
 		expect((await call('usage.list', { workId })).totals.requestCount).toBe(0)
 	}))
+
+it('试写保留独立等候，动作续接不串人，后置语气归回问答各自的说话人', () =>
+	recorded(
+		async ({ call }) => {
+			const result = await call('writer.presets.test', {
+				preset: {
+					...preset,
+					writerSettings: {
+						...preset.writerSettings,
+						replacements: [{ find: '关门', replace: '关城门' }],
+					},
+				},
+				sampleText:
+					'老子停了一会儿，接着说。「要关门么？」他迟疑地问。「慢着！」守吏喊道。他按住门闩，说：「有人来了。」我暗想，谁会来呢？',
+			})
+			expect(result.validation.ok).toBe(true)
+			const compiled = compileScript(result.afterText, {
+				assets: [],
+				speakers: ['sage', 'guard', 'witness'],
+				paragraphIds: ['p0001'],
+			})
+			assert(compiled.ok, JSON.stringify(compiled.diagnostics))
+			const { beats } = compiled.scenes[0]
+			expect(beats.map((beat) => beat.advance.kind)).toEqual([
+				'click',
+				'click',
+				'click',
+				'auto',
+				'click',
+				'click',
+			])
+			expect(beats.map((beat) => beat.line)).toMatchObject([
+				{ kind: 'narration', content: [{ text: '老子停了一会儿，接着说。' }] },
+				{
+					speaker: 'sage',
+					content: [
+						{ text: '要……' },
+						{ type: 'pause', seconds: 0.4 },
+						{ text: '关城门么？' },
+					],
+				},
+				{
+					speaker: 'guard',
+					content: [
+						{ type: 'open', name: 'shout' },
+						{ text: '慢着！' },
+						{ type: 'close', name: 'shout' },
+					],
+				},
+				{
+					kind: 'narration',
+					content: [{ text: '他按住门闩。' }, { type: 'pause', seconds: 1.2 }],
+				},
+				{ speaker: 'guard', kind: 'dialogue' },
+				{ speaker: 'witness', kind: 'inner' },
+			])
+		},
+		(r, n) =>
+			n === 1
+				? writerReply(r)
+				: textSse(`scene 关口
+source p0001
+
+: 老子停了一会儿，接着说。
+sage as 老子: 要……{wait 0.4}关门么？
+guard as 守吏: {shout}慢着！{/shout}
+: 他按住门闩。{wait 1.2} cont
+guard as 守吏: 有人来了。
+witness (inner) as 我: 谁会来呢？`),
+	))
 
 it('离线 W4 能区分备料笔记和无工具 .nvs 落笔', async () => {
 	const server = await startW4OfflineModelServer()
@@ -674,6 +791,9 @@ it('编辑器选场改写走备料和相同预设落笔，生成差异供确认�
 		expect(proposal.sceneId).toBe(sceneId)
 		expect(JSON.stringify(proposal.hunks)).toContain('雨音中')
 		expect(requests).toHaveLength(2)
+		expect(
+			(await call('usage.list', { workId })).records.map((r) => r.usage.origin),
+		).toEqual(['editor', 'editor'])
 		expect(requests[0].body.tools?.length).toBeGreaterThan(0)
 		expect(requests[1].body).not.toHaveProperty('tools')
 		expect(requests[1].body.temperature).toBeUndefined()
@@ -938,6 +1058,324 @@ it('备料误交剧本后可立即继续，重新取得笔记再落笔', () =>
 		(r, n) => (n === 2 ? textSse(draft) : writerReply(r)),
 	))
 
+async function startWriter(h: Harness, project: DomainProject) {
+	await prepareVisualResult({ project, workId, volumeId })
+	await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
+	await h.call('workflow.update', {
+		workId,
+		scopeKind: 'work',
+		steps: [
+			{ stepId: 'outline', role: 'archivist', enabled: true, gate: 'auto' },
+			{
+				stepId: 'first_chapter_visual',
+				role: 'painter',
+				enabled: true,
+				gate: 'auto',
+			},
+			{ stepId: 'ch1_playtest', role: 'producer', enabled: true, gate: 'auto' },
+			...noChapterModel.map((step) => ({
+				...step,
+				enabled: step.stepId === 'chapter_write',
+			})),
+			{
+				stepId: 'chapter_inspect',
+				role: 'art_supervisor',
+				enabled: false,
+				gate: 'auto',
+			},
+		],
+	})
+	await h.call('crew.start', { workId })
+}
+
+it.each([
+	'连续纠正',
+	'断线接续',
+	'现稿已变',
+	'提交时停止',
+	'提交时纠正',
+	'补场时停止',
+	'补场纠正后停止',
+	'补场回复前停止',
+	'排队补答时停止',
+])(
+	'W3 · 落笔末尾%s：先处理本轮纠正，之后再做的要求不丢失，也不覆盖外部修改',
+	async (scenario) => {
+		const root = await mkdtemp(join(tmpdir(), 'writer-queue-'))
+		const project = await makeProject(join(root, 'book'), workId, 1)
+		const entered = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+		const consecutive = scenario === '连续纠正'
+		const abortPending = scenario === '补场回复前停止'
+		const correctedRepair = scenario === '补场纠正后停止' || abortPending
+		const repairing = scenario === '补场时停止' || correctedRepair
+		const deferred = scenario === '排队补答时停止'
+		const repair = 'scene 钟楼\nsource p0002-p0025\n\n: 钟楼的灯亮了。 #bbbb'
+		const olderRepair = repair.replace('钟楼的灯亮了。', '钟楼一片漆黑。')
+		const correction = '保留第一场，只补第二场，把钟楼的灯点亮。'
+		let writerModel = 'first-writer'
+		const first = '把雨改成雪。'
+		const second = '再加一盏灯。'
+		const later = '最后加上钟声。'
+		const corrected = draft.replace('雨中，雨声。', '雪中，灯亮了。')
+		const final = (consecutive ? corrected : draft).replace(
+			'。 #aaaa',
+			'，钟声响起。 #aaaa',
+		)
+		const h = crewHarness(root, 'record', new Map([[workId, project]]), {
+			modelId: (role) => (role === 'writer' ? writerModel : 'decision-replay'),
+			statuses:
+				scenario === '断线接续' || scenario === '现稿已变' || deferred
+					? [200, 200, 200, 401, 200]
+					: undefined,
+			offlineTurn(number) {
+				if (number === 1) return textSse('已核对。')
+				if (number === 2) return textSse(notes)
+				if (repairing && number === 3)
+					return textSse(
+						`${draft}\n\n${repair.replace(': 钟楼的灯亮了。', 'unknown: 灯呢？')}`,
+					)
+				if (number === (repairing ? 4 : 3)) {
+					const response = textSse(
+						correctedRepair ? olderRepair : repairing ? repair : draft,
+					)
+					return new Response(
+						new ReadableStream({
+							async start(controller) {
+								entered.resolve()
+								await release.promise
+								controller.enqueue(new Uint8Array(await response.arrayBuffer()))
+								controller.close()
+							},
+						}),
+						{ headers: response.headers },
+					)
+				}
+				if (correctedRepair && number === 5) return textSse(repair)
+				if (consecutive && number === 4)
+					return textSse(draft.replace('雨中，雨声。', '雪中。'))
+				if (consecutive && number === 5) return textSse(corrected)
+				return textSse(final)
+			},
+		})
+		try {
+			if (repairing) {
+				const chapter = await project.read(projectFiles.chapter(ref))
+				const paragraphs = Array.from({ length: 25 }, (_, i) => ({
+					id: `p${String(i + 1).padStart(4, '0')}`,
+					text: `庭院里的第${i + 1}声钟响。`,
+				}))
+				indexImportedSource(project.database, [
+					{
+						workId,
+						volumeId,
+						chapters: [{ chapterId, title: chapter.title, paragraphs }],
+					},
+				])
+				await project.write(projectFiles.chapter(ref), {
+					...chapter,
+					paragraphIds: paragraphs.map((p) => p.id),
+				})
+			}
+			await startWriter(h, project)
+			await Promise.race([
+				entered.promise,
+				h.idle().then(() => {
+					throw new Error('未进入落笔。')
+				}),
+			])
+			const writer = project.store.findSessionByAnchor(
+				workId,
+				'writer',
+				'chapter',
+				chapterId,
+			)
+			assert(writer)
+			const { sessionId } = writer
+			const file = projectFiles.scene(ref, sceneId)
+			const before = project.store.getChapter(workId, chapterId)?.revision
+			assert(before !== undefined)
+			if (
+				scenario === '提交时停止' ||
+				scenario === '提交时纠正' ||
+				repairing ||
+				deferred
+			) {
+				const original = await project.readFile(file)
+				if (correctedRepair)
+					await h.call('session.send', {
+						workId,
+						sessionId,
+						text: correction,
+						mode: 'steer',
+					})
+				if (deferred)
+					await h.call('session.send', {
+						workId,
+						sessionId,
+						text: later,
+						mode: 'follow_up',
+					})
+				await withChapterWriteLock(project, workId, chapterId, async () => {
+					if (abortPending) {
+						await h.call('session.abort', { workId, sessionId })
+						release.resolve()
+						return
+					}
+					release.resolve()
+					await expect
+						.poll(() =>
+							project.store
+								.listSessionEntries(sessionId)
+								.some(
+									(entry) =>
+										entry.actor === 'assistant' &&
+										JSON.stringify(entry.content.message).includes(
+											repairing ? ': 钟楼的灯亮了。' : '雨中，雨声。',
+										),
+								),
+						)
+						.toBe(true)
+					if (scenario !== '提交时纠正')
+						expect(
+							await h.call('session.abort', { workId, sessionId }),
+						).toMatchObject({ aborted: true })
+					else
+						await h.call('session.send', {
+							workId,
+							sessionId,
+							text: later,
+							mode: 'steer',
+						})
+				})
+				await h.idle()
+				if (scenario !== '提交时纠正') {
+					expect(await project.readFile(file)).toEqual(original)
+					expect(project.store.getSession(sessionId)?.status).toBe(
+						'interrupted',
+					)
+					await h.restart()
+					await h.call('crew.resume', { workId })
+					await h.idle()
+					expect(h.requests).toHaveLength(
+						correctedRepair ? 5 : repairing || deferred ? 4 : 3,
+					)
+					expect((await project.readFile(file)).toString().trim()).toBe(draft)
+					if (repairing) {
+						expect(h.requests[3]).toContain('请只输出下列部分')
+						if (correctedRepair) {
+							if (abortPending)
+								expect(h.requests[4]).not.toContain('钟楼一片漆黑。')
+							else expect(h.requests[4]).toContain('钟楼一片漆黑。')
+							expect(h.requests[4]).toContain(correction)
+						}
+						const { scenes } = await readChapterScripts(project, ref)
+						expect(scenes.map((scene) => scene.source.trim())).toEqual([
+							draft,
+							repair,
+						])
+					}
+					if (deferred) {
+						expect(h.requests[3]).toContain(later)
+						expect(project.store.getSession(sessionId)?.progress?.phase).toBe(
+							'writing',
+						)
+						await h.restart()
+						await h.call('crew.resume', { workId })
+						await h.idle()
+						expect(h.requests).toHaveLength(5)
+						expect(JSON.parse(h.requests[4]).messages).toEqual(
+							JSON.parse(h.requests[3]).messages,
+						)
+						expect((await project.readFile(file)).toString().trim()).toBe(final)
+					}
+				} else {
+					expect(h.requests).toHaveLength(4)
+					expect(h.requests[3]).toContain(later)
+					expect((await project.readFile(file)).toString().trim()).toBe(final)
+				}
+				expect(project.store.getSession(sessionId)).toMatchObject({
+					status: 'done',
+					progress: {
+						phase: 'validated',
+						validatedOutputRef: {
+							revision: before + (repairing || deferred ? 2 : 1),
+						},
+					},
+				})
+				return
+			}
+			await h.call('session.send', {
+				workId,
+				sessionId,
+				text: later,
+				mode: 'follow_up',
+			})
+			if (consecutive) {
+				writerModel = 'replacement-writer'
+				for (const text of [first, second])
+					await h.call('session.send', {
+						workId,
+						sessionId,
+						text,
+						mode: 'steer',
+					})
+			}
+			release.resolve()
+			await h.idle()
+			if (consecutive) {
+				expect(h.requests).toHaveLength(6)
+				expect(JSON.parse(h.requests[2]).model).toBe('first-writer')
+				for (const request of h.requests.slice(3))
+					expect(JSON.parse(request).model).toBe('replacement-writer')
+				expect(h.requests[3]).toContain(first)
+				expect(h.requests[3]).not.toContain(second)
+				expect(h.requests[4]).toContain(second)
+				expect(h.requests[4]).not.toContain(later)
+				expect(h.requests[5]).toContain(later)
+			} else {
+				expect(h.requests).toHaveLength(4)
+				expect((await project.readFile(file)).toString().trim()).toBe(draft)
+				expect(project.store.getSession(sessionId)?.progress?.phase).toBe(
+					'writing',
+				)
+				const manual = draft.replace('雨中，雨声。', '创作者保留了这句。')
+				if (scenario === '现稿已变')
+					await saveSceneScript(project, { ref, sceneId, source: manual })
+				await h.restart()
+				await h.call('crew.resume', { workId })
+				const queue = await h.idle()
+				if (scenario === '现稿已变') {
+					expect(queue.entries.find((e) => e.workId === workId)?.state).toBe(
+						'needs_attention',
+					)
+					expect(h.requests).toHaveLength(4)
+					expect((await project.readFile(file)).toString().trim()).toBe(manual)
+					return
+				}
+				expect(h.requests).toHaveLength(5)
+				expect(JSON.parse(h.requests[4]).messages).toEqual(
+					JSON.parse(h.requests[3]).messages,
+				)
+			}
+			expect((await project.readFile(file)).toString().trim()).toBe(final)
+			expect(project.store.getSession(sessionId)).toMatchObject({
+				status: 'done',
+				progress: {
+					phase: 'validated',
+					validatedOutputRef: { revision: before + 2 },
+				},
+			})
+		} finally {
+			release.resolve()
+			await h.shutdown()
+			project.close()
+			await rm(root, { recursive: true, force: true })
+		}
+	},
+	15000,
+)
+
 it.each(['0.3.2', '0.3.3'])(
 	'%s 补答 401 重开后使用原备料笔记，不重发备料并正常落笔',
 	async (version) => {
@@ -968,38 +1406,7 @@ it.each(['0.3.2', '0.3.3'])(
 			},
 		})
 		try {
-			await prepareVisualResult({ project, workId, volumeId })
-			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
-			await h.call('workflow.update', {
-				workId,
-				scopeKind: 'work',
-				steps: [
-					{ stepId: 'outline', role: 'archivist', enabled: true, gate: 'auto' },
-					{
-						stepId: 'first_chapter_visual',
-						role: 'painter',
-						enabled: true,
-						gate: 'auto',
-					},
-					{
-						stepId: 'ch1_playtest',
-						role: 'producer',
-						enabled: true,
-						gate: 'auto',
-					},
-					...noChapterModel.map((step) => ({
-						...step,
-						enabled: step.stepId === 'chapter_write',
-					})),
-					{
-						stepId: 'chapter_inspect',
-						role: 'art_supervisor',
-						enabled: false,
-						gate: 'auto',
-					},
-				],
-			})
-			await h.call('crew.start', { workId })
+			await startWriter(h, project)
 			await Promise.race([
 				entered.promise,
 				h.idle().then(() => {

@@ -188,6 +188,10 @@ export async function bindLibraryHost(page: Page, data: string, root: string) {
 			if (op !== 'progress' || !playerProgressRequest.check(first))
 				throw new Error(`Invalid host operation: ${op}`)
 			const request = first
+			if (request.operation === 'captureStage') {
+				const shot = await page.screenshot({ clip: request.rect })
+				return `data:image/png;base64,${shot.toString('base64')}`
+			}
 			const key = /^package:(\d+):([a-f0-9-]+)$/.exec(request.workId)
 			if (key && !library.hasVersion(key[2], Number(key[1])))
 				throw new Error('Work version changed')

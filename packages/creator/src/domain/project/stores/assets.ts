@@ -54,6 +54,9 @@ function mapAsset(row: AssetRow): AssetRecord {
 	}
 }
 
+// 未采用的样片候选只在样片里展示，不计入正式素材的待选数量。
+export const privateSample = `(state = 'pending' AND candidate_id GLOB 'sample-*')`
+
 export interface UpsertAssetInput {
 	workId: string
 	assetId: string

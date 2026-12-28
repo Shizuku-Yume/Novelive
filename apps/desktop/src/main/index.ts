@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { CloseAction, HostState } from '@novelive/creator/contract'
 import { noveliveResourceResponse } from '@novelive/creator/host-runtime/cache'
+import { readLocalMusic } from '@novelive/creator/host-runtime/music'
 import {
 	app,
 	BrowserWindow,
@@ -103,7 +105,12 @@ else
 protocol.registerSchemesAsPrivileged([
 	{
 		scheme: 'novelive',
-		privileges: { standard: true, secure: true, corsEnabled: true },
+		privileges: {
+			standard: true,
+			secure: true,
+			corsEnabled: true,
+			stream: true,
+		},
 	},
 ])
 
@@ -569,6 +576,7 @@ app.whenReady().then(async () => {
 		const response = await noveliveResourceResponse(
 			{
 				cacheRoot: join(app.getPath('userData'), 'cache'),
+				range: request.headers.get('range'),
 				resolveProjectDir: async (workId) => {
 					if (
 						!workId ||
@@ -614,6 +622,21 @@ app.whenReady().then(async () => {
 			properties: ['openDirectory'],
 		})
 		return result.filePaths[0] ?? null
+	})
+	ipcMain.handle('novelive:pick-music', async (_event, authorized: unknown) => {
+		if (authorized !== true) return null
+		const result = await dialog.showOpenDialog({
+			properties: ['openFile'],
+			filters: [{ name: 'WAV / MP3 / OGG', extensions: ['wav', 'mp3', 'ogg'] }],
+		})
+		const path = result.filePaths[0]
+		if (!path) return null
+		const { bytes } = await readLocalMusic(path)
+		return {
+			path,
+			bytes,
+			contentId: createHash('sha256').update(bytes).digest('hex'),
+		}
 	})
 	ipcMain.handle('novelive:pick-files', async (_event, kind: unknown) => {
 		if (kind === 'package') {

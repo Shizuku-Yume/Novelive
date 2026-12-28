@@ -233,6 +233,7 @@ function directFixture(
 				name: 'art_direct',
 				arguments: {
 					chapterId,
+					summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 					scenes: [{ sceneId, directives: [], newAssets: [], merges: {} }],
 				},
 			},
@@ -1450,6 +1451,7 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						if (chapterId === 'ch0001') {
 							return kernelSse('art_direct', {
 								chapterId,
+								summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 								scenes: [
 									{
 										sceneId,
@@ -1488,6 +1490,7 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 						}
 						return kernelSse('art_direct', {
 							chapterId,
+							summary: '晨光中，爱丽丝站在画面中央招呼伙伴出发。',
 							scenes: [
 								{
 									sceneId,
@@ -1496,6 +1499,12 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 											atLineId: firstLineId,
 											op: 'bg',
 											asset: 'bg-corridor/day',
+										},
+										{
+											atLineId: firstLineId,
+											op: 'show',
+											asset: 'alice/casual/neutral',
+											slot: 'center',
 										},
 									],
 								},
@@ -2919,7 +2928,12 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 			expect(
 				events.some((e) => e.type === 'gate_paused' && e.gateKey === 'outline'),
 			).toBe(false)
-			expect(events.some((e) => e.type === 'work_needs_attention')).toBe(true)
+			expect(events).toContainEqual(
+				expect.objectContaining({
+					type: 'work_needs_attention',
+					detail: expect.stringContaining('本卷还缺分卷摘要'),
+				}),
+			)
 
 			// 恢复制作会重新校验并再补派一次，不设补派次数上限。
 			await scheduler.resumeWork(boot.workId)
@@ -3881,7 +3895,7 @@ describe('agent-crew W2 end-to-end integration suite', () => {
 				vision: visionFor('runner-full'),
 				render: undefined,
 				progress: () => {},
-				recordUsage: { text() {}, image() {} },
+				recordUsage: () => () => {},
 			}
 
 			await runClassify(stepCtx)

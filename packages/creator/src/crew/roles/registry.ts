@@ -1,3 +1,4 @@
+import { crewRoleTitles } from '../../contract/refs'
 import {
 	type AnchorKind,
 	CREW_ROLES,
@@ -74,7 +75,7 @@ const FOCUS_KIND_LABELS: Readonly<Record<MessageFocusKind, string>> = {
 const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	producer: {
 		id: 'producer',
-		title: '制片',
+		title: crewRoleTitles.producer,
 		badge: '制',
 		anchors: ['work'],
 		canInitiateToCreator: true,
@@ -87,7 +88,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	archivist: {
 		id: 'archivist',
-		title: '资料员',
+		title: crewRoleTitles.archivist,
 		badge: '资',
 		anchors: ['import', 'volume', 'bible', 'rule_topic'],
 		canInitiateToCreator: false,
@@ -112,7 +113,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	writer: {
 		id: 'writer',
-		title: '编剧',
+		title: crewRoleTitles.writer,
 		badge: '编',
 		anchors: ['chapter', 'rule_topic'],
 		canInitiateToCreator: false,
@@ -135,7 +136,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	reviewer: {
 		id: 'reviewer',
-		title: '审稿',
+		title: crewRoleTitles.reviewer,
 		badge: '审',
 		anchors: ['chapter', 'rule_topic'],
 		canInitiateToCreator: false,
@@ -160,7 +161,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	director: {
 		id: 'director',
-		title: '导演',
+		title: crewRoleTitles.director,
 		badge: '导',
 		anchors: ['chapter', 'rule_topic'],
 		canInitiateToCreator: false,
@@ -183,7 +184,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	painter: {
 		id: 'painter',
-		title: '画师',
+		title: crewRoleTitles.painter,
 		badge: '画',
 		anchors: ['style', 'character', 'location', 'cg', 'chapter', 'rule_topic'],
 		canInitiateToCreator: false,
@@ -207,7 +208,7 @@ const ROLE_DEFINITIONS: Readonly<Record<CrewRole, RoleDefinition>> = {
 	},
 	art_supervisor: {
 		id: 'art_supervisor',
-		title: '美术监修',
+		title: crewRoleTitles.art_supervisor,
 		badge: '监',
 		anchors: ['style', 'character', 'location', 'cg', 'chapter', 'rule_topic'],
 		linkedToRole: 'painter',

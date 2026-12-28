@@ -6,16 +6,23 @@ import { createWriterScriptFinishTurnHook } from '../../agent-runtime'
 import type { CreationDefaults } from '../../contract/settings'
 import type { WriterBlock, WriterPreset } from '../../contract/writer'
 import { type ResolvedBible, resolveInheritedBible } from '../../domain/bible'
+import { adaptationChapters } from '../../domain/outline'
 import type { DomainProject } from '../../domain/project'
+import { nameplateRules, normalizeNameplates } from '../../domain/publication'
 import {
 	DomainScriptError,
+	type ReadChapterScriptsResult,
 	readChapterScripts,
 	saveSceneScript,
+	spokenLine,
 	validateSceneScript,
 } from '../../domain/script'
 import { effectiveWork, preferences } from '../../domain/settings'
 import { SourceIndex } from '../../domain/source'
 import { sampleWorkId } from '../../domain/usage'
+import { alike, letterPairs, lettersOf } from '../alike'
+import { replaceDraft as applyDraftReplacements } from '../writer'
+import { earlierExtras, earlierStory, unnamedCharacters } from './extras'
 
 const SCENE_ID_RE = /^[0-9a-f]{8}$/
 const SCENE_HEADER_RE = /^scene(?:\s|$)/
@@ -29,14 +36,10 @@ const ADAPTATION_LABELS: Record<string, string> = {
 }
 
 const DENSITY_LABELS: Record<string, string> = {
-	loose: '宽松（编剧仅写关键转场，常规舞台由导演补充）',
-	standard: '标准（按常规场景切换保留必要舞台提示）',
-	aggressive: '高密度（可在适当时机辅以节奏与演出提示）',
+	loose: '宽松',
+	standard: '标准',
+	aggressive: '高密度',
 }
-
-import { alike, letterPairs, lettersOf } from '../alike'
-import { replaceDraft as applyDraftReplacements } from '../writer'
-import { earlierExtras, earlierStory } from './extras'
 
 export type WriterReplacementRule =
 	import('../../contract/config-schema').WriterReplacement
@@ -54,6 +57,8 @@ export interface BuildWriterDraftContextOptions extends WriterPromptOptions {
 	creationDefaults?: CreationDefaults
 	sampleText?: string
 	sourceIds?: readonly string[]
+	/** 独立试制：只用指定段落，不带设定、现稿和前文。 */
+	excerpt?: boolean
 	workId: string
 	volumeId: string
 	chapterId: string
@@ -65,6 +70,8 @@ export interface WriterDraftContext {
 	source: string
 	bible: string
 	context: string
+	/** 只有章尾属于已经演过的衔接段；同场摘句不参与开头去重。 */
+	previousTail: string
 	systemAddendum: string
 	userPrompt: string
 	chapterTitle: string
@@ -104,9 +111,15 @@ export interface CreateWriterChapterDraftHookOptions {
 	context?: string
 	sceneId?: string
 	trial?: boolean
+	excerpt?: boolean
 	onPreview?: (result: import('../../contract/writer').WriterComparison) => void
+	expectedRevision?: number
+	hasCorrection?: () => boolean
+	/** 从同一次落笔的历史回复还原补场底稿，不写回、不再要求模型修正。 */
+	rebuilding?: () => boolean
+	onRecord?: (revision: number, completedSceneIds?: string[]) => void
 	onSaved?: (saved: WriterDraftSaveResult) => void
-	onInvalid?: (errors: string[]) => void
+	onInvalid?: (errors: string[], keepScenes: boolean) => void
 }
 
 function formatParagraphId(index: number): string {
@@ -179,16 +192,25 @@ export function mergeDraftScenes(
 	held: readonly string[],
 	scenes: readonly string[],
 	paragraphIds: readonly string[],
-): string[] {
+): string[] | undefined {
 	const range = (scene: string) => ({
 		scene,
 		...sceneRange(scene, paragraphIds),
 	})
-	const next = scenes.map(range)
-	if (next.some((row) => row.from < 0 || row.to < row.from)) return [...scenes]
-	const kept = held
-		.map(range)
-		.filter((old) => !next.some((n) => old.from <= n.to && n.from <= old.to))
+	const next = scenes.map(range).sort((a, b) => a.from - b.from)
+	if (next.some((row) => row.from < 0 || row.to < row.from)) return
+	const kept = []
+	for (const old of held.map(range)) {
+		// 补交可能仍用对齐前的段号。不能拿一小段覆盖整场，也不能把它追加到场尾。
+		let cursor = old.from
+		for (const row of next) {
+			if (row.to < cursor || row.from > old.to) continue
+			if (row.from > cursor) return
+			cursor = row.to + 1
+		}
+		if (cursor === old.from) kept.push(old)
+		else if (cursor <= old.to) return
+	}
 	return [...kept, ...next]
 		.sort((a, b) => a.from - b.from)
 		.map((row) => row.scene)
@@ -302,6 +324,144 @@ export function alignDraftSources(
 	}
 }
 
+/** 只用本章唯一的整段原文作锚点。说话人可能被改错，不能把人名算进正文。 */
+function paragraphAnchors(texts: readonly string[]) {
+	const index = new Map<string, number>()
+	for (const [i, text] of texts.entries()) {
+		const key = lettersOf(text)
+		if (key.length >= 6) index.set(key, index.has(key) ? -1 : i)
+	}
+	return (lines: readonly ScriptLine[]) => {
+		const anchors = new Set<number>()
+		for (const line of lines) {
+			if (line.type !== 'text') continue
+			let body = ''
+			for (const part of line.content)
+				if (part.type === 'text') body += part.text
+			const at = index.get(lettersOf(body))
+			if (at !== undefined && at >= 0) anchors.add(at)
+		}
+		return anchors
+	}
+}
+
+/** 用两场正文中同序出现的原文锚点核对重演，不以可修改的 source 分界判断。 */
+function checkDraftOverlap(
+	scenes: readonly string[],
+	ids: readonly string[],
+	anchors: readonly Set<number>[],
+	failing: Set<number>,
+	errors: string[],
+	reply: string,
+	confirmed: Map<string, string>,
+) {
+	const ranges = scenes.map((scene) => sceneRange(scene, ids))
+	const repairs = new Map<number, number>()
+	const played = new Map<number, { scene: number; position: number }[]>()
+	// 落笔只交纯文本。确认单独写在首个 scene 前，随会话保存，不进入剧本。
+	const preamble = reply.slice(
+		0,
+		Math.max(0, reply.search(/^\s*scene(?:\s|$)/m)),
+	)
+	const reasons = new Map<string, string>()
+	for (const line of preamble.split('\n')) {
+		const match = /^确认复现 (\d+\/\d+ \S+)[:：]\s*(.+)$/.exec(line.trim())
+		if (match?.[2].trim()) reasons.set(match[1], match[2].trim())
+	}
+	const retained = new Set<string>()
+	for (const [j, current] of anchors.entries()) {
+		const shared = new Map<
+			number,
+			{ at: number; left: number; right: number }[]
+		>()
+		let position = 0
+		for (const at of current) {
+			const prior = played.get(at) ?? []
+			for (const left of prior) {
+				const matches = shared.get(left.scene) ?? []
+				matches.push({ at, left: left.position, right: position })
+				shared.set(left.scene, matches)
+			}
+			prior.push({ scene: j, position: position++ })
+			played.set(at, prior)
+		}
+		for (const [i, matches] of shared) {
+			let start = 0
+			for (let end = 1; end <= matches.length; end++) {
+				const next = matches[end]
+				const last = matches[end - 1]
+				if (
+					next &&
+					next.left === last.left + 1 &&
+					next.right === last.right + 1
+				)
+					continue
+				const from = matches[start].at
+				const to = last.at
+				start = end
+				if (from === to) continue
+				const range = `${ids[from]}-${ids[to]}`
+				const key = `${i + 1}/${j + 1} ${range}`
+				// 确认只适用于这两场的这一版正文，改分界不影响；改词、换人须重新核对。
+				if (reasons.has(key) || confirmed.size) {
+					const identity = `${key}\n${scenes[i].replace(SCENE_SOURCE_RE, '')}\n${scenes[j].replace(SCENE_SOURCE_RE, '')}`
+					const reason = reasons.get(key) ?? confirmed.get(identity)
+					if (reason) {
+						confirmed.set(identity, reason)
+						retained.add(identity)
+						continue
+					}
+				}
+				errors.push(
+					`第 ${i + 1} 场与第 ${j + 1} 场重复演出了原文 ${range}。请核对分界和说话人，不能只改出处。若是有意的回忆、引用或不同视角，请保留原句和说话人，在首个 scene 前单独写一行「确认复现 ${key}：」并在冒号后写明具体理由。`,
+				)
+				repairs.set(i, j)
+			}
+		}
+	}
+	for (const key of confirmed.keys())
+		if (!retained.has(key)) confirmed.delete(key)
+	// 后场尚未补交，但前场已经写到它的出处，须在补交之前一起核对。
+	for (const [i, prior] of anchors.entries()) {
+		for (const j of failing) {
+			if (j <= (repairs.get(i) ?? i)) continue
+			let start: number | undefined
+			for (const at of prior) {
+				if (at < ranges[j].from || at > ranges[j].to || anchors[j].has(at))
+					continue
+				if (start === undefined || start > at) {
+					start = at
+					continue
+				}
+				errors.push(
+					`第 ${i + 1} 场已写到第 ${j + 1} 场出处内的 ${ids[start]}、${ids[at]}。请对照原文核对两场的分界和说话人，避免重演；有意的回忆、引用和不同视角要保留。`,
+				)
+				repairs.set(i, j)
+				break
+			}
+		}
+	}
+	// 把跨界的几场作为一组退回，否则“保持每场出处不变”会逼编剧照旧段号重写。
+	const groups = []
+	let end = -1
+	for (const [i, j] of [...repairs].sort(([a], [b]) => a - b)) {
+		if (i <= end) continue
+		end = j
+		for (let k = i; k <= end; k++) {
+			end = Math.max(end, repairs.get(k) ?? end)
+			failing.delete(k)
+		}
+		const from = ranges[i].from
+		const to = ranges[end].to
+		groups.push({
+			from,
+			to,
+			prompt: `第 ${i + 1}–${end + 1} 场｜source ${ids[from]}-${ids[to]}（整组范围不变，组内可修正分界，交回这组完整场次）`,
+		})
+	}
+	return groups
+}
+
 function parseDraftScenes(rawAssistantText: string): ParsedDraftScenes {
 	const { text, strippedFences } = stripOuterCodeFences(rawAssistantText)
 	if (!text) {
@@ -329,58 +489,126 @@ function parseDraftScenes(rawAssistantText: string): ParsedDraftScenes {
 	return { scenes, strippedFences }
 }
 
-async function resolvePreviousChapterId(
+/** 原文只标到场。按重复短语在场内的位置取附近几句，不推断逐句对应或建立替换表。 */
+function earlierPhrasing(
 	project: DomainProject,
-	workId: string,
-	volumeId: string,
-	chapterId: string,
-	workChapterIds?: readonly string[],
-): Promise<string | undefined> {
-	if (workChapterIds && workChapterIds.length > 0) {
-		const idx = workChapterIds.indexOf(chapterId)
-		if (idx > 0) {
-			return workChapterIds[idx - 1]
-		}
-		if (idx === 0) {
-			return undefined
+	ref: ChapterRef,
+	previous: ReadChapterScriptsResult,
+	current: readonly { text: string }[],
+	tail: readonly string[],
+) {
+	const frequencies = new Map<string, number>()
+	function* phrases(text: string) {
+		// 只采相连的词，不跨句拼短语，也不把无空格的整句当一个词。
+		let last = ''
+		let pair = ''
+		let end = 0
+		for (const match of text.matchAll(/\p{L}+(?:[’']\p{L}+)*/gu)) {
+			const word = match[0].toLowerCase()
+			if (word.length >= 3)
+				frequencies.set(word, (frequencies.get(word) ?? 0) + 1)
+			if (last && /^[ \t]+$/.test(text.slice(end, match.index))) {
+				if (pair) yield { key: `${pair} ${word}`, offset: match.index }
+				pair = `${last} ${word}`
+				yield { key: pair, offset: match.index }
+			} else pair = ''
+			last = word
+			end = match.index + match[0].length
 		}
 	}
-	const chapters = project.store.listChapters(workId)
-	const idx = chapters.findIndex(
-		(ch) => ch.chapterId === chapterId && ch.volumeId === volumeId,
+	const wanted = new Set<string>()
+	for (const { text } of current)
+		for (const { key } of phrases(text)) wanted.add(key)
+	if (!wanted.size) return ''
+	const source = new Map(
+		new SourceIndex(project.database)
+			.paragraphs(ref.workId, [ref.chapterId])
+			.map((p) => [p.paragraphId, p.text]),
 	)
-	if (idx > 0) {
-		return chapters[idx - 1]?.chapterId
+	const ids = previous.chapter.paragraphIds
+	const candidates = []
+	for (const scene of previous.scenes) {
+		const range = scene.parsed[0]?.source
+		if (!range) continue
+		const first = ids.indexOf(range.from)
+		const last = ids.indexOf(range.to)
+		if (first < 0 || last < first) continue
+		const parts = ids.slice(first, last + 1).map((id) => source.get(id))
+		if (parts.includes(undefined)) continue
+		const text = parts.join('\n')
+		for (const { key, offset } of phrases(text)) {
+			if (key.length <= 60 && wanted.has(key))
+				candidates.push({ scene, text, key, offset })
+		}
 	}
-	return undefined
+	// 同一短语在不同场都用过，算两份证据，但不当成两个独立词义稀释词权。
+	// 短词仍参与整词匹配，不单独加分。同分取最近一处。
+	const firstScene = new Map<string, string>()
+	let best: (typeof candidates)[number] | undefined
+	let score = 0.6
+	for (const candidate of candidates) {
+		const { key, scene } = candidate
+		if (!firstScene.has(key)) firstScene.set(key, scene.sceneId)
+		const repeated = firstScene.get(key) !== scene.sceneId
+		let weight = 0
+		for (const word of key.split(' ')) {
+			const count = frequencies.get(word)
+			if (count) weight += repeated ? 2 / (count - 1) : 1 / count
+		}
+		if (weight < score) continue
+		score = weight
+		best = candidate
+	}
+	if (!best) return ''
+	const { scene, text, offset } = best
+	const plain = (line: string) => line.replace(/\s+#[\da-f]{4}\s*$/i, '').trim()
+	const seen = new Set(tail.map(plain))
+	const lines = scene.source.split(/\r?\n/).map(plain).filter(spokenLine)
+	const center = Math.floor((lines.length * offset) / text.length)
+	const excerpt: string[] = []
+	for (const line of lines.slice(Math.max(0, center - 2), center + 2)) {
+		if (line.length > 100 || seen.has(line)) continue
+		seen.add(line)
+		excerpt.push(line)
+	}
+	if (!excerpt.length) return ''
+	const start = Math.max(0, offset - 60)
+	const end = offset + 60
+	let quote = text.slice(start, end)
+	if (start) quote = `…${quote.replace(/^\S*\s/, '')}`
+	if (end < text.length) quote = `${quote.replace(/\s\S*$/, '')}…`
+	return `\n\n### 上一章原文与同场摘句（${scene.sceneId}，不是逐句对译）\n同一事物沿用前文译名，人物口吻看当时语境。保留有意的昵称和错字，习语按原意处理。不要重演。\n${quote.trim()}\n${excerpt.join('\n')}`
 }
 
-async function readPreviousTailLines(
+async function readPreviousContext(
 	project: DomainProject,
 	ref: ChapterRef,
 	tailCount: number,
-): Promise<string[]> {
-	if (tailCount <= 0) {
-		return []
-	}
+	current: readonly { text: string }[],
+) {
 	try {
 		const prevScripts = await readChapterScripts(project, ref)
-		if (prevScripts.scenes.length === 0) {
-			return []
-		}
+		if (!prevScripts.scenes.length) return
 		const allLines = prevScripts.scenes.flatMap((scene) =>
 			scene.source
 				.split(/\r\n?|\n/)
 				.map((line) => line.trimEnd())
 				.filter((line) => line.length > 0),
 		)
-		return allLines.slice(-tailCount)
+		const tail = allLines.slice(-tailCount)
+		const previousTail = tail.join('\n')
+		return {
+			previousTail,
+			context:
+				previousTail +
+				earlierPhrasing(project, ref, prevScripts, current, tail),
+		}
 	} catch (error) {
 		if (
 			error instanceof DomainScriptError &&
 			error.code === 'chapter_not_found'
 		) {
-			return []
+			return
 		}
 		throw error
 	}
@@ -526,62 +754,6 @@ function textParagraphs(body: string, ids: readonly string[]) {
 	}))
 }
 
-/**
- * 人物表按全书整理，名字常比原文揭晓得早。拿原文核对名字第一次出现的位置，
- * 告诉编剧本章哪些人还不能用真名。译本里查不到的名字不作判断。
- */
-function unnamedCharacters(
-	project: DomainProject,
-	workId: string,
-	chapterId: string,
-	bible: ResolvedBible,
-	chapterSeqMap: ReadonlyMap<string, number>,
-	source: string,
-): Map<string, string> {
-	const names = new Map(
-		bible.character
-			// 前几卷就登场的人，名字早已揭晓。
-			.filter(
-				(c) => !c.firstSeenChapter || chapterSeqMap.has(c.firstSeenChapter),
-			)
-			.map((c) => [
-				c.id,
-				[
-					c.name,
-					c.originalName ?? '',
-					...bible.glossary
-						.filter((g) => g.written === c.name)
-						.map((g) => g.original),
-				].flatMap((name) =>
-					name.split(/[\s·・=＝]+/).filter((part) => part.length > 1),
-				),
-			]),
-	)
-	const here = chapterSeqMap.get(chapterId) ?? 0
-	const notes = new Map<string, string>()
-	for (const [id, at] of new SourceIndex(project.database).firstMentions(
-		workId,
-		names,
-		here,
-	)) {
-		const { name, aliases = [] } = bible.character.find((c) => c.id === id) ?? {
-			name: id,
-		}
-		const used = aliases.filter((alias) => source.includes(alias))
-		const how = used.length
-			? `不要写「${name}」，照原文叫「${used.join('」「')}」：对白写成「${id} as ${used[0]}: 」，旁白也这样称呼`
-			: `对白写成「${id} as 原文当时的叫法: 」，旁白和别人的台词也不提真名`
-		if (at.chapterId === chapterId)
-			notes.set(
-				id,
-				`原文到 ${at.paragraphId} 才出现这个名字，在那之前${how}（故事跟随的主角自己除外）`,
-			)
-		else if ((chapterSeqMap.get(at.chapterId) ?? 0) > here)
-			notes.set(id, `本章原文还没出现「${name}」这个名字，${how}`)
-	}
-	return notes
-}
-
 export async function buildWriterDraftContext(
 	project: DomainProject,
 	options: BuildWriterDraftContextOptions,
@@ -589,21 +761,23 @@ export async function buildWriterDraftContext(
 	const { workId, volumeId, chapterId } = options
 	const ref: ChapterRef = { workId, volumeId, chapterId }
 
+	const { excerpt, sampleText } = options
+	if (excerpt && !options.sourceIds?.length)
+		throw new Error('请先选择试制段落。')
 	const [storedWork, chapterDoc, rawChapterBytes, rawBible] = await Promise.all(
 		[
 			project.readOptional(projectFiles.work(volumeId, workId)),
 			project.readOptional(projectFiles.chapter(ref)),
-			options.sampleText !== undefined
-				? Buffer.from(options.sampleText)
+			sampleText !== undefined
+				? Buffer.from(sampleText)
 				: (await project.exists(projectFiles.chapterText(chapterId)))
 					? project.readFile(projectFiles.chapterText(chapterId))
 					: undefined,
-			resolveInheritedBible(project, { level: 'work', volumeId, workId }),
+			excerpt
+				? undefined
+				: resolveInheritedBible(project, { level: 'work', volumeId, workId }),
 		],
 	)
-
-	const chapterRecord = project.store.getChapter(workId, chapterId)
-	const chapterTitle = chapterDoc?.title ?? chapterRecord?.title ?? chapterId
 
 	const workDoc = storedWork
 		? effectiveWork(
@@ -612,23 +786,10 @@ export async function buildWriterDraftContext(
 				options.creationDefaults,
 			)
 		: undefined
-	const chapterSeqMap = new Map<string, number>()
-	if (workDoc?.chapterIds) {
-		workDoc.chapterIds.forEach((id, index) => {
-			chapterSeqMap.set(id, index + 1)
-		})
-	}
-	for (const ch of project.store.listChapters(workId)) {
-		chapterSeqMap.set(ch.chapterId, ch.seq)
-	}
-	const targetSeq = chapterSeqMap.get(chapterId) ?? chapterRecord?.seq
-	const bible = filterBibleForChapter(rawBible, chapterSeqMap, targetSeq)
-
-	const scripts = options.sceneId
-		? await readChapterScripts(project, ref)
-		: undefined
-	const original = scripts?.scenes.find((s) => s.sceneId === options.sceneId)
-	if (options.sceneId && !original) throw new Error('所选场次不存在。')
+	const sceneId = excerpt ? undefined : options.sceneId
+	const scripts = sceneId ? await readChapterScripts(project, ref) : undefined
+	const original = scripts?.scenes.find((s) => s.sceneId === sceneId)
+	if (sceneId && !original) throw new Error('所选场次不存在。')
 	const ids = scripts?.chapter.paragraphIds ?? []
 	const range = original?.parsed[0]?.source
 	const sourceIds =
@@ -637,7 +798,11 @@ export async function buildWriterDraftContext(
 			? ids.slice(ids.indexOf(range.from), ids.indexOf(range.to) + 1)
 			: undefined)
 	const docParagraphIds =
-		options.sampleText !== undefined ? [] : (chapterDoc?.paragraphIds ?? [])
+		sampleText === undefined
+			? (chapterDoc?.paragraphIds ?? [])
+			: excerpt
+				? (sourceIds ?? [])
+				: []
 	const all = rawChapterBytes
 		? textParagraphs(rawChapterBytes.toString('utf8'), docParagraphIds)
 		: new SourceIndex(project.database)
@@ -655,20 +820,53 @@ export async function buildWriterDraftContext(
 		(p): p is NonNullable<typeof p> =>
 			p !== undefined && (!sourceIds || sourceIds.includes(p.id)),
 	)
-	const prevChapterId = await resolvePreviousChapterId(
-		project,
-		workId,
-		volumeId,
-		chapterId,
-		workDoc?.chapterIds,
-	)
-	const prevTailLines = prevChapterId
-		? await readPreviousTailLines(
-				project,
-				{ workId, volumeId, chapterId: prevChapterId },
-				options.prevTailLines ?? 8,
-			)
-		: []
+	if (!rawBible) {
+		if (selected.length !== sourceIds?.length)
+			throw new Error('所选试制段落与本章原文不对应。')
+		return {
+			...formatDraft(options, {
+				settings: workDoc?.settings,
+				targetLanguage: workDoc?.language ?? 'zh-CN',
+				paragraphs: selected,
+				bible: '',
+				context: '',
+				chapterTitle: '试制片段',
+			}),
+			revealedCharacterIds: [],
+		}
+	}
+
+	const chapterRecord = project.store.getChapter(workId, chapterId)
+	const chapterTitle = chapterDoc?.title ?? chapterRecord?.title ?? chapterId
+	const chapterSeqMap = new Map<string, number>()
+	if (workDoc?.chapterIds) {
+		workDoc.chapterIds.forEach((id, index) => {
+			chapterSeqMap.set(id, index + 1)
+		})
+	}
+	for (const ch of project.store.listChapters(workId)) {
+		chapterSeqMap.set(ch.chapterId, ch.seq)
+	}
+	const targetSeq = chapterSeqMap.get(chapterId) ?? chapterRecord?.seq
+	const bible = filterBibleForChapter(rawBible, chapterSeqMap, targetSeq)
+	const chapters = adaptationChapters(project, workId)
+	const index = chapters.findIndex((ch) => ch.chapterId === chapterId)
+	const prevChapterId = chapters[index - 1]?.chapterId
+	const tailCount = options.prevTailLines ?? 8
+	const contextBlocks = options.blocks?.filter((b) => b.source === 'context')
+	const includeExamples =
+		!options.revision &&
+		workId !== sampleWorkId &&
+		(!contextBlocks?.length || contextBlocks.some((b) => b.enabled))
+	const previous =
+		prevChapterId && tailCount > 0
+			? await readPreviousContext(
+					project,
+					{ workId, volumeId, chapterId: prevChapterId },
+					tailCount,
+					includeExamples ? selected : [],
+				)
+			: undefined
 
 	return {
 		...formatDraft(options, {
@@ -691,7 +889,8 @@ export async function buildWriterDraftContext(
 						) +
 						(await earlierStory(project, ref)) +
 						(await earlierExtras(project, ref, rawBible)),
-			context: prevTailLines.join('\n'),
+			context: previous?.context ?? '',
+			previousTail: previous?.previousTail,
 			chapterTitle,
 			chapterId: workId === sampleWorkId ? undefined : chapterId,
 			prevChapterId,
@@ -806,13 +1005,14 @@ export function sampleWriterDraft(
 }
 
 function formatDraft(
-	options: WriterPromptOptions,
+	options: WriterPromptOptions & { excerpt?: boolean },
 	{
 		settings,
 		targetLanguage,
 		paragraphs,
 		bible,
 		context,
+		previousTail = '',
 		chapterTitle,
 		chapterId,
 		prevChapterId,
@@ -823,6 +1023,7 @@ function formatDraft(
 		paragraphs: { id: string; text: string }[]
 		bible: string
 		context: string
+		previousTail?: string
 		chapterTitle: string
 		chapterId?: string
 		prevChapterId?: string
@@ -841,10 +1042,16 @@ function formatDraft(
 		]),
 	)
 	const addendumParts = [
-		options.revision ? '## 本次返修参数' : '## 本次整章初稿创作参数',
+		options.revision ? '## 本次返修参数' : '## 本次初稿创作参数',
+		options.excerpt
+			? '- 只改编所选片段，不补前情、不续写。说话人自拟小写英文 ID，每句用「ID as 显示名: 」标明原文当时的称呼，未知身份不猜名。'
+			: null,
 		`- 目标语言：${targetLanguage}（直接以此语言创作，严禁先写源语言再机翻）`,
 		`- 改编强度：${ADAPTATION_LABELS[adaptation] ?? adaptation}`,
-		`- 演出密度：${DENSITY_LABELS[density] ?? density}`,
+		options.revision
+			? '- 只改交办处。先核对引语前后的说话人，保留原有心声、语气、等待与演出落点。'
+			: '- 按点击顺序读一遍：姓名栏或心声已交代的归属不另占一击；动作和语气跟对人，有意的沉默和转折独立留拍。纸上实际写下的信文或字条逐句用旁白 {form letter}…{/form}，落款用 {form signature}…{/form}；不要把读写动作或心声也包进去。',
+		`- 演出密度：${DENSITY_LABELS[density] ?? density}（由导演编排，正文不写舞台指令）`,
 		allCustomMarks.length > 0
 			? `- 已登记自定义文本标记：${allCustomMarks.map((m) => `{${m}}…{/${m}}`).join('、')}`
 			: '- 已登记自定义文本标记：无',
@@ -887,6 +1094,7 @@ function formatDraft(
 		source,
 		bible,
 		context,
+		previousTail,
 		systemAddendum: addendumParts.join('\n'),
 		userPrompt: promptSections.filter(Boolean).join('\n\n'),
 		chapterTitle,
@@ -936,6 +1144,13 @@ export function createWriterChapterDraftHook(
 ): FinishTurn {
 	// 只有个别场次出错时，合格的场次留在这里，等模型补交出错的几场。
 	let held: string[] | undefined
+	let locate: ((lines: readonly ScriptLine[]) => Set<number>) | undefined
+	const confirmed = new Map<string, string>()
+	let expectedRevision =
+		options.expectedRevision ??
+		options.project.store.getChapter(options.ref.workId, options.ref.chapterId)
+			?.revision ??
+		0
 	return createWriterScriptFinishTurnHook({
 		onSteerFix: options.onSteerFix,
 		trial: options.trial,
@@ -950,9 +1165,18 @@ export function createWriterChapterDraftHook(
 			if (!parsed.scenes.length)
 				errors.push('第 1 行：请直接输出以 scene <标题> 开头的完整 .nvs 剧本。')
 			let scenes = parsed.scenes.map(withoutSectionMarks)
-			if (held && options.paragraphIds?.length)
-				scenes = mergeDraftScenes(held, scenes, options.paragraphIds)
-			held = undefined
+			if (held && options.paragraphIds?.length) {
+				const merged = mergeDraftScenes(held, scenes, options.paragraphIds)
+				if (!merged) {
+					if (options.rebuilding?.()) return
+					errors.push(
+						'补交的出处无效或只覆盖了已保留场次的一部分。请核对原文分界，完整交回受影响的场次，不要重复已写内容。',
+					)
+					options.onInvalid?.(errors, true)
+					return { ok: false, errors }
+				}
+				scenes = merged
+			}
 			if (!options.sceneId && options.context)
 				scenes = withoutReplay(scenes, options.context)
 			const aligned =
@@ -976,8 +1200,16 @@ export function createWriterChapterDraftHook(
 					...scenes.slice(1),
 				]
 			const missing = aligned?.missing ?? []
-			errors.push(...missing.map((range) => `原文 ${range} 没有写到。`))
+			errors.push(
+				...missing.map(
+					(range) =>
+						`出处未覆盖原文 ${range}。先核对前后各场正文，已写到的只修正出处，确实未写才补写。`,
+				),
+			)
 			const failing = new Set<number>()
+			if (aligned && scenes.length > 1 && options.paragraphTexts?.length)
+				locate ??= paragraphAnchors(options.paragraphTexts)
+			const anchors: Set<number>[] = []
 			let broken = !scenes.length
 			if (options.sceneId) {
 				const original = await readChapterScripts(options.project, options.ref)
@@ -997,13 +1229,39 @@ export function createWriterChapterDraftHook(
 					scene.sceneId === options.sceneId ? (scenes[0] ?? '') : scene.source,
 				)
 			}
+			const { workId, volumeId, chapterId } = options.ref
+			const names =
+				options.onPreview || options.rebuilding?.()
+					? undefined
+					: nameplateRules(
+							options.project,
+							workId,
+							await resolveInheritedBible(options.project, {
+								level: 'work',
+								workId,
+								volumeId,
+							}),
+						)
 			let covered = 0
 			for (const [sceneIndex, sceneText] of scenes.entries()) {
 				const sceneLabel = `第 ${sceneIndex + 1} 场`
-				const validation = validateSceneScript(sceneText, {
-					customMarks: options.customMarks,
-				})
+				const optionsForScene = { customMarks: options.customMarks }
+				let validation = validateSceneScript(sceneText, optionsForScene)
+				if (names?.rules.size && validation.ok) {
+					const normalized = normalizeNameplates(
+						sceneText,
+						validation.scenes,
+						names.rules,
+						names.order.get(chapterId) ?? 0,
+					)
+					if (normalized !== sceneText) {
+						scenes[sceneIndex] = normalized
+						validation = validateSceneScript(normalized, optionsForScene)
+					}
+				}
 
+				if (aligned && locate && validation.scenes.length === 1)
+					anchors.push(locate(validation.scenes[0].lines))
 				const known = errors.length
 				if (!validation.scenes.length) broken = true
 				for (const diag of validation.errors) {
@@ -1079,34 +1337,62 @@ export function createWriterChapterDraftHook(
 				broken = true
 				errors.push('章末：原文没有按顺序完整覆盖。')
 			}
+			const groups =
+				options.paragraphIds && anchors.length === scenes.length && !broken
+					? checkDraftOverlap(
+							scenes,
+							options.paragraphIds,
+							anchors,
+							failing,
+							errors,
+							rawText,
+							confirmed,
+						)
+					: []
+			const keepScenes = !broken && failing.size !== scenes.length
+			if (options.rebuilding?.()) {
+				// 旧版本曾要求补场的回复，现在可能只需对齐出处。它仍是接续链的底稿。
+				held = keepScenes ? scenes : undefined
+				return
+			}
 			if (options.onPreview) {
+				const afterText = options.excerpt ? scenes.join('\n') : replaced
 				options.onPreview({
 					beforeText: rawText,
-					afterText: replaced,
+					afterText,
 					diff:
-						rawText === replaced
+						rawText === afterText
 							? '无变化'
-							: `- ${rawText.split('\n').join('\n- ')}\n+ ${replaced.split('\n').join('\n+ ')}`,
+							: `- ${rawText.split('\n').join('\n- ')}\n+ ${afterText.split('\n').join('\n+ ')}`,
 					validation: { ok: errors.length === 0, issues: errors },
 				})
 				return errors.length ? { ok: false, errors } : { ok: true }
 			}
 			if (errors.length > 0) {
-				options.onInvalid?.(errors)
-				if (broken || failing.size === scenes.length)
-					return { ok: false, errors }
-				held = scenes
+				held = keepScenes ? scenes : undefined
+				options.onInvalid?.(errors, keepScenes)
+				if (!keepScenes) return { ok: false, errors }
 				return {
 					ok: false,
 					errors,
 					scenes: [
+						...groups.map((group) => group.prompt),
 						...[...failing].map((index) =>
 							scenes[index]
 								.split('\n')
 								.filter((line) => /^(?:scene|source)\s/.test(line))
 								.join('｜'),
 						),
-						...missing.map((range) => `补写原文 ${range}，按需要分场`),
+						...missing.flatMap((range) => {
+							// 组内缺口一起核对，不能再单独索要一份补场。
+							const start =
+								options.paragraphIds?.indexOf(range.split('-')[0]) ?? -1
+							return groups.some(({ from, to }) => from <= start && start <= to)
+								? []
+								: [
+										`核对原文 ${range}，交回需修正出处的完整场次或确实缺写的部分`,
+									]
+						}),
 					],
 				}
 			}
@@ -1114,17 +1400,16 @@ export function createWriterChapterDraftHook(
 			const chapterDoc = await options.project.readOptional(
 				projectFiles.chapter(options.ref),
 			)
+			if (options.hasCorrection?.()) return
 			const allocatedSceneIds = allocateSceneIds(
 				scenes.length,
 				chapterDoc?.sceneIds ?? [],
 			)
 
 			const savedPaths: string[] = []
-			let latestRevision =
-				options.project.store.getChapter(
-					options.ref.workId,
-					options.ref.chapterId,
-				)?.revision ?? 1
+			const removed = chapterDoc?.sceneIds.filter(
+				(id) => !allocatedSceneIds.includes(id),
+			)
 
 			for (const [index, sceneText] of scenes.entries()) {
 				const sceneId = allocatedSceneIds[index]
@@ -1135,40 +1420,28 @@ export function createWriterChapterDraftHook(
 					actor: 'writer',
 					customMarks: options.customMarks,
 					assignLineIds: true,
+					expectedRevision,
+					removed: index === scenes.length - 1 ? removed : undefined,
+					onRecord: ({ revision }) =>
+						options.onRecord?.(
+							revision,
+							index === scenes.length - 1 ? allocatedSceneIds : undefined,
+						),
 					signal,
 				})
 				savedPaths.push(saved.path)
-				latestRevision = saved.revision
-			}
-
-			if (chapterDoc) {
-				const latestChapterDoc = await options.project.readOptional(
-					projectFiles.chapter(options.ref),
-				)
-				if (
-					latestChapterDoc &&
-					(latestChapterDoc.sceneIds.length !== allocatedSceneIds.length ||
-						latestChapterDoc.sceneIds.some(
-							(id, idx) => id !== allocatedSceneIds[idx],
-						))
-				) {
-					await options.project.write(
-						projectFiles.chapter(options.ref),
-						{
-							...latestChapterDoc,
-							sceneIds: allocatedSceneIds,
-						},
-						signal,
-					)
-				}
+				expectedRevision = saved.revision
 			}
 
 			signal?.throwIfAborted()
+			// 等章节锁时仍可能收到纠正。只有真正写回，补场底稿才算用完。
+			held = undefined
+			confirmed.clear()
 			options.onSaved?.({
 				chapterId: options.ref.chapterId,
 				sceneIds: allocatedSceneIds,
 				savedPaths,
-				revision: latestRevision,
+				revision: expectedRevision,
 				warnings,
 			})
 

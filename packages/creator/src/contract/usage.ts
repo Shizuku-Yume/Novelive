@@ -19,6 +19,17 @@ import { crewRoleSchema } from './refs'
 const text = str({ minLength: 1 })
 const count = int({ minimum: 0 })
 
+export const usageOrigins = [
+	'production',
+	'chat',
+	'bulletin',
+	'story',
+	'style',
+	'editor',
+	'sample',
+] as const
+export type UsageOrigin = (typeof usageOrigins)[number]
+
 const counters = {
 	requestCount: count,
 	inputTokens: count,
@@ -29,10 +40,12 @@ const counters = {
 
 export const productionUsageSchema = obj({
 	...counters,
+	origin: nullable(oneOf(usageOrigins)),
+	cacheWriteTokens: nullable(count),
 	unreported: opt(lit(true)),
 	requestKey: text,
 	kind: oneOf(['text', 'image']),
-	link: workVolumeLinkSchema,
+	link: nullable(workVolumeLinkSchema),
 	chapterId: nullable(text),
 	taskId: nullable(text),
 	sessionId: nullable(text),
@@ -60,7 +73,7 @@ export type UnreadableProjectReason = (typeof unreadableProjectReasons)[number]
 export const usageRecordedEventSchema = obj({
 	type: lit('usage.recorded'),
 	payload: obj({
-		workId: entityId,
+		workId: opt(entityId),
 		at: int({ minimum: 0 }),
 	}),
 })
@@ -77,13 +90,16 @@ const filter = obj({
 	// Epoch milliseconds; the upper bound is exclusive.
 	since: opt(count),
 	until: opt(count),
-	groupBy: opt(oneOf(['work', 'chapter', 'model', 'role'])),
+	groupBy: opt(oneOf(['work', 'chapter', 'model', 'role', 'origin'])),
 	interval: opt(oneOf(['day', 'week', 'month'])),
 })
 const dimension = { groupKey: nullable(text), workId: opt(text) }
 // Token 数值是已报告的小计；调用数仍包含未报告的下发。
 const aggregateCounters = {
 	...counters,
+	cacheWriteTokens: count,
+	totalInputTokens: count,
+	missingCacheWriteRequestCount: opt(int({ minimum: 1 })),
 	unreportedRequestCount: opt(int({ minimum: 1 })),
 }
 const report = obj({

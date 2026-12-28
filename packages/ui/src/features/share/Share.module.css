@@ -24,6 +24,17 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+.nameChanges {
+	display: grid;
+	gap: var(--space-3);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.nameChanges strong {
+	font-size: var(--text-14);
+	font-weight: 500;
+}
 .package .sectionBody {
 	padding: var(--space-4);
 }

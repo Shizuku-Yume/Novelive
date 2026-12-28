@@ -19,14 +19,26 @@ import type {
 	ContentRef,
 	CreatorFrame,
 } from '../../../packages/creator/src/contract'
+import { createArtDirectTool } from '../../../packages/creator/src/crew/tools/art/direct'
+import { wornLooks } from '../../../packages/creator/src/crew/tools/art/figures'
+import { compileArtPrompt } from '../../../packages/creator/src/crew/tools/art/prompt'
 import { findOrCreateAssetSessions } from '../../../packages/creator/src/crew/workflow/asset-pool'
 import { adoptApprovedCandidate } from '../../../packages/creator/src/crew/workflow/asset-pool/adoption'
 import { fallbackToPlaceholder } from '../../../packages/creator/src/crew/workflow/asset-pool/placeholder'
+import {
+	assetBrief,
+	directBrief,
+} from '../../../packages/creator/src/crew/workflow/steps/brief'
+import {
+	collectPendingChapterAssets,
+	collectPendingInitialVisualTasks,
+} from '../../../packages/creator/src/crew/workflow/steps/helpers'
 import {
 	createAssetCandidateGroup,
 	DomainProject,
 	registerPainterCandidate,
 } from '../../../packages/creator/src/domain'
+import { initialOutfits } from '../../../packages/creator/src/domain/gates'
 import { publishChapter } from '../../../packages/creator/src/domain/publication'
 import {
 	exportProject,
@@ -237,6 +249,176 @@ afterEach(async () => {
 	project.close()
 	await rm(root, { recursive: true, force: true })
 	vi.unstubAllEnvs()
+})
+
+it('只在事件里披盖的衣物不排立绘，旧候选和前卷的图也不抵掉常服', async () => {
+	const file = projectFiles.character({ level: 'series' }, 'rin')
+	const person = {
+		id: 'rin',
+		name: '凛',
+		aliases: [],
+		status: 'confirmed' as const,
+		major: true,
+	}
+	const wrap = { id: 'wrap', description: '灰色毛毯', eventOnly: true }
+	const coat = { id: 'coat', description: '盘腿坐下时也穿的常服' }
+	const chapter = project.store.getChapter(workA, chapterId)
+	if (!chapter) throw new Error('缺少首章')
+	const register = (look: string, initialVisual: boolean) =>
+		project.store.upsertAsset({
+			workId: workA,
+			assetId: `rin/${look}/neutral`,
+			kind: 'character',
+			scopeLevel: 'work',
+			scopeId: workA,
+			filePath: `assets/rin/${look}.webp`,
+			status: initialVisual ? 'stale' : 'drawn',
+			metadata: { initialVisual },
+		})
+	await project.write(file, {
+		formatVersion,
+		entries: [{ ...person, costumes: [wrap] }],
+	})
+	register('wrap', true)
+	register('default', true)
+	expect(initialOutfits(project, workA)).toEqual({ outfits: [], missing: [] })
+	expect(collectPendingInitialVisualTasks(project, workA, true)).toEqual([])
+	expect(
+		await collectPendingChapterAssets(project, workA, chapter, true),
+	).toEqual([])
+	await project.write(file, {
+		formatVersion,
+		entries: [{ ...person, costumes: [wrap, coat] }],
+	})
+	register('wrap', false)
+	expect(initialOutfits(project, workA).missing).toMatchObject([
+		{ characterId: 'rin', outfitId: 'coat' },
+	])
+	register('coat', false)
+	expect(initialOutfits(project, workA)).toEqual({ outfits: [], missing: [] })
+})
+
+it('事件图可以改穿事件造型，不借舞台换装或另画一套立绘', async () => {
+	const ref = { workId: workA, volumeId, chapterId }
+	await project.write(projectFiles.character(scope, 'rin'), {
+		formatVersion,
+		entries: [
+			{
+				id: 'rin',
+				name: '凛',
+				aliases: [],
+				status: 'confirmed',
+				costumes: [
+					{ id: 'coat', description: '深蓝色常服' },
+					{ id: 'wrap', description: '灰色毛毯', eventOnly: true },
+				],
+			},
+		],
+	})
+	expect(await directBrief(project, ref)).toContain('wrap（仅用于事件插画）')
+	const { session } = await call('session.open', {
+		workId: workA,
+		role: 'director',
+		anchorKind: 'chapter',
+		anchorId: chapterId,
+	})
+	const tool = createArtDirectTool({
+		project,
+		workId: workA,
+		volumeId,
+		role: 'director',
+		sessionId: session.sessionId,
+	})
+	const sceneId = '12345678'
+	const summary = '先站在院子里，后来卧床。'
+	const bad = await tool.execute('portrait', {
+		chapterId,
+		summary,
+		scenes: [
+			{
+				sceneId,
+				directives: [{ op: 'show', atLineId: '', asset: 'rin/wrap/neutral' }],
+			},
+		],
+	})
+	expect(bad.isError).toBe(true)
+	// 旧事件立绘与新常服的简述相同，不能据此把常服自动合并到事件造型。
+	project.store.upsertAsset({
+		workId: workA,
+		assetId: 'rin/wrap/neutral',
+		kind: 'character',
+		scopeLevel: 'work',
+		scopeId: workA,
+		filePath: 'assets/rin/wrap.webp',
+		status: 'stale',
+		metadata: { description: '凛的造型' },
+	})
+	const result = await tool.execute('event', {
+		chapterId,
+		summary,
+		scenes: [
+			{
+				sceneId,
+				directives: [
+					{ op: 'show', atLineId: '', asset: 'rin/coat/neutral' },
+					{ op: 'cg', atLineId: 'aaaa', asset: 'cg-rest' },
+				],
+				newAssets: [
+					{
+						id: 'rin/coat/neutral',
+						kind: 'character',
+						name: '常服',
+						description: '凛的造型',
+					},
+					{
+						id: 'cg-rest',
+						kind: 'cg',
+						name: '休息',
+						description: '凛在床上休息。',
+						characters: ['rin'],
+						outfits: { rin: 'wrap' },
+					},
+				],
+			},
+		],
+	})
+	expect(result.isError).toBeFalsy()
+	const chapter = project.store.getChapter(workA, chapterId)
+	if (!chapter) throw new Error('缺少首章')
+	const tasks = await collectPendingChapterAssets(project, workA, chapter, true)
+	expect(tasks.map((task) => task.assetId).sort()).toEqual([
+		'cg-rest',
+		'rin/coat/neutral',
+	])
+	const cg = tasks.find((task) => task.assetId === 'cg-rest')
+	if (!cg) throw new Error('没有事件图')
+	const brief = await assetBrief(project, ref, cg)
+	expect(brief).toContain('灰色毛毯')
+	expect(brief).not.toContain('深蓝色常服')
+	const { entries } = await project.read(projectFiles.character(scope, 'rin'))
+	const prompt = compileArtPrompt({
+		kind: 'cg',
+		style: '水彩',
+		description: '凛在床上休息。',
+		slots: { subject: '凛', pose: '卧床', mood: '安静' },
+		references: [
+			{ role: 'style', path: 'style.webp', label: 'style reference' },
+			{ role: 'identity', path: 'coat.webp', label: '凛 design reference' },
+		],
+		characters: entries,
+		worn: wornLooks(cg.metadata, entries),
+	})
+	expect(prompt).toContain('In this scene 凛 wears: 灰色毛毯')
+	expect(prompt).toContain(
+		'face, hair, eye color and build from their own design reference',
+	)
+	expect(prompt).toContain('overrides that person’s reference for clothing')
+	expect(prompt).not.toContain(
+		'colors and outfit of their own design reference',
+	)
+	expect(prompt).not.toContain(
+		'Clothing and accessories follow each design reference',
+	)
 })
 
 describe('正式素材与参考资料', () => {

@@ -135,11 +135,10 @@ export const workflowDispatchSchema = obj({
 			'restage_chapter',
 			'resynthesize_volume',
 			'repaint',
-			'finalize_canvas',
 		] as const,
 		{
 			description:
-				'redo_chapter 编剧重写整章；restage_chapter 台词不动，由导演重排整章的背景、站位、表情、换装与 CG，并补画新素材；repaint 剧本和演出不动，按现在的画风和设定重画一章、整本或一个角色的图，画好自动换上；resynthesize_volume 重新整理整卷设定；finalize_canvas 收尾。',
+				'redo_chapter 编剧重写整章；restage_chapter 台词不动，由导演重排整章的背景、站位、表情、换装与 CG，并补画新素材；repaint 剧本和演出不动，按现在的画风和设定重画一章、整本或一个角色的图，画好自动换上；resynthesize_volume 重新整理整卷设定。',
 		},
 	),
 	targetKind: opt(

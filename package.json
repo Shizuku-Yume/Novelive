@@ -24,6 +24,7 @@
 		"lint": "biome check --error-on-warnings && node scripts/check-ui-components.mjs",
 		"test": "vitest run",
 		"check:boundaries": "node scripts/check-boundaries.mjs",
+		"check:project": "node scripts/check-project.mjs",
 		"check": "pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test",
 		"test:e2e": "pnpm build && playwright test",
 		"test:real": "playwright test -c playwright.real.config.ts"

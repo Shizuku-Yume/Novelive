@@ -156,6 +156,19 @@ export function chapterCitation(
 	return selected(rows, 0, rows[rows.length - 1].text.length)
 }
 
+/** 无全文索引时从现行位置读原段；磁盘上的导入文本可能还包含已移出目录的段落。 */
+export function locatedParagraphs(
+	db: DatabaseSync,
+	workId: string,
+	chapterId: string,
+) {
+	return db
+		.prepare(`SELECT l.paragraph_id AS id, a.body AS text
+		FROM source_location l JOIN source_anchor a USING(anchor_id)
+		WHERE l.work_id=? AND l.chapter_id=? ORDER BY l.paragraph_seq`)
+		.iterate(workId, chapterId) as Iterable<{ id: string; text: string }>
+}
+
 export function hasSource(db: DatabaseSync, workId: string) {
 	return (
 		db

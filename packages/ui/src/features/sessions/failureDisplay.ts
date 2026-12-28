@@ -16,12 +16,38 @@ const modelDiagnostics = new Set([
 	msg('回复没有收完，未作为完整结果保存。'),
 	msg('可以直接继续；重新生成会多用一次额度。'),
 ])
-const diagnostic = (text: string) =>
-	modelIdleMessage(text) ?? (modelDiagnostics.has(text) ? t(text) : text)
+const toolDiagnostics = new Set([
+	msg('采用候选图'),
+	msg('美术视觉验收'),
+	msg('美术验收失败'),
+	msg('全书替换文字'),
+	msg('写入或更新设定集'),
+	msg('写入设定集失败'),
+	msg('舞台调度与资产规划'),
+	msg('舞台调度规划失败'),
+	msg('候选状态或素材已变更，未提交验收意见。'),
+	msg('当前会话不能更换正在使用的图。'),
+	msg('请先核对结果。重新生成图片可能重复计费。'),
+	msg('请核对操作目标和输入内容后再处理。'),
+	msg('本章没有这个场景。'),
+	msg('此场已交付，不重复写入。'),
+	msg('本作配乐清单里没有这首曲目，请核对编号或省略配乐。'),
+	msg('替换失败，请核对范围和输入。'),
+	msg('舞台指令或资产编号校验未通过。'),
+])
+
+export function toolDiagnostic(text: string) {
+	return toolDiagnostics.has(text) ? t(text) : text
+}
 
 export function failureDisplay(entry: SessionEntryDto) {
 	const { card } = entry
 	const error = card?.error
+	const diagnostic = (text: string) =>
+		error?.code === 'tool_error'
+			? toolDiagnostic(text)
+			: (modelIdleMessage(text) ??
+				(modelDiagnostics.has(text) ? t(text) : text))
 	const summary = display(card?.summary)
 	// 请求编号只供排查，不让它触发整条消息的内部标识过滤。
 	const message = display(error?.message?.replace(/请求编号：[\w-]+。/u, ''))
@@ -43,7 +69,7 @@ export function failureDisplay(entry: SessionEntryDto) {
 	const suggestion = business ? '' : display(error?.suggestion)
 	return {
 		title: diagnostic(title),
-		operation: display(error?.operation),
+		operation: diagnostic(display(error?.operation)),
 		target: display(error?.target),
 		step: display(error?.step),
 		statusCode: error?.statusCode,

@@ -1,4 +1,10 @@
-import type { StoryBeat, StoryStep } from '../../contract/story'
+import {
+	introducedName,
+	type StoryBeat,
+	type StoryNow,
+	type StoryStep,
+	storyEventKinds,
+} from '../../contract/story'
 
 /** 台上能用的人：编号、正式名、眼下的称呼、可用表情。 */
 export interface StoryCast {
@@ -9,6 +15,7 @@ export interface StoryCast {
 	aliases?: readonly string[]
 	faces: readonly string[]
 	portrait: boolean
+	handle?: string
 }
 
 export interface StoryVocabulary {
@@ -16,6 +23,11 @@ export interface StoryVocabulary {
 	cast: readonly StoryCast[]
 	backgrounds: ReadonlySet<string>
 	cgs: ReadonlySet<string>
+	handles?: ReadonlyMap<string, string>
+	/** 本次请求列出的演员；不能从全书序号猜一个陌生人的身份。 */
+	available?: ReadonlySet<string>
+	returning?: ReadonlySet<string>
+	guests?: Map<string, StoryCast>
 }
 
 const after = (line: string, tag: string) => line.slice(tag.length).trim()
@@ -23,40 +35,89 @@ const none = /^(无|没有|none)[。.]?$/i
 const motions = new Set(['shake', 'jump', 'nod'] as const)
 type Motion = 'shake' | 'jump' | 'nod'
 
-/** 认得正式名、眼下的称呼和编号；都不是就当作没有立绘的路人。 */
-function find({ cast }: StoryVocabulary, label: string) {
+const number = /^P?(\d+)$/i
+
+/** 署名、指令、在场和事件都在同一张表里找人。 */
+function find(
+	{ cast, available, returning, guests }: StoryVocabulary,
+	label: string,
+) {
 	const name = label.trim()
+	const digits = number.exec(name)?.[1]
+	if (digits) {
+		const handle = `P${digits}`
+		return (
+			guests?.get(handle) ??
+			cast.find(
+				(c) =>
+					c.handle === handle &&
+					(!available ||
+						available.has(c.id) ||
+						(name === handle && returning?.has(c.id))),
+			)
+		)
+	}
 	return (
-		cast.find((c) => c.id === name || c.name === name || c.alias === name) ??
-		cast.find((c) => c.aliases?.includes(name))
+		guests?.get(name) ??
+		cast.find(
+			(c) =>
+				(c.id === name || c.alias === name || c.name === name) &&
+				(!available || available.has(c.id) || returning?.has(c.id)),
+		) ??
+		cast.find(
+			(c) =>
+				c.aliases?.includes(name) &&
+				(!available || available.has(c.id) || returning?.has(c.id)),
+		)
 	)
 }
 
-/** 之前就叫得出的名字：提到它的台词早已不在这次发来的记录里，也不能退回初见的叫法。 */
-export function recall(v: StoryVocabulary, names: readonly string[]) {
-	for (const name of names) {
-		const known = find(v, name)
-		if (known?.alias) known.alias = name
+/** 新配角只存在于这次相遇及其后续走法里；画立绘不是登记身份的前提。 */
+function guest(v: StoryVocabulary, label: string): StoryCast | undefined {
+	if (!v.guests) return
+	const digits = number.exec(label)?.[1]
+	const key = digits ? `P${digits}` : label
+	const name =
+		digits ||
+		v.cast.some(
+			(c) =>
+				c.alias !== label && (c.name === label || c.aliases?.includes(label)),
+		)
+			? `来客${v.cast.length + v.guests.size + 1}`
+			: label
+	const person = {
+		id: `guest-${crypto.randomUUID()}`,
+		name,
+		alias: name,
+		faces: [],
+		portrait: false,
+	}
+	v.guests.set(key, person)
+	return person
+}
+
+/** 每个请求只恢复听众共同知道的称呼。 */
+export function recall(v: StoryVocabulary, called: StoryNow['called']) {
+	for (const { id, name } of called) {
+		const known = v.cast.find((c) => c.id === id)
+		if (known) known.alias = name
 	}
 }
 
-/** 台词里报出名字以后，名牌和旁白都改用它：真名谁说都算，化名要本人说。 */
+/** 只在这句确实演出后更新后续称呼。 */
 export function introduce(v: StoryVocabulary, beat: StoryBeat) {
-	if (!beat.name && !beat.me) return
-	for (const c of v.cast) {
-		if (!c.alias || c.alias === c.name) continue
-		const names = c.name.split(/[\s·・]+/).filter((part) => part.length > 1)
-		if (names.some((name) => beat.text.includes(name))) c.alias = c.name
-		else if (beat.name && find(v, beat.name) === c)
-			c.alias =
-				c.aliases?.find(
-					(name) => name.length > 1 && beat.text.includes(name),
-				) ?? c.alias
-	}
+	if (!beat.name || beat.me) return
+	const speaker = find(v, beat.characterId ?? beat.name)
+	if (!speaker || speaker.id === v.me.id) return
+	if (speaker.alias) beat.name = speaker.alias
+	if (speaker.alias === speaker.name) return
+	const name = introducedName(beat.text, speaker.name, speaker.aliases)
+	if (name) speaker.alias = beat.name = name
 }
 
 function direction(line: string, v: StoryVocabulary): StoryStep[] {
-	const [op, target = '', value = ''] = line.slice(1).split(/\s+/)
+	const [op, token = '', value = ''] = line.slice(1).split(/\s+/)
+	const target = v.handles?.get(token) ?? token
 	if (op === 'bg' && target) {
 		// 时段没画过就用同一地点的另一张；地点没画过就收起旧背景，别让人还站在原处。
 		const place = target.split('/')[0]
@@ -70,7 +131,7 @@ function direction(line: string, v: StoryVocabulary): StoryStep[] {
 			? [{ type: 'cg', assetId: target === 'none' ? null : target }]
 			: []
 	const person = find(v, target.split('/')[0])
-	if (!person?.portrait) return []
+	if (!person) return []
 	const characterId = person.id
 	const face = value.split('/').at(-1) ?? ''
 	if (op === 'show')
@@ -81,6 +142,7 @@ function direction(line: string, v: StoryVocabulary): StoryStep[] {
 				: []),
 		]
 	if (op === 'hide') return [{ type: 'hide', characterId }]
+	if (!person.portrait) return []
 	if (op === 'face')
 		return person.faces.includes(face)
 			? [{ type: 'face', characterId, face }]
@@ -97,6 +159,40 @@ function record(line: string, v: StoryVocabulary): StoryStep[] {
 		line.startsWith('#时地') ? '#时地' : line.slice(0, 2),
 	)
 	switch (tag.slice(0, 2)) {
+		case '#事': {
+			const [id, action, who, to, from, replaces, text] = body
+				.split(/[|｜]/)
+				.map((x) => x.trim())
+			const kind = storyEventKinds.find((k) => k === action)
+			const person = (name: string) =>
+				name === 'me' || name === '我' ? 'me' : find(v, name)?.id
+			const actor = person(who)
+			const source = from !== '-' ? person(from) : undefined
+			if (
+				!id ||
+				!kind ||
+				!actor ||
+				!text ||
+				(from !== '-' && !source) ||
+				(kind === 'rumor' && !source)
+			)
+				return []
+			const witnesses = to
+				.split(/[，,、\s]+/)
+				.flatMap((name) => person(name) ?? [])
+			return [
+				{
+					type: 'event',
+					id,
+					kind,
+					actor,
+					witnesses,
+					...(source ? { source } : {}),
+					...(replaces !== '-' ? { replaces } : {}),
+					text,
+				},
+			]
+		}
 		case '#时':
 			return body ? [{ type: 'where', text: body }] : []
 		case '#在':
@@ -111,7 +207,7 @@ function record(line: string, v: StoryVocabulary): StoryStep[] {
 		case '#记':
 			return body
 				.split(/[；;|｜]/)
-				.map((x) => x.trim().replace(/。$/, ''))
+				.map((x) => x.trim())
 				.filter((x) => x && !none.test(x))
 				.map((text) => ({ type: 'fact', text }))
 		case '#心': {
@@ -136,10 +232,10 @@ function record(line: string, v: StoryVocabulary): StoryStep[] {
 			]
 		}
 		case '#得': {
-			const [name = '', ...note] = body.split(/[：:]/)
-			return name.trim() && !none.test(name)
-				? [{ type: 'gain', name: name.trim(), note: note.join('：').trim() }]
-				: []
+			const separator = body.search(/[：:]/)
+			const name = separator < 0 ? body : body.slice(0, separator).trim()
+			const note = separator < 0 ? '' : body.slice(separator + 1).trim()
+			return name && !none.test(name) ? [{ type: 'gain', name, note }] : []
 		}
 		case '#失':
 			return body && !none.test(body) ? [{ type: 'lose', name: body }] : []
@@ -152,7 +248,7 @@ function record(line: string, v: StoryVocabulary): StoryStep[] {
 		case '#可': {
 			const choices = after(line, '#可以')
 				.split(/[|｜；;]/)
-				.map((x) => x.replaceAll('（）', '').trim())
+				.map((x) => x.trim())
 				.filter(Boolean)
 				.slice(0, 3)
 			return choices.length ? [{ type: 'choices', choices }] : []
@@ -161,14 +257,8 @@ function record(line: string, v: StoryVocabulary): StoryStep[] {
 	return []
 }
 
-/** 旁白是玩家的眼睛：模型偶尔写成“你”，引号里别人的话不动。 */
-const asMe = (text: string) =>
-	text.replace(/“[^”]*”|「[^」]*」|你/g, (part) =>
-		part === '你' ? '我' : part,
-	)
-
 // 模型偶尔忘了换行，把记录粘在台词后面。
-const glued = /(?=#(?:时地|可以|[在记心得失身标完]) )/
+const glued = /(?=#(?:时地|可以|[事在记心得失身标完]) )/
 
 /** 模型写的一行 → 界面能直接执行的步骤；认不出的编号丢掉，不拖住演出。 */
 export function parseStoryLine(raw: string, v: StoryVocabulary): StoryStep[] {
@@ -183,16 +273,20 @@ function parseLine(raw: string, v: StoryVocabulary): StoryStep[] {
 	const spoken = /^([^：:]{1,20})[：:]\s*(.+)$/.exec(line)
 	const label = spoken?.[1].replace(/[（(].*$/, '').trim()
 	if (!spoken || !label || label === '旁白')
-		return [{ type: 'say', text: asMe(spoken?.[2] ?? line) }]
+		return [{ type: 'say', text: spoken?.[2] ?? line }]
 	// 玩家的话只能由玩家说。
-	if (label === v.me.name || label === '我') return []
-	const person = find(v, label)
+	if (label === v.me.name || label === '我' || label === 'me') return []
+	const person = find(v, label) ?? guest(v, label)
 	if (person && person.id === v.me.id) return []
 	return [
 		{
 			type: 'say',
 			...(person ? { characterId: person.id } : {}),
-			name: person ? (person.alias ?? person.name) : label,
+			name: person
+				? (person.alias ?? person.name)
+				: number.test(label)
+					? '陌生人'
+					: label,
 			text: spoken[2].trim().replace(/^「([^」]*)」$/, '$1'),
 		},
 	]

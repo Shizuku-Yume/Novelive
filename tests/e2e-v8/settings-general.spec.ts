@@ -178,6 +178,17 @@ test('R602–604 / C26–27,31 / S09–10 · 设置与跨供应商槽位', async
 				await expect(form.getByLabel('供应商名称')).toHaveValue(name)
 			}
 			await add('青空')
+			const missing = dialog.getByText(
+				'供应商返回的列表中没有此模型名。自定义模型仍可保存。',
+			)
+			const correct = dialog.getByRole('button', { name: '使用建议名称' })
+			const modelName = dialog.getByLabel('接口模型名')
+			await button('手动添加模型').click()
+			await modelName.fill('private-only')
+			await expect(missing).toBeVisible()
+			await expect(correct).toHaveCount(0)
+			await expect(dialog.getByRole('button', { name: '确定' })).toBeEnabled()
+			await page.keyboard.press('Escape')
 			const format = form.getByLabel('接入点格式')
 			await expect(format.locator('option:checked')).toHaveText(
 				'OpenAI Chat Completions',
@@ -223,6 +234,10 @@ test('R602–604 / C26–27,31 / S09–10 · 设置与跨供应商槽位', async
 			await expect(
 				form.getByRole('status').filter({ hasText: '已保存' }),
 			).toBeVisible()
+			await button('手动添加模型').click()
+			await modelName.fill('w4-text.model')
+			await expect(missing).toHaveCount(0)
+			await page.keyboard.press('Escape')
 			await button('从接口获取').click()
 			await dialog
 				.getByRole('checkbox', { name: 'w4-text-model', exact: true })
@@ -251,8 +266,26 @@ test('R602–604 / C26–27,31 / S09–10 · 设置与跨供应商槽位', async
 				.nth(imported.findIndex((m) => m.name === 'w4-text-model'))
 				.click()
 			await expect(dialog.getByLabel('接口模型名')).toHaveValue('w4-text-model')
-			await dialog.getByRole('switch', { name: '识图' }).click()
+			const beforeCorrection = await config()
+			await modelName.fill('w4-text.model')
+			await expect(missing).toBeVisible()
 			await dialog.getByLabel('上下文长度').fill('128000')
+			await dialog.getByRole('button', { name: '确定' }).click()
+			await expect(dialog).toHaveCount(0)
+			await expect(form.getByText('供应商未列出')).toBeVisible()
+			await button('编辑模型')
+				.nth(imported.findIndex((m) => m.name === 'w4-text-model'))
+				.click()
+			const requestCount = server.requests.length
+			await expect(dialog.getByText('建议名称：w4-text-model')).toBeVisible()
+			await expect(modelName).toHaveValue('w4-text.model')
+			await shot('settings-model-suggestion')
+			await correct.click()
+			await expect(modelName).toHaveValue('w4-text-model')
+			await expect(missing).toHaveCount(0)
+			expect(server.requests).toHaveLength(requestCount)
+			await expect(dialog.getByLabel('上下文长度')).toHaveValue('128000')
+			await dialog.getByRole('switch', { name: '识图' }).click()
 			await dialog.getByLabel('最大输出').fill('4096')
 			const advanced = dialog.getByRole('button', { name: '高级设置' })
 			await expect(advanced).toHaveAttribute('aria-expanded', 'false')
@@ -264,6 +297,8 @@ test('R602–604 / C26–27,31 / S09–10 · 设置与跨供应商槽位', async
 			).toBeChecked()
 			await dialog.getByRole('button', { name: '确定' }).click()
 			await expect(dialog).toHaveCount(0)
+			expect((await config()).assignments).toEqual(beforeCorrection.assignments)
+			await expect(form.getByText('供应商未列出')).toHaveCount(0)
 			await button('编辑模型')
 				.nth(imported.findIndex((m) => m.name === 'w4-image-model'))
 				.click()

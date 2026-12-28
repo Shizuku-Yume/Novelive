@@ -231,7 +231,7 @@
 }
 .book[data-open] {
 	grid-column: 1 / -1;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
 	gap: var(--space-6);
 }
 .summary {
@@ -289,8 +289,10 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	width: 100%;
-	padding-inline-start: calc(var(--jacket) + var(--space-3));
+	justify-self: end;
+	width: fit-content;
+	min-width: calc(100% - var(--jacket) - var(--space-3));
+	max-width: 100%;
 	min-height: var(--control-h);
 	flex-wrap: wrap;
 }
@@ -306,6 +308,11 @@
 }
 .disclosure:hover {
 	color: var(--color-primary);
+}
+@container (max-width: 1080px) {
+	.book[data-open] {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
 }
 @container (max-width: 760px) {
 	.book[data-open] {

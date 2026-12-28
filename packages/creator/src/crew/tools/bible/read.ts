@@ -37,7 +37,7 @@ import type {
 	BibleReadDetails,
 	BibleToolsContext,
 } from './types'
-import { filterEntryForSpoiler } from './visibility'
+import { chapterWindow, visibleEntries } from './visibility'
 
 const bibleReadParams = obj({
 	collection: oneOf([
@@ -53,6 +53,7 @@ const bibleReadParams = obj({
 	]),
 	id: opt(str({ minLength: 1 })),
 	revealedUpToChapterSeq: opt(int({ minimum: 0 })),
+	throughChapterId: opt(str({ minLength: 1 })),
 	limit: opt(int({ minimum: 1, maximum: MAX_BIBLE_READ_LIMIT })),
 	offset: opt(int({ minimum: 0 })),
 })
@@ -62,7 +63,7 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 		name: 'bible_read',
 		label: '读取设定集与大纲',
 		description:
-			'读取当前作品继承合并后的设定集（含系列/分卷/作品来源标注）与分卷大纲，支持按章节序号进行防剧透过滤与分页。',
+			'按类别查看设定；填 id 或姓名取详情和依据。throughChapterId 限到该章（含），看当时已知、变化或分章进展；未标时间的设定需回原文核实。',
 		parameters: bibleReadParams,
 		executionMode: 'parallel',
 		replay: 'safe',
@@ -75,11 +76,52 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 			const offset = normalizeOffset(params.offset)
 
 			try {
+				const chapters = chapterWindow(
+					ctx,
+					params.throughChapterId,
+					params.revealedUpToChapterSeq,
+				)
 				if (params.collection === 'outline') {
 					const [skeleton, digest] = await Promise.all([
 						ctx.project.readOptional(projectFiles.skeleton(ctx.volumeId)),
-						ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
+						chapters
+							? undefined
+							: ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
 					])
+					if (chapters) {
+						const progress =
+							skeleton?.chapters
+								.filter((c) => chapters.has(c.chapterId))
+								.slice(offset, offset + limit) ?? []
+						return {
+							content: [
+								{
+									type: 'text',
+									text:
+										progress
+											.map((c) => `${c.chapterId}: ${c.progress}`)
+											.join('\n') || '范围内暂无分章进展。',
+								},
+							],
+							details: {
+								ok: true,
+								collection: 'outline',
+								returnedCount: progress.length,
+								outline: {
+									volumeId: ctx.volumeId,
+									...(skeleton
+										? {
+												skeleton: {
+													...skeleton,
+													overview: '',
+													chapters: progress,
+												},
+											}
+										: {}),
+								},
+							},
+						}
+					}
 					const lines: string[] = [`分卷大纲（卷 ${ctx.volumeId}）：`]
 					if (skeleton) {
 						lines.push(`总览：${skeleton.overview}`)
@@ -94,9 +136,11 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 					} else {
 						lines.push('（暂无分卷骨架文件 skeleton.json）')
 					}
-					if (digest) {
-						lines.push(`分卷摘要：${digest.summary}`)
-					}
+					lines.push(
+						digest?.summary.trim()
+							? `分卷摘要：${digest.summary}`
+							: '分卷摘要尚未保存（entry.summary）。',
+					)
 					return {
 						content: [{ type: 'text', text: lines.join('\n') }],
 						details: {
@@ -116,11 +160,7 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 					volumeId: ctx.volumeId,
 					workId: ctx.workId,
 				})
-				const seqMap = new Map(
-					ctx.project.store
-						.listChapters(ctx.workId)
-						.map((ch) => [ch.chapterId, ch.seq]),
-				)
+				const visible = visibleEntries(resolved, chapters)
 
 				const collectionsToRead: readonly BibleCollectionName[] =
 					params.collection === 'all'
@@ -137,15 +177,7 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 						: found
 							? [found]
 							: []) {
-						const filtered =
-							params.revealedUpToChapterSeq !== undefined
-								? filterEntryForSpoiler(
-										col,
-										item,
-										seqMap,
-										params.revealedUpToChapterSeq,
-									)
-								: item
+						const filtered = visible(item)
 						if (!filtered) continue
 						const normalized =
 							col === 'glossary'
@@ -174,7 +206,11 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 							digest?: VolumeDigest
 					  }
 					| undefined
-				if (params.collection === 'all' && params.id === undefined) {
+				if (
+					!chapters &&
+					params.collection === 'all' &&
+					params.id === undefined
+				) {
 					const [skeleton, digest] = await Promise.all([
 						ctx.project.readOptional(projectFiles.skeleton(ctx.volumeId)),
 						ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
@@ -195,17 +231,15 @@ export function createBibleReadTool(ctx: BibleToolsContext) {
 							: `在「${COLLECTION_LABELS[params.collection]}」中没有「${params.id}」。`
 						: `设定集「${COLLECTION_LABELS[params.collection]}」共 ${collected.length} 条，本次返回 ${page.length} 条${hasMore && nextOffset !== undefined ? `（下一页 offset=${nextOffset}）` : ''}：`
 
+				const labels = entryLabelResolvers(ctx, resolved)
 				const itemLines = page.map((item) => {
 					const typedEntry =
 						item.entry as BibleEntryByCollection[BibleCollectionName]
-					const label = entryDisplayLabel(
-						item.collection,
-						typedEntry,
-						entryLabelResolvers(ctx, resolved),
-					)
-					const summary = entrySummaryText(item.collection, typedEntry)
 					const scopeLabel = SCOPE_LABELS[item.provenance]
-					if (params.id !== undefined) return JSON.stringify(typedEntry)
+					if (params.id !== undefined)
+						return `[${COLLECTION_LABELS[item.collection]} | ${scopeLabel}] ${JSON.stringify(typedEntry)}`
+					const label = entryDisplayLabel(item.collection, typedEntry, labels)
+					const summary = entrySummaryText(item.collection, typedEntry)
 					return `- [${COLLECTION_LABELS[item.collection]} | ${scopeLabel}] ${label} (${typedEntry.id})${summary ? `：${summary}` : ''}`
 				})
 

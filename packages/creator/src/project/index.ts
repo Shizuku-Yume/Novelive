@@ -17,6 +17,7 @@ export {
 	writeBinding,
 } from './library'
 export {
+	cacheMusic,
 	createPlayerLoadTracker,
 	loadPlayerChapter,
 	loadPlayerCompilation,

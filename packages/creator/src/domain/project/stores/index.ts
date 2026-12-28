@@ -355,13 +355,16 @@ export class ProjectStore {
 
 	listRoleRules(
 		workId: string,
-		filter?: { role?: CrewRole; chapterId?: string; enabledOnly?: boolean },
+		filter?: Parameters<WorkflowStore['listRoleRules']>[1],
 	): RoleRuleRecord[] {
 		return this.workflow.listRoleRules(workId, filter)
 	}
 
-	toggleRoleRule(ruleId: string, enabled?: boolean): RoleRuleRecord {
-		return this.workflow.toggleRoleRule(ruleId, enabled)
+	updateRoleRule(
+		ruleId: string,
+		patch: Parameters<WorkflowStore['updateRoleRule']>[1],
+	): RoleRuleRecord {
+		return this.workflow.updateRoleRule(ruleId, patch)
 	}
 
 	deleteRoleRule(ruleId: string): boolean {

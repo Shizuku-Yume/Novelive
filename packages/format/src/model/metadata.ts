@@ -76,6 +76,19 @@ export const workSettingsSchema = obj(
 	},
 	open,
 )
+export const musicTrack = obj({
+	id: str({ pattern: `^(?!none$)${idToken}$` }),
+	title: str({
+		minLength: 1,
+		maxLength: 120,
+		pattern: '^\\S(?:[^\\r\\n]*\\S)?$',
+	}),
+	mood: str({ maxLength: 120, pattern: '^(?:\\S(?:[^\\r\\n]*\\S)?)?$' }),
+	contentId: str({ pattern: '^[0-9a-f]{64}$' }),
+	extension: oneOf(['wav', 'mp3', 'ogg']),
+	bytes: int({ minimum: 1, maximum: 32 * 1024 * 1024 }),
+})
+export type MusicTrack = Static<typeof musicTrack>
 export const workSchema = obj(
 	{
 		...version,
@@ -88,6 +101,7 @@ export const workSchema = obj(
 		appVersion: str({ minLength: 1 }),
 		language: str({ minLength: 1 }),
 		settings: workSettingsSchema,
+		music: opt(arr(musicTrack)),
 		styleReference: opt(
 			obj({
 				styleId: str(),

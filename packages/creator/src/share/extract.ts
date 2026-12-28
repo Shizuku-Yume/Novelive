@@ -27,14 +27,20 @@ export async function extractPackageContained(
 	options?: {
 		/** 真实解压进度（SHR-2）：每写完一个条目按总数回调一次。 */
 		onProgress?: (done: number, total: number) => void
+		selectedWorkIds?: ReadonlySet<string>
 		signal?: AbortSignal
 	},
 ): Promise<void> {
 	let created = false
 	// 条目清单是一次性内存索引（zip 中央目录），总数真实且免费。
-	const entries = [...archive.entries()].filter(
-		(path) => path !== packageMimetype.path,
-	)
+	const entries = [...archive.entries()].filter((path) => {
+		if (path === packageMimetype.path) return false
+		// Only selected works are indexed and their track hashes checked. Do not
+		// extract unverified audio for skipped books in the same series.
+		if (!options?.selectedWorkIds) return true
+		const music = /^volumes\/[^/]+\/works\/([^/]+)\/assets\/music\//.exec(path)
+		return !music || options.selectedWorkIds.has(music[1])
+	})
 	let done = 0
 	try {
 		await mkdir(destination, { mode: 0o700 })

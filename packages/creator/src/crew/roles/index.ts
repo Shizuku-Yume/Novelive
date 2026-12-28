@@ -8,6 +8,7 @@ import {
 	createAllCrewTools,
 	type DelegateScope,
 } from '../tools'
+import { authorityPrompt } from './authority'
 import { filterToolsForRole, RoleBoundaryError } from './boundaries'
 import {
 	type CrewConfigLike,
@@ -28,6 +29,7 @@ import {
 	type RoleDefinition,
 } from './registry'
 
+export { bindTurnAuthority } from './authority'
 export * from './boundaries'
 export * from './model-resolver'
 export * from './prompts'
@@ -152,6 +154,7 @@ export function assembleRoleSession(
 		},
 	}).filter(inStep)
 	let prefs = settings(global)
+	let scope = input.context.manualTurn?.current
 	const current = () => {
 		const tools = available.filter(
 			(tool) => prefs.toolPermissions?.[tool.name] !== false,
@@ -166,7 +169,8 @@ export function assembleRoleSession(
 				prompt +
 				requirementsPrompt(input.requirements) +
 				delegationPrompt(input.role, tools) +
-				showCardPrompt(tools),
+				showCardPrompt(tools) +
+				authorityPrompt(scope),
 			tools,
 		}
 	}
@@ -186,11 +190,13 @@ export function assembleRoleSession(
 		async refresh() {
 			const next = settings(await latest())
 			if (
+				scope === input.context.manualTurn?.current &&
 				prefs.systemPrompt === next.systemPrompt &&
 				isDeepStrictEqual(prefs.toolPermissions, next.toolPermissions)
 			)
 				return
 			prefs = next
+			scope = input.context.manualTurn?.current
 			return current()
 		},
 		modelResolution,

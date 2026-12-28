@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { UiCard } from '../../../agent-runtime'
+import { isAbortError, type UiCard } from '../../../agent-runtime'
 import {
 	assetCandidateDisplayLabel,
 	flaggedInspection,
@@ -117,6 +117,7 @@ export async function executeImage(
 		): Promise<AssetPoolTaskResult | undefined> => {
 			if (
 				task.requestedAttemptId ||
+				task.metadata?.pose === true ||
 				choosingOutfit() ||
 				(task.failurePolicy ?? 'use_placeholder') !== 'use_placeholder'
 			)
@@ -183,6 +184,7 @@ export async function executeImage(
 			(task.failurePolicy ?? 'use_placeholder') !== 'use_placeholder'
 		let retryFeedback: string | undefined
 		let lastFailureReason = '出图或视觉验收未通过，请检查并重新生成。'
+		let invalidImage = false
 
 		let attempted = 0
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -241,7 +243,8 @@ export async function executeImage(
 						}),
 				)
 			} catch (error) {
-				if (signal?.aborted) {
+				// 画师或监修被叫停，不算这张图没通过。
+				if (isAbortError(error, signal)) {
 					return {
 						assetId: task.assetId,
 						kind: task.kind,
@@ -279,13 +282,20 @@ export async function executeImage(
 			if (!paintOutcome.ok) {
 				// 无效图片不是暂时故障；直接按本章策略处理，不原样重发。
 				if (paintOutcome.invalidImage) {
+					invalidImage = true
 					lastFailureReason =
 						paintOutcome.errorMessage ?? '图片服务未接受这张图。'
 					break
 				}
-				if (paintOutcome.requestUncertain || paintOutcome.retryExhausted) {
+				if (
+					paintOutcome.requestUncertain ||
+					paintOutcome.retryExhausted ||
+					paintOutcome.imagePause
+				) {
 					const settled =
-						!paintOutcome.requestUncertain && (await useBestDrawing(attempt))
+						!paintOutcome.requestUncertain &&
+						!paintOutcome.imagePause &&
+						(await useBestDrawing(attempt))
 					if (settled) return settled
 					return {
 						assetId: task.assetId,
@@ -295,6 +305,7 @@ export async function executeImage(
 						attempts: attempt,
 						baseAssetId: task.baseAssetId,
 						lastFeedback: paintOutcome.errorMessage,
+						imagePause: paintOutcome.imagePause,
 						painterSessionId: painterSession.sessionId,
 						supervisorSessionId: supervisorSession.sessionId,
 					}
@@ -477,7 +488,7 @@ export async function executeImage(
 						signal,
 					})
 				} catch (error) {
-					if (signal?.aborted) {
+					if (isAbortError(error, signal)) {
 						return {
 							assetId: task.assetId,
 							kind: task.kind,
@@ -787,21 +798,16 @@ export async function executeImage(
 		// 几次都没过也把画好的图交给创作者选，不让制作停在造型这一步。
 		const outfit = choosingOutfit()
 		if (outfit && offerRejectedCandidates(project, workId, task.assetId)) {
-			const latest = listAssetCandidates(
-				project,
-				workId,
-				task.assetId,
-			).findLast((candidate) => candidate.state === 'pending')
-			if (latest)
+			const primary = outfit.candidateId
+			if (primary)
 				return {
 					assetId: task.assetId,
 					kind: task.kind,
 					status: 'approved',
 					needsAttention: false,
 					attempts: attempted,
-					versionId: latest.candidateId,
-					filePath: retainOutfitCandidate(project, outfit, latest.candidateId)
-						.filePath,
+					versionId: primary,
+					filePath: retainOutfitCandidate(project, outfit, primary).filePath,
 					lastFeedback: lastFailureReason,
 					painterSessionId: painterSession.sessionId,
 					supervisorSessionId: supervisorSession.sessionId,
@@ -831,6 +837,7 @@ export async function executeImage(
 			attempts: attempted,
 			maxAttempts: attempted === maxAttempts ? maxAttempts : undefined,
 			reason: lastFailureReason,
+			invalidImage,
 			signal,
 		})
 		return {

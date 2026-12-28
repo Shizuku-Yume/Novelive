@@ -29,8 +29,11 @@ import type {
 	BibleToolsContext,
 } from './types'
 
+import { chapterWindow, visibleEntries } from './visibility'
+
 const bibleSearchParams = obj({
 	query: str({ minLength: 1 }),
+	throughChapterId: opt(str({ minLength: 1 })),
 	collections: opt(
 		arr(
 			oneOf([
@@ -52,7 +55,7 @@ export function createBibleSearchTool(ctx: BibleToolsContext) {
 		name: 'bible_search',
 		label: '检索设定集与术语表',
 		description:
-			'跨设定集合与术语表检索角色、地点、关系、时间线、伏笔、画风及双语术语（单次最多返回 30 条）。',
+			'按姓名、关系或关键词找设定、事件和术语。throughChapterId 限到该章（含），按条目 id 用 bible_read 查具体依据。',
 		parameters: bibleSearchParams,
 		executionMode: 'parallel',
 		replay: 'safe',
@@ -63,6 +66,7 @@ export function createBibleSearchTool(ctx: BibleToolsContext) {
 				MAX_BIBLE_SEARCH_LIMIT,
 			)
 			try {
+				const chapters = chapterWindow(ctx, params.throughChapterId)
 				const resolved = await resolveInheritedBible(ctx.project, {
 					level: 'work',
 					volumeId: ctx.volumeId,
@@ -78,25 +82,42 @@ export function createBibleSearchTool(ctx: BibleToolsContext) {
 					.filter(Boolean)
 					.map((t) => t.toLocaleLowerCase())
 
+				if (!terms.length)
+					throw new Error('请填要查的姓名或关键词；浏览列表用 bible_read。')
+				const visible = visibleEntries(resolved, chapters)
+				const labels = entryLabelResolvers(ctx, resolved)
 				const matched: { score: number; hit: BibleSearchHit }[] = []
 				for (const col of targetCollections) {
 					const entries = getCollectionArray(resolved, col)
-					for (const item of entries) {
-						const haystack = collectSearchText(col, item)
+					for (const raw of entries) {
+						const item = visible(raw)
+						if (!item) continue
+						const relation =
+							col === 'relation' ? entryDisplayLabel(col, item, labels) : ''
+						const haystack = collectSearchText(col, item, relation)
 						const score = terms.filter((t) => haystack.includes(t)).length
-						if (terms.length > 0 && !score) continue
+						if (!score) continue
+						const label = relation || entryDisplayLabel(col, item, labels)
+						const matches = (text: string) =>
+							terms.some((t) => text.toLocaleLowerCase().includes(t))
+						const fact =
+							'knows' in item && item.knows?.findLast((k) => matches(k.fact))
+						const change =
+							'changes' in item &&
+							item.changes?.findLast((c) => matches(c.value))
+						const summary = fact
+							? `在「${labels.chapterLabel?.(fact.chapterId)}」得知：${fact.fact}`
+							: change
+								? `在「${labels.chapterLabel?.(change.chapterId)}」变为：${change.value}`
+								: entrySummaryText(col, item)
 						matched.push({
 							score,
 							hit: {
 								collection: col,
 								id: item.id,
 								provenance: resolved.provenance[col][item.id] ?? 'work',
-								label: entryDisplayLabel(
-									col,
-									item,
-									entryLabelResolvers(ctx, resolved),
-								),
-								summary: entrySummaryText(col, item),
+								label,
+								summary,
 								entry:
 									col === 'glossary'
 										? normalizeGlossaryView(item as GlossaryEntry)

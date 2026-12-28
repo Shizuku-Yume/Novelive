@@ -1,10 +1,12 @@
 import { realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { installedProgressKey } from '@novelive/creator/contract'
 import { expect, test } from '@playwright/test'
 import { withLibrary } from './support/library-window'
 import {
 	callCreator,
 	createV8Project,
+	installV8Work,
 	publishV8Chapter,
 } from './support/project'
 
@@ -34,29 +36,41 @@ test('S06–08 · 四语即时切换、两种用途、三种空态与免模型�
 		await shot('welcome-purpose')
 		await button('创作').click()
 		await expect(
-			page.getByRole('heading', { name: '接上模型，制作组就能开工' }),
+			page.getByRole('heading', { name: '先选一本要改编的书' }),
 		).toBeVisible()
-		await expect(button('前往模型设置')).toHaveClass(/primary/)
+		await expect(button('新建作品')).toHaveClass(/primary/)
 		await expect(button('导入作品包')).toHaveClass(/secondary/)
 		await expect(
-			page.getByText('只想游玩？导入作品包就能开始，无需模型。'),
+			page.getByText('选书无需模型。选好后可以先看样片，试写时再配置。'),
 		).toBeVisible()
 		expect(await callCreator(page, 'config.get', {})).toMatchObject({
 			purpose: 'create',
 			language: 'zh-CN',
 		})
 		await shot('library-empty')
+		await button('新建作品').press('Enter')
+		await expect(page.getByText('拖入原文，或点击选择文件')).toBeVisible()
 		await page.evaluate(() => {
 			location.hash = '/welcome'
 		})
 		await button('继续').click()
 		await button('只游玩').click()
+		await expect(
+			page.getByRole('heading', { name: '导入作品包，开始游玩' }),
+		).toBeVisible()
+		await expect(
+			page.getByText('选择 .novelive 文件，无需配置模型。'),
+		).toBeVisible()
+		await expect(button('前往模型设置')).toHaveCount(0)
+		await button('导入作品包').focus()
+		await page.keyboard.press('Tab')
+		await expect(button('新建作品')).toBeFocused()
 		await expect(button('导入作品包')).toHaveClass(/primary/)
 		expect(await callCreator(page, 'config.get', {})).toMatchObject({
 			purpose: 'play',
 		})
 		await shot('library-empty-play')
-		await button('导入作品包').click()
+		await button('导入作品包').press('Enter')
 		await expect(page.getByTestId('install-page')).toBeVisible()
 		await page.evaluate(() => {
 			location.hash = '/welcome'
@@ -79,6 +93,16 @@ test('S06–08 · 四语即时切换、两种用途、三种空态与免模型�
 		await shot('library-empty-configured')
 		await button('新建作品').click()
 		await expect(page.getByTestId('create-page')).toBeVisible()
+		await page.evaluate(() => {
+			location.hash = '/welcome'
+		})
+		await button('继续').click()
+		await button('只游玩').click()
+		await expect(
+			page.getByRole('heading', { name: '导入作品包，开始游玩' }),
+		).toBeVisible()
+		await expect(button('导入作品包')).toHaveClass(/primary/)
+		await shot('library-empty-play-configured')
 	}, true)
 })
 test('C02/C03/C44 R:595–596 · 真实制作、目录、指定章、分享与失联重定位', async () => {
@@ -205,6 +229,96 @@ test('C02/C03/C44 R:595–596 · 真实制作、目录、指定章、分享与�
 		expect((await callCreator(page, 'library.list', {})).works).toHaveLength(0)
 	})
 })
+test('最近打开：同名工程进作品页，安装版独立续读，目录包定位到对应卡片', async () => {
+	await withLibrary(async ({ root, page, shot }) => {
+		const { workId, secondWorkId, projectDir } = await createV8Project(
+			page,
+			root,
+		)
+		await publishV8Chapter(page, workId)
+		const install = async (id: string) => {
+			const { volumeId } = await callCreator(page, 'workflow.get', {
+				workId: id,
+			})
+			return installV8Work(
+				page,
+				projectDir,
+				id,
+				volumeId,
+				join(root, `${id}.novelive`),
+			)
+		}
+		const { book } = await install(workId)
+		const { book: directory } = await install(secondWorkId)
+		expect(directory.playableCount).toBe(0)
+		await page.reload()
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		const recent = (title: string, source: string) =>
+			button(`最近打开 · ${title} · ${source}`)
+		const installed = page.getByRole('tab', { name: '导入的作品' })
+		await recent(directory.title, `导入的作品 v${directory.version}`).press(
+			'Enter',
+		)
+		await expect(installed).toHaveAttribute('aria-selected', 'true')
+		const entry = page
+			.getByTestId('library-book')
+			.filter({ hasText: directory.title })
+		await expect(entry.getByText('简介与目录')).toBeFocused()
+		await expect(entry.getByText('未发布').first()).toBeVisible()
+		await expect(entry.getByRole('button', { name: /游玩/ })).toHaveCount(0)
+		await shot('library-recent-directory')
+		await recent(book.title, '我的工程').press('Enter')
+		const work = page.getByTestId('work-page')
+		await expect(work.getByRole('heading', { name: book.title })).toBeVisible()
+		await expect(work.getByRole('button', { name: '开始游玩' })).toBeVisible()
+		await work.getByRole('button', { name: '书库', exact: true }).click()
+		await installed.click()
+		const playable = page
+			.getByTestId('library-book')
+			.filter({ hasText: book.title })
+		await playable.getByText('简介与目录').click()
+		await playable
+			.getByRole('button', { name: '游玩', exact: true })
+			.last()
+			.click()
+		const player = page.locator('.nl-player')
+		await expect(player).toHaveAttribute('data-chapter-id', 'ch0002')
+		await expect(player).toHaveAttribute('data-sentence-id', /.+/)
+		// 用当前真实台词作为安装版的续读点，工程和安装版不共享存档。
+		await player.evaluate(
+			async (el, id) => {
+				const { chapterId, sceneId, sentenceId } = (el as HTMLElement).dataset
+				const progress = window.novelive.host.progress
+				if (!progress || !chapterId || !sceneId || !sentenceId)
+					throw new Error('缺少阅读位置')
+				const position = { chapterId, sceneId, sentenceId }
+				await progress.save(id, {
+					mainline: position,
+					read: [position],
+					saves: [],
+				})
+			},
+			installedProgressKey(book.workId, book.version),
+		)
+		const back = async () => {
+			await button('菜单').click()
+			await button('返回书库').click()
+		}
+		await back()
+		const resume = recent(book.title, `导入的作品 v${book.version}`)
+		await expect(resume).toContainText('已读 1 章')
+		await expect(recent(book.title, '我的工程')).toContainText('未读')
+		await resume.press('Enter')
+		await expect(player).toHaveAttribute('data-chapter-id', 'ch0002')
+		await expect(button('问制作组')).toHaveCount(0)
+		await back()
+		await expect(installed).toHaveAttribute('aria-selected', 'true')
+		await expect(page.getByTestId('shell-current-work')).toHaveCount(0)
+		await shot('library-recent-return')
+	})
+})
+
 test('移除正在打开的作品立即清空侧栏，保留工程和同系列其他卷', async () => {
 	await withLibrary(async ({ page, root }) => {
 		const { projectDir, secondWorkId } = await createV8Project(page, root)
@@ -254,8 +368,6 @@ test('书库与系列各自超过 20 条才启用搜索，批量移除不删原�
 		await page.getByTestId('library-search-input').fill('春日物语 21')
 		await expect(page.getByTestId('library-book')).toHaveCount(1)
 		await page.getByText('新建作品', { exact: true }).click()
-		await expect(page).toHaveURL(/#\/settings\/models\?returnTo=\/create$/)
-		await page.getByRole('button', { name: '返回新建作品' }).click()
 		await expect(page).toHaveURL(/#\/create$/)
 		await page.getByText('加入已有系列', { exact: true }).click()
 		const dialog = page.getByRole('dialog')
@@ -270,7 +382,7 @@ test('书库与系列各自超过 20 条才启用搜索，批量移除不删原�
 		await page.getByText('全选', { exact: true }).click()
 		await page.getByText('从书库移除', { exact: true }).click()
 		await page.getByTestId('library-confirm').click()
-		await expect(page.getByText('接上模型，制作组就能开工')).toBeVisible()
+		await expect(page.getByText('先选一本要改编的书')).toBeVisible()
 		expect((await callCreator(page, 'library.list', {})).works).toHaveLength(0)
 		expect((await stat(join(root, '春日物语 21'))).isDirectory()).toBe(true)
 	})

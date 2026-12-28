@@ -13,6 +13,7 @@ import {
 } from '../project'
 import { currentPublicationId } from '../publication'
 import { readBatch, stillCurrent } from '../rework'
+import type { RuleChange } from './types'
 
 export function conflict(
 	message = '这份提案已变化，请回到当前成果再决定。',
@@ -67,6 +68,35 @@ export function validateDecision(
 			readItem(project, workId, ref.itemId).status !== 'open')
 	)
 		conflict()
+	if (kind === 'rules.write') {
+		if (selection || input.sourceEntryId || proposal.targetKind !== 'rule')
+			conflict('请在规则建议卡上直接决定。')
+		// 旧建议仍可拒绝。批准只使用制卡时保存的内容，不接受调用方替换。
+		if (decision === 'reject') return ref
+		const { before, after, requestedByRole, action } = payload as RuleChange
+		const session = project.store.getSession(proposal.sessionId)
+		const role = after?.role ?? before?.role
+		if (
+			session?.workId !== workId ||
+			session.role !== requestedByRole ||
+			(requestedByRole !== 'producer' && role !== requestedByRole) ||
+			(before && before.role !== role) ||
+			(action === 'add') !== (before === null) ||
+			(action === 'remove') !== (after === null)
+		)
+			conflict()
+		const current =
+			project.store
+				.listRoleRules(workId)
+				.find((r) => r.ruleId === proposal.targetId) ?? null
+		if (
+			!isDeepStrictEqual(current, before) ||
+			(after?.scopeChapterId &&
+				!project.store.getChapter(workId, after.scopeChapterId))
+		)
+			conflict('规则或适用章节已变化，请核对当前规则后重新提出建议。')
+		return ref
+	}
 	const gate = ref.gateId ? readGate(project, workId, ref.gateId) : undefined
 	const part = gate
 		? gateParts(project, gate).find((p) => p.partId === ref.partId)

@@ -122,6 +122,50 @@ it('草稿按章隔离，影响清单共用，首章写入和规则只执行一�
 		expect(chapterUpdates(h)).toEqual([])
 	}))
 
+it('确认页保留句子锚点和两段运镜，首章学习与会话不保留原始指令', () =>
+	replayScenario(async (h, p) => {
+		const old = (await p.readFile(projectFiles.scene(ref, sceneId))).toString()
+		const rows = [
+			'@zoom 1.15 target left duration 0.4',
+			': 雨停了。 #aaaa',
+			'@zoom 1 target stage duration 0.4',
+		].join('\n')
+		const { draft } = await h.call('crew.draft.put', {
+			...base,
+			content: {
+				scenes: [
+					{
+						sceneId,
+						sourceIds: ['p0001'],
+						nvs: old.replace(`: ${initial} #aaaa`, rows),
+					},
+				],
+			},
+		})
+		const key = { workId, draftId: draft.draftId }
+		const { impactRef, diff } = await h.call('editor.previewImpact', key)
+		expect(diff).toEqual([
+			{ field: sceneId, before: `: ${initial} #aaaa`, after: rows },
+		])
+		await h.call('editor.applyDraft', { ...key, impactRef })
+		const [rule] = (await h.call('crew.rules.list', { workId })).rules
+		expect(rule.text).toContain('雨停了。')
+		expect(rule.text).not.toMatch(/@zoom|#aaaa/)
+		assert.isDefined(rule.firstChapterEdit)
+		const { sessionId, entryId } = rule.firstChapterEdit
+		const { entries } = await h.call('session.get', {
+			workId,
+			sessionId,
+			aroundEntryId: entryId,
+			limit: 1,
+		})
+		expect(entries[0].card?.change).toMatchObject({
+			before: initial,
+			after: expect.stringContaining('雨停了。'),
+		})
+		expect(JSON.stringify(entries[0].card?.change)).not.toMatch(/@zoom|#aaaa/)
+	}))
+
 it('G4/84：排除原第一章后，只有首个参与改编的章节会留下首章学习与真实改动引用', async () => {
 	const root = await tempdir('nl-k4-first-')
 	using p = await makeProject(join(root, 'book'), workId, 3)
@@ -1057,10 +1101,12 @@ it('S36：导演起步后两次应用，后继画师仍用同一原章和画风�
 				)
 					return kernelSse('art_direct', {
 						chapterId,
+						summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 						scenes: [
 							{
 								sceneId,
 								directives: [{ atLineId: 'aaaa', op: 'cg', asset: 'cg-stage' }],
+								aftermath: [{ lineId: 'aaaa', mode: 'end' }],
 								newAssets: [
 									{ id: 'cg-stage', kind: 'cg', name: '雨', description: '雨' },
 								],

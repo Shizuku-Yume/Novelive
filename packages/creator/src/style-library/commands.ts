@@ -9,7 +9,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Usage } from '@earendil-works/pi-ai'
+
 import { sanitizeCrewErrorMessage } from '../app/command-errors'
 import {
 	type StyleDto,
@@ -61,43 +61,57 @@ const stepNames = styleStepNameValues
  */
 function createStyleLibraryUsageRecorder(
 	dataDir: string,
+	publish: StyleLibraryDeps['publish'],
 ): (styleId: string) => UsageRecorder {
 	const file = join(dataDir, 'usage-style-library.jsonl')
 
-	function append(styleId: string, row: Record<string, unknown>) {
-		const line = `${JSON.stringify({ timestamp: Date.now(), styleId, ...row })}\n`
-		void appendFile(file, line, 'utf8').catch((error: unknown) =>
-			console.error('style-library usage row not written', error),
+	function append(row: { timestamp: number } & Record<string, unknown>) {
+		const { timestamp } = row
+		const line = `${JSON.stringify(row)}\n`
+		void appendFile(file, line, 'utf8').then(
+			() =>
+				publish({
+					scope: 'app',
+					scopeId: 'app',
+					seq: 0,
+					at: new Date(timestamp).toISOString(),
+					event: { type: 'usage.recorded', payload: { at: timestamp } },
+				}),
+			(error: unknown) =>
+				console.error('style-library usage row not written', error),
 		)
 	}
 
-	return (styleId) => ({
-		text(model: string, usage: Usage, source?: object) {
-			const identity = (source && usageConnections.get(source)) ?? null
-			append(styleId, {
-				kind: 'text',
+	return (styleId) =>
+		(kind, model, source, requestKey = randomUUID()) => {
+			const identity = usageConnections.get(source)
+			const request = {
+				requestKey,
+				timestamp: Date.now(),
+				origin: 'style',
+				styleId,
+				kind,
 				model,
 				providerName: identity?.providerName ?? null,
 				connection: identity?.connection ?? null,
-				tokens: {
-					input: usage.input,
-					output: usage.output,
-					cacheRead: usage.cacheRead,
-				},
-			})
-		},
-		image(model, imageCount, source) {
-			if (!imageCount) return
-			const identity = (source && usageConnections.get(source)) ?? null
-			append(styleId, {
-				kind: 'image',
-				model,
-				providerName: identity?.providerName ?? null,
-				connection: identity?.connection ?? null,
-				imageCount,
-			})
-		},
-	})
+			}
+			append({ ...request, pending: true })
+			let settled = false
+			return (counts) => {
+				if (settled) return
+				settled = true
+				append({
+					...request,
+					tokens: {
+						input: counts.inputTokens ?? 0,
+						output: counts.outputTokens ?? 0,
+						cacheRead: counts.cacheReadTokens ?? 0,
+						cacheWrite: counts.cacheWriteTokens ?? 0,
+					},
+					imageCount: counts.imageCount,
+				})
+			}
+		}
 }
 
 export function registerStyleLibraryCommands(
@@ -107,7 +121,7 @@ export function registerStyleLibraryCommands(
 	const { dataDir, config, publish, strictReplayOptions } = deps
 	const stylesDir = join(dataDir, 'styles')
 	const store = createStyleLibraryStore(stylesDir)
-	const bindUsage = createStyleLibraryUsageRecorder(dataDir)
+	const bindUsage = createStyleLibraryUsageRecorder(dataDir, publish)
 	const analysisStarting = new Map<string, number>()
 	const deletingStyles = new Map<string, number>()
 	const activeTrials = new Map<
@@ -286,13 +300,13 @@ export function registerStyleLibraryCommands(
 								hasUrl = true
 							}
 						: undefined,
-					onImageReturned: () => recordUsage.image(image.model, 1, image),
+					onDispatch: () => recordUsage('image', image.model, image),
 					signal,
 				})(prompt, refs, targetSize, transparent)
 				if ('bytes' in result) {
 					if (key) await save(key + '.bytes', result.bytes)
 				} else if (key && !hasUrl) {
-					if (result.doNotRegenerate || signal.aborted) {
+					if (result.doNotRegenerate) {
 						signal.throwIfAborted()
 						throw uncertain
 					}

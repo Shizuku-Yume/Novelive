@@ -291,7 +291,11 @@ export class WorkflowStore extends CapabilityStore {
 
 	listRoleRules(
 		workId: string,
-		filter?: { role?: CrewRole; chapterId?: string; enabledOnly?: boolean },
+		filter?: {
+			role?: CrewRole
+			chapterId?: string | null
+			enabledOnly?: boolean
+		},
 	): RoleRuleRecord[] {
 		const clauses = ['work_id = ?']
 		const params: SQLInputValue[] = [workId]
@@ -299,7 +303,9 @@ export class WorkflowStore extends CapabilityStore {
 			clauses.push("role IN (?, 'all')")
 			params.push(filter.role)
 		}
-		if (filter?.chapterId) {
+		// 管理列表不筛章节；全作会话显式传 null，只用全作规则。
+		if (filter?.chapterId === null) clauses.push('scope_chapter_id IS NULL')
+		else if (filter?.chapterId) {
 			clauses.push('(scope_chapter_id IS NULL OR scope_chapter_id = ?)')
 			params.push(filter.chapterId)
 		}
@@ -314,7 +320,12 @@ export class WorkflowStore extends CapabilityStore {
 		return rows.map(mapRoleRule)
 	}
 
-	toggleRoleRule(ruleId: string, enabled?: boolean): RoleRuleRecord {
+	updateRoleRule(
+		ruleId: string,
+		patch: Partial<
+			Pick<RoleRuleRecord, 'text' | 'role' | 'enabled' | 'scopeChapterId'>
+		>,
+	): RoleRuleRecord {
 		return this.transaction(() => {
 			const existing = this.db
 				.prepare(`${ruleQuery} WHERE rule_id = ?`)
@@ -326,21 +337,24 @@ export class WorkflowStore extends CapabilityStore {
 					ruleId,
 				)
 			}
-			const nextEnabled =
-				enabled !== undefined
-					? enabled
-						? 1
-						: 0
-					: existing.enabled === 1
-						? 0
-						: 1
+			const rule = mapRoleRule(existing)
+			rule.role = patch.role ?? rule.role
+			rule.text = patch.text ?? rule.text
+			rule.enabled = patch.enabled ?? rule.enabled
+			if (patch.scopeChapterId !== undefined)
+				rule.scopeChapterId = patch.scopeChapterId
 			this.db
-				.prepare('UPDATE role_rule SET enabled = ? WHERE rule_id = ?')
-				.run(nextEnabled, ruleId)
-			const updated = this.db
-				.prepare(`${ruleQuery} WHERE rule_id = ?`)
-				.get(ruleId) as unknown as RoleRuleRow
-			return mapRoleRule(updated)
+				.prepare(
+					'UPDATE role_rule SET role = ?, text = ?, enabled = ?, scope_chapter_id = ? WHERE rule_id = ?',
+				)
+				.run(
+					rule.role,
+					rule.text,
+					Number(rule.enabled),
+					rule.scopeChapterId,
+					ruleId,
+				)
+			return rule
 		})
 	}
 

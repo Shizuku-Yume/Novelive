@@ -4,6 +4,8 @@ import { createSourceScreenIllustrationsTool } from './screen-illustrations'
 import { createSourceSearchTool } from './search'
 import type { SourceToolsContext } from './types'
 
+export { boundedChapters } from './helpers'
+
 export function createSourceTools(ctx: SourceToolsContext) {
 	const sourceReadTool = createSourceReadTool(ctx)
 	const sourceReadNotesTool = createSourceReadNotesTool(ctx)

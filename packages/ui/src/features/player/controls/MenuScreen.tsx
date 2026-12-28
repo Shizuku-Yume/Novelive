@@ -103,26 +103,22 @@ export function MenuScreen({
 					)}
 				</>
 			)}
-			{(exit || onLibrary) && (
-				<>
-					<hr className="play-menu-divider" />
-					{onRelocate &&
-						row(
-							relocating ? t('正在记住位置…') : t('记住这个工程位置'),
-							FolderSearch,
-							onRelocate,
-							relocating,
-						)}
-					{route?.returnSession &&
-						route.returnSession.workId === route.player.workId &&
-						row(t('返回会话', { ns: 'sessions' }), MessageSquare, () => {
-							go(-1)
-							open(route.returnSession)
-						})}
-					{exit && row(exit.label, ChevronLeft, exit.run)}
-					{onLibrary && row(t('返回书库'), Library, onLibrary)}
-				</>
-			)}
+			<hr className="play-menu-divider" />
+			{onRelocate &&
+				row(
+					relocating ? t('正在记住位置…') : t('记住这个工程位置'),
+					FolderSearch,
+					onRelocate,
+					relocating,
+				)}
+			{route?.returnSession &&
+				route.returnSession.workId === route.player.workId &&
+				row(t('返回会话', { ns: 'sessions' }), MessageSquare, () => {
+					go(-1)
+					open(route.returnSession)
+				})}
+			{exit && row(exit.label, ChevronLeft, exit.run)}
+			{row(t('返回书库'), Library, onLibrary)}
 			<hr className="play-menu-divider" />
 			<div className="play-menu-secondary">
 				{row(

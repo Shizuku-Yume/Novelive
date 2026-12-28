@@ -303,6 +303,7 @@ export function toSessionEntryDto(
 				}
 			: {}),
 		...(context?.page ? { page: context.page } : {}),
+		...(context?.authority ? { authority: context.authority } : {}),
 		...(entry.decisionRef ? { decisionRef: entry.decisionRef } : {}),
 		...(entry.replyToEntryId ? { replyToEntryId: entry.replyToEntryId } : {}),
 		origin: entry.origin,
@@ -498,7 +499,12 @@ export function toProposalDto(
 						typeof f.label === 'string' &&
 						typeof f.value === 'string',
 				)
-				.map((f) => ({ ...f, value: resolveDisplay(f.value) }))
+				// 建议卡里的正文就是采纳时写入的内容，不把词语替换成工具或章节名称。
+				.map((f) =>
+					proposal.actionKind === 'rules.write'
+						? f
+						: { ...f, value: resolveDisplay(f.value) },
+				)
 		: undefined
 	const payload = isPlainRecord(proposal.summary.payload)
 		? proposal.summary.payload

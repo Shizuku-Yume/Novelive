@@ -72,6 +72,8 @@ export const reworkHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 						queueTargets(p, workId, batchId, targetIds),
 					)
 					const scheduler = ctx.ensureScheduler(workId, p)
+					if (demands.some((d) => d.inputRef.assetId))
+						await ctx.deps.resumeImageQuota?.()
 					for (const demand of demands)
 						scheduler.queue.enqueue(workId, { demand, autoStart: false })
 					const { batch } = readBatch(p, workId, batchId)

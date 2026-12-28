@@ -3,6 +3,7 @@ export {
 	adaptationChapters,
 	orderedChapters,
 	outlineEntries,
+	outlineOrder,
 	outlineRevision,
 	readOutline,
 	readOutlineDraft,

@@ -1,13 +1,148 @@
-import { writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { assert, expect, it } from 'vitest'
-import { textSse } from '../../fixtures/kernel-sse'
+import { DomainProject } from '../../../packages/creator/src/domain/project'
+import { bookUsage } from '../../../packages/creator/src/domain/usage'
+import { makeProject } from '../../fixtures/crew-decisions'
+import { kernelRequest, kernelSse, textSse } from '../../fixtures/kernel-sse'
 import { assistant, chapterId, pending, workId } from '../../fixtures/v8-k6'
 import { workB } from '../../fixtures/work-packages/series'
 import { draft, recorded, writerReply } from '../../fixtures/writer-runtime'
 
-it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录缓存读取，时间边界与汇总使用同一批事实', () =>
+it('全书用量按章节实际执行的检查要求分列，同一步骤的相同要求合并，合计不变', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'custom-usage-'))
+	try {
+		using project = await makeProject(join(root, 'book'), workId, 2)
+		const step = project.database.prepare(
+			`INSERT INTO usage_step(request_key,step_id,custom_label) VALUES (?, 'continuity', ?)`,
+		)
+		for (const [requestKey, chapterId, label, inputTokens, outputTokens] of [
+			['a', 'ch-1', '核查称谓', 11, 3],
+			['b', 'ch-2', '本章核查线索', 23, 7],
+			['c', 'ch-1', '核查称谓', 5, 2],
+		] as const) {
+			project.store.recordUsage({
+				workId,
+				chapterId,
+				requestKey,
+				role: 'reviewer',
+				kind: 'text',
+				model: 'local',
+				connection: '',
+				origin: 'production',
+				inputTokens,
+				outputTokens,
+				cacheWriteTokens: 0,
+			})
+			step.run(requestKey, label)
+		}
+		const { steps } = await bookUsage(project, workId)
+		expect(steps).toHaveLength(2)
+		expect(steps).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					stepId: 'continuity',
+					customLabel: '核查称谓',
+					requestCount: 2,
+					totalInputTokens: 16,
+					outputTokens: 5,
+				}),
+				expect.objectContaining({
+					stepId: 'continuity',
+					customLabel: '本章核查线索',
+					requestCount: 1,
+					totalInputTokens: 23,
+					outputTokens: 7,
+				}),
+			]),
+		)
+		const [totals] = project.store.summarizeUsage(workId)
+		for (const key of [
+			'requestCount',
+			'totalInputTokens',
+			'outputTokens',
+		] as const)
+			expect(steps.reduce((sum, row) => sum + row[key], 0)).toBe(totals[key])
+	} finally {
+		await rm(root, { recursive: true, force: true })
+	}
+})
+it('全书用量重开旧工程不从职务推测步骤，未回执与失败不算出图，重复回执不累加', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'book-usage-'))
+	try {
+		const directory = join(root, 'book')
+		{
+			using project = await makeProject(directory, workId, 1)
+			project.database.exec('DROP TABLE usage_step')
+			const image = {
+				workId,
+				role: 'painter',
+				kind: 'image',
+				model: 'local',
+				connection: '',
+				origin: 'production',
+			} as const
+			project.store.recordUsage({
+				...image,
+				requestKey: 'unknown',
+				pending: true,
+			})
+			project.store.recordUsage({
+				...image,
+				requestKey: 'failed',
+				imageCount: 0,
+			})
+			project.store.recordUsage({
+				...image,
+				requestKey: 'batch',
+				imageCount: 3,
+			})
+			project.store.recordUsage({
+				...image,
+				requestKey: 'batch',
+				imageCount: 42,
+			})
+			project.store.recordUsage({
+				...image,
+				requestKey: 'chat',
+				kind: 'text',
+				origin: 'chat',
+				inputTokens: 4,
+				cacheReadTokens: 3,
+				outputTokens: 2,
+			})
+		}
+		using reopened = await DomainProject.open(directory)
+		expect(await bookUsage(reopened, workId)).toMatchObject({
+			pictures: { drawn: 3 },
+			rejected: 0,
+			steps: [
+				{
+					stepId: null,
+					other: false,
+					requestCount: 3,
+					unreported: 1,
+					imageCount: 3,
+				},
+				{
+					stepId: null,
+					other: true,
+					requestCount: 1,
+					unreported: 0,
+					totalInputTokens: 7,
+					outputTokens: 2,
+					missingCacheWrites: 1,
+				},
+			],
+		})
+	} finally {
+		await rm(root, { recursive: true, force: true })
+	}
+})
+
+it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、分列缓存读写，时间边界与汇总使用同一批事实', () =>
 	recorded(
 		async ({ configure, start, call, project, requests, dataDir, mode }) => {
 			await configure()
@@ -23,8 +158,26 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				inputTokens: 8,
 				outputTokens: 7,
 				cacheReadTokens: 3,
+				cacheWriteTokens: 9,
+				totalInputTokens: 20,
 				imageCount: 0,
 			})
+			const book = await call('crew.bookUsage', { workId })
+			expect(book.steps).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						stepId: 'outline',
+						requestCount: 1,
+						unreported: 1,
+					}),
+					expect.objectContaining({
+						stepId: 'chapter_write',
+						requestCount: 2,
+						totalInputTokens: 20,
+						outputTokens: 7,
+					}),
+				]),
+			)
 			const rows = raw.records.map((r) => r.usage)
 			expect(
 				rows.every(
@@ -63,7 +216,7 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				expect.arrayContaining(['request_key', 'task_id', 'chapter_id']),
 			)
 			expect(JSON.stringify([raw, columns])).not.toMatch(
-				/price|cost|billing|cache.?write|金额|计价/iu,
+				/price|cost|billing|金额|计价/iu,
 			)
 			expect(
 				db
@@ -86,6 +239,7 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				workId,
 				connection: settled.connection ?? '',
 				inputTokens: 8000,
+				cacheWriteTokens: 9000,
 			})
 			expect((await call('usage.workSpend', { workId })).totals).toEqual(
 				raw.totals,
@@ -99,7 +253,13 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 			update.run(since, writer[0].requestKey)
 			update.run(until - 1, writer[1].requestKey)
 			update.run(until, archivist.requestKey)
-			for (const groupBy of ['work', 'model', 'chapter', 'role'] as const) {
+			for (const groupBy of [
+				'work',
+				'model',
+				'chapter',
+				'role',
+				'origin',
+			] as const) {
 				const filter = {
 					workId,
 					since,
@@ -114,6 +274,8 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 					inputTokens: 8,
 					outputTokens: 7,
 					cacheReadTokens: 3,
+					cacheWriteTokens: 9,
+					totalInputTokens: 20,
 					imageCount: 0,
 				})
 				const groupKey = {
@@ -121,6 +283,7 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 					model: 'offline-text',
 					chapter: chapterId,
 					role: 'writer',
+					origin: 'production',
 				}[groupBy]
 				expect(list.groups).toMatchObject([{ groupKey, ...list.totals }])
 				expect(list.buckets).toMatchObject([
@@ -181,6 +344,8 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 				inputTokens: 0,
 				outputTokens: 0,
 				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				totalInputTokens: 0,
 				imageCount: 0,
 			})
 			expect((await call('usage.list', { model: 'absent' })).records).toEqual(
@@ -209,6 +374,43 @@ it('C38 S44 R:621 · 核对所有实际文本下发、跨章单列、只记录�
 		},
 	))
 
+it('C38 · 制作中的只读子助手跟随发起任务，不算作独立对话', () =>
+	recorded(
+		async ({ configure, start, call }) => {
+			await configure()
+			expect(await start()).toMatchObject({ state: 'done' })
+			const { records } = await call('usage.list', { workId })
+			const child = records.find(({ usage }) =>
+				usage.sessionId?.startsWith('child:'),
+			)?.usage
+			assert(child)
+			expect(child).toMatchObject({ origin: 'production', chapterId })
+			const book = await call('crew.bookUsage', { workId })
+			expect(
+				book.steps.find((row) => row.stepId === 'chapter_write')?.requestCount,
+			).toBe(
+				records.filter(({ usage }) => usage.chapterId === chapterId).length,
+			)
+			expect(
+				records.some(
+					({ usage }) =>
+						usage.sessionId !== child.sessionId &&
+						usage.taskId === child.taskId &&
+						usage.origin === 'production',
+				),
+			).toBe(true)
+		},
+		(r) => {
+			const { text, toolResults } = kernelRequest(r.body)
+			if (text.includes('Writer notes') && !toolResults)
+				return kernelSse('crew_delegate', {
+					tasks: [{ task: '查对地点', summary: '核对场景原文' }],
+				})
+			if (text.includes('只读子助手')) return textSse('石桥出处 p0001')
+			return writerReply(r)
+		},
+	))
+
 it('C38 · 原画模型发送与收到张数分开，真实工具产生的图片请求属于同一章制作任务', () =>
 	recorded(
 		async ({ configure, start, call, project, requests }) => {
@@ -224,12 +426,27 @@ it('C38 · 原画模型发送与收到张数分开，真实工具产生的图片
 				requestCount: requests.length,
 				imageCount: 1,
 			})
+			const book = await call('crew.bookUsage', { workId })
+			expect(book.pictures.drawn).toBe(1)
+			expect(
+				book.steps.find((row) => row.stepId === 'chapter_paint'),
+			).toMatchObject({ imageCount: 1 })
+			for (const key of [
+				'totalInputTokens',
+				'outputTokens',
+				'requestCount',
+				'imageCount',
+			] as const)
+				expect(book.steps.reduce((n, row) => n + row[key], 0)).toBe(
+					report.totals[key],
+				)
 			const image = report.records.find((r) => r.usage.kind === 'image')?.usage
 			assert(image?.taskId, '图片请求应归到具体制作任务')
 			expect(image).toMatchObject({
 				chapterId,
 				role: 'painter',
 				model: 'offline-image',
+				origin: 'production',
 				imageCount: 1,
 				inputTokens: 18,
 				outputTokens: 31,
@@ -318,7 +535,10 @@ it('真实鉴权失败下发仍计一次，显式重试生成新请求；已交�
 			expect(new Set(rows.records.map((r) => r.id)).size).toBe(2)
 			expect(
 				rows.records.every(
-					(r) => r.usage.taskId === entry.entryId && r.usage.chapterId === null,
+					(r) =>
+						r.usage.origin === 'chat' &&
+						r.usage.taskId === entry.entryId &&
+						r.usage.chapterId === null,
 				),
 			).toBe(true)
 			expect(requests).toHaveLength(2)

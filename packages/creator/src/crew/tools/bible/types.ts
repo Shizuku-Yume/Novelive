@@ -74,6 +74,7 @@ export interface BibleWriteDetails {
 
 export interface BibleResolveConflictDetails {
 	ok: boolean
+	scopeLevel?: ProjectScope['level']
 	collection: BibleCollectionName
 	entryId: string
 	resolution: 'keep_existing' | 'adopt_incoming' | 'merge'

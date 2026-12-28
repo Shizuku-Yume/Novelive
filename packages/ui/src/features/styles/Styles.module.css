@@ -70,6 +70,7 @@
 	scroll-padding: var(--space-1);
 }
 .workspace h2 {
+	overflow-wrap: anywhere;
 	font-size: var(--text-20);
 	font-weight: 700;
 }

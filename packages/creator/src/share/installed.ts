@@ -8,12 +8,13 @@ import { projectFiles } from '@novelive/format/model'
 import { packageUpdate } from '@novelive/format/package'
 import { openPackage, PackageCodecError } from '@novelive/format/package/codec'
 import { toPlaybackBeats } from '@novelive/format/playback'
-import { compileScript } from '@novelive/format/script'
+import { compileScript, parseScript } from '@novelive/format/script'
 import {
 	type Release,
 	releaseCheck,
 	type ShareRequest,
 } from '../contract/share'
+import { snapshot } from '../domain/publication'
 import {
 	type InstalledWork,
 	installationsDirectory,
@@ -59,12 +60,63 @@ function releaseOf(work: {
 		throw new PackageCodecError('corrupt_package', '作品清单与章节目录不符。')
 	return r
 }
+
+const excerptLimit = 150
+const cjkStart =
+	/^[“‘]?[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『]/u
+const cjkEnd =
+	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}。！？、，…」』]$/u
+
+function finishExcerpt(text: string, next: string) {
+	const ends = /(?:[。！？…!?]+|\.+(?=[\s”’"')\]]))[”’"'」』）)\]]*/gu
+	let end = 0
+	for (const match of (text + next).matchAll(ends)) {
+		const after = match.index + match[0].length
+		if (after <= text.length) end = after
+	}
+	if (end) return text.slice(0, end)
+	return `${text.replace(/.$/u, '').trimEnd()}…`
+}
+
+// 只取读者实际看到的开篇，分卷摘要可能写出结局。
+function openingExcerpt(project: Project, workId: string, chapterId: string) {
+	const scene = snapshot(project.database, workId, chapterId)?.scene
+	if (!scene) return ''
+	const { scenes } = parseScript(scene.script, {
+		customMarks: Object.keys(scene.customMarks),
+	})
+	let excerpt = ''
+	let remaining = excerptLimit
+	for (const { lines } of scenes) {
+		for (const line of lines) {
+			if (line.type !== 'text') continue
+			const text = line.content
+				.map((part) => (part.type === 'text' ? part.text : ''))
+				.join('')
+				.trim()
+			if (!text) continue
+			if (excerpt && !cjkEnd.test(excerpt) && !cjkStart.test(text)) {
+				if (!remaining) return finishExcerpt(excerpt, ' ')
+				excerpt += ' '
+				remaining--
+			}
+			for (const char of text) {
+				if (!remaining) return finishExcerpt(excerpt, char)
+				excerpt += char
+				remaining--
+			}
+		}
+	}
+	return excerpt
+}
+
 export class InstalledPackages {
 	private readonly inspections = new Map<string, Updates>()
 
 	private readonly directory: string
 	private readonly index: string
 	private readonly visualPaths = new Map<string, Map<string, string>>()
+	private readonly excerpts = new WeakMap<InstalledWork, string>()
 
 	private constructor(
 		private readonly dataDir: string,
@@ -166,7 +218,10 @@ export class InstalledPackages {
 		)
 		return { packageId, works }
 	}
-	async outline(workId: string, version: number) {
+	async outline(
+		workId: string,
+		version: number,
+	): Promise<Release & { excerpt?: string }> {
 		const work = this.works.find(
 			(w) => w.workId === workId && w.version === version,
 		)
@@ -177,9 +232,17 @@ export class InstalledPackages {
 			.get(workId)
 		if (!row)
 			throw new PackageCodecError('corrupt_package', '安装索引缺少作品。')
-		return releaseOf(
+		const release = releaseOf(
 			await project.read(projectFiles.work(String(row.volume_id), workId)),
 		)
+		const first = release.chapters.find((c) => c.content === 'playable')
+		if (!first) return release
+		let excerpt = this.excerpts.get(work)
+		if (excerpt === undefined) {
+			excerpt = openingExcerpt(project, workId, first.chapterId)
+			this.excerpts.set(work, excerpt)
+		}
+		return excerpt ? { ...release, excerpt } : release
 	}
 
 	hasVersion(workId: string, version: number) {
@@ -205,6 +268,8 @@ export class InstalledPackages {
 				workId,
 				join(this.dataDir, 'cache'),
 				first,
+				undefined,
+				'installed',
 			)),
 			linked: false,
 		}
@@ -366,7 +431,9 @@ export class InstalledPackages {
 						],
 			)
 			if (!selected.length) return { installed: [], skipped }
+			const selectedWorkIds = new Set(selected.map((e) => e.work.workId))
 			await extractPackageContained(archive, root, {
+				selectedWorkIds,
 				onProgress: options?.onProgress,
 				signal: options?.signal,
 			})
@@ -374,7 +441,7 @@ export class InstalledPackages {
 			{
 				using project = await Project.open(root)
 				for (const { volumeId, work } of archive.works) {
-					if (selected.some((e) => e.work.workId === work.workId))
+					if (selectedWorkIds.has(work.workId))
 						await indexRelease(project, volumeId, work, work.workId)
 				}
 			}

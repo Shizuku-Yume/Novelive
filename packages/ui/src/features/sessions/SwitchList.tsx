@@ -32,21 +32,6 @@ async function roles(workId: string) {
 	)
 }
 
-async function history(workId: string, role: CrewRoleDto) {
-	// 按 session.list 的更新时间倒序接续当前成员的各页，不按状态分组。
-	const page = await call('session.list', { workId, role })
-	while (page.nextCursor) {
-		const next = await call('session.list', {
-			workId,
-			role,
-			cursor: page.nextCursor,
-		})
-		page.sessions.push(...next.sessions)
-		page.nextCursor = next.nextCursor
-	}
-	return page.sessions
-}
-
 function topic(session: SessionSummaryDto) {
 	const label = CREW_ROLE_META[session.role].label
 	const title = stripRolePrefix(display(session.title), label)
@@ -85,7 +70,11 @@ export function SwitchList({
 				latest?: SessionSummaryDto
 			}[]
 		>()
-	const [sessions, setSessions] = useState<SessionSummaryDto[]>()
+	const [history, setHistory] = useState<{
+		sessions: SessionSummaryDto[]
+		total: number
+		loading: boolean
+	}>()
 	const [query, setQuery] = useState('')
 	const [error, setError] = useState<string>()
 	const follow = useRef(false)
@@ -103,11 +92,44 @@ export function SwitchList({
 				open({ workId, role, sessionId: session.sessionId, focusInput: true })
 		})
 	}
+	const visible = Boolean(active)
 	useEffect(() => {
-		const fail = (reason: unknown) => setError(humanizeError(reason).message)
-		if (view === 'roles') roles(workId).then(setMembers, fail)
-		else history(workId, role).then(setSessions, fail)
-	}, [view, workId, role])
+		if (!visible) return
+		let current = true
+		async function load() {
+			if (view === 'roles') {
+				const members = await roles(workId)
+				if (current) setMembers(members)
+				return
+			}
+			const page = await call('session.list', { workId, role })
+			if (!current) return
+			const { sessions, groupCounts } = page
+			let cursor = page.nextCursor
+			if (cursor) {
+				// 先让最近的会话可选；后续页按服务端游标顺序接续，只再渲染一次。
+				const total = groupCounts[0].count
+				setHistory({ sessions: sessions.slice(), total, loading: true })
+				while (cursor) {
+					const next: typeof page = await call('session.list', {
+						workId,
+						role,
+						cursor,
+					})
+					if (!current) return
+					sessions.push(...next.sessions)
+					cursor = next.nextCursor
+				}
+			}
+			setHistory({ sessions, total: sessions.length, loading: false })
+		}
+		load().catch((reason) => {
+			if (current) setError(humanizeError(reason).message)
+		})
+		return () => {
+			current = false
+		}
+	}, [visible, view, workId, role])
 	const statusLabels = {
 		idle: { text: t('空闲', { ns: 'studio' }), tone: 'neutral' },
 		done: { text: t('已完成', { ns: 'studio' }), tone: 'neutral' },
@@ -136,7 +158,7 @@ export function SwitchList({
 					{error}
 				</span>
 			) : (
-				!members && !sessions && <Skeleton />
+				!members && !history && <Skeleton delay={150} />
 			)}
 			{members && <div className={s.history}>{t('切换角色')}</div>}
 			{members?.map(({ role: member, status, latest }) => (
@@ -155,7 +177,7 @@ export function SwitchList({
 					}
 				/>
 			))}
-			{sessions?.map((row) => {
+			{history?.sessions.map((row) => {
 				const title = topic(row)
 				if (search && !title.toLocaleLowerCase().includes(search)) return null
 				const updated = date.format(row.updatedAt)
@@ -186,6 +208,7 @@ export function SwitchList({
 					/>
 				)
 			})}
+			{history?.loading && !error && <Skeleton delay={150} />}
 		</ScrollArea>
 	)
 	if (view === 'roles') return list
@@ -193,12 +216,12 @@ export function SwitchList({
 		<>
 			<div className={s.actions}>
 				<strong className={s.historyTitle}>
-					{sessions && t('会话历史 · {{n}}', { n: sessions.length })}
+					{history && t('会话历史 · {{n}}', { n: history.total })}
 				</strong>
 				<Button variant="primary" icon={Plus} loading={busy} onClick={create}>
 					{t('新建会话')}
 				</Button>
-				{sessions && sessions.length > 20 && (
+				{history && history.total > 20 && (
 					<ExpandableSearch size="header" value={query} onChange={setQuery} />
 				)}
 			</div>

@@ -91,28 +91,35 @@ export function SourceLink({
 		/>
 	)
 }
-// Keep the task mounted: returning from a citation must not reset scene selection, edits or scroll.
-export function SourceLanding({ children }: { children: ReactNode }) {
-	const jump = useContext(SourceContext)?.jump
+function useReaderEscape(restore?: () => void) {
 	const { active } = useSessions()
 	useEffect(() => {
-		if (!jump || active) return
+		if (!restore || active) return
 		const back = (event: KeyboardEvent) => {
 			if (
 				event.key === 'Escape' &&
+				!event.defaultPrevented &&
+				!event.isComposing &&
 				!(
 					event.target instanceof HTMLInputElement &&
 					event.target.type === 'search'
 				) &&
-				!document.querySelector('[aria-modal="true"]')
+				!document.querySelector(
+					'[aria-modal="true"], [data-notifications-open="true"]',
+				)
 			) {
 				event.preventDefault()
-				jump.restore()
+				restore()
 			}
 		}
 		window.addEventListener('keydown', back, true)
 		return () => window.removeEventListener('keydown', back, true)
-	}, [jump, active])
+	}, [restore, active])
+}
+// Keep the task mounted: returning from a citation must not reset scene selection, edits or scroll.
+export function SourceLanding({ children }: { children: ReactNode }) {
+	const jump = useContext(SourceContext)?.jump
+	useReaderEscape(jump?.restore)
 	return (
 		<>
 			<div className={s.original} hidden={!!jump}>
@@ -138,6 +145,8 @@ export function Source({
 	header?: ReaderHeader
 }) {
 	const visit = useSourceJump()
+	const jump = useContext(SourceContext)?.jump
+	useReaderEscape(jump ? undefined : back)
 	return selectedWork && !selectedWork.imported ? (
 		<Reader
 			key={selectedWork.workId}

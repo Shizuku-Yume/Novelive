@@ -20,70 +20,65 @@ export function Tooltip({
 	children: ReactNode
 }) {
 	const id = useId()
-	const [pos, setPos] = useState<{
-		x: number
-		y: number
-		below: boolean
-	} | null>(null)
+	const [open, setOpen] = useState(false)
 	const ref = useRef<HTMLSpanElement>(null)
 	const tipRef = useRef<HTMLSpanElement>(null)
 
-	const show = () => {
-		const rect = ref.current?.getBoundingClientRect()
-		if (!rect) return
-		const below = rect.top < 44
-		setPos({
-			x: rect.left + rect.width / 2,
-			y: below ? rect.bottom + 8 : rect.top - 8,
-			below,
-		})
-	}
-
 	useEffect(() => {
-		if (!pos) return
+		if (!open) return
 		const onKey = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') setPos(null)
+			if (event.key === 'Escape') setOpen(false)
 		}
 		window.addEventListener('keydown', onKey)
 		return () => window.removeEventListener('keydown', onKey)
-	}, [pos])
+	}, [open])
 
 	useLayoutEffect(() => {
-		if (!pos || !tipRef.current || text.length === 0) return
-		const half = tipRef.current.offsetWidth / 2
-		const minX = 12 + half
-		const maxX = window.innerWidth - 12 - half
-		const clamped =
-			minX > maxX
-				? window.innerWidth / 2
-				: Math.max(minX, Math.min(maxX, pos.x))
-		tipRef.current.style.left = `${clamped}px`
-	}, [pos, text])
+		const tip = tipRef.current
+		const trigger = ref.current
+		if (!open || !tip || !trigger || !text) return
+		const place = () => {
+			const rect = trigger.getBoundingClientRect()
+			const { width, height } = tip.getBoundingClientRect()
+			const half = width / 2
+			const center = rect.left + rect.width / 2
+			const left = Math.max(
+				12 + half,
+				Math.min(window.innerWidth - 12 - half, center),
+			)
+			const below =
+				rect.top < height + 8 && window.innerHeight - rect.bottom > rect.top
+			const top = below ? rect.bottom + 8 : rect.top - height - 8
+			tip.style.left = `${left}px`
+			tip.style.top = `${Math.max(12, Math.min(window.innerHeight - height - 12, top))}px`
+		}
+		place()
+		window.addEventListener('resize', place)
+		return () => window.removeEventListener('resize', place)
+	}, [open, text])
 
 	const triggerProps: HTMLAttributes<HTMLSpanElement> = {
-		onMouseEnter: show,
-		onMouseLeave: () => setPos(null),
-		onFocus: show,
-		onBlur: () => setPos(null),
+		onMouseEnter: () => setOpen(true),
+		onMouseLeave: () => setOpen(false),
+		onFocus: () => setOpen(true),
+		onBlur: () => setOpen(false),
 	}
 
 	return (
 		<span
 			ref={ref}
 			style={{ display: 'inline-flex' }}
-			aria-describedby={pos ? id : undefined}
+			aria-describedby={open && text ? id : undefined}
 			{...triggerProps}
 		>
 			{children}
-			{pos
+			{open && text
 				? createPortal(
 						<span
 							ref={tipRef}
 							role="tooltip"
 							id={id}
 							className={styles.tipShell}
-							data-below={pos.below}
-							style={{ left: pos.x, top: pos.y }}
 						>
 							<span className={styles.tipBubble}>{text}</span>
 						</span>,

@@ -9,6 +9,7 @@ import {
 	type Schema,
 	type Static,
 	str,
+	union,
 } from '@earendil-works/pi-schema'
 import { entityId } from '@novelive/format/model'
 
@@ -98,17 +99,24 @@ export const configChangedEventSchema = obj({
 })
 export type ConfigChangedEvent = Static<typeof configChangedEventSchema>
 
+const actionProgressFields = {
+	workId: entityId,
+	actionId: str({ minLength: 1 }),
+	turns: int({ minimum: 0 }),
+	tokens: int({ minimum: 0 }),
+	startedAt: str({ minLength: 1 }),
+	done: opt(bool()),
+}
 export const actionProgressEventSchema = obj({
 	type: lit('action.progress'),
-	payload: obj({
-		workId: entityId,
-		actionId: str({ minLength: 1 }),
-		kind: oneOf(['rewrite', 'regenerate']),
-		turns: int({ minimum: 0 }),
-		tokens: int({ minimum: 0 }),
-		startedAt: str({ minLength: 1 }),
-		done: opt(bool()),
-	}),
+	payload: union([
+		obj({ ...actionProgressFields, kind: oneOf(['rewrite', 'regenerate']) }),
+		obj({
+			...actionProgressFields,
+			kind: lit('sample'),
+			phase: oneOf(['preparing', 'writing']),
+		}),
+	]),
 })
 export type ActionProgressEvent = Static<typeof actionProgressEventSchema>
 export const actionProgressEvent = compile(actionProgressEventSchema)

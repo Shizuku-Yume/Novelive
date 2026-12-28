@@ -131,6 +131,8 @@ export class ConcurrentAssetPool {
 		const getSessions = (task: AssetPoolTask) =>
 			findOrCreateAssetSessions(project, workId, task, signal)
 
+		const expressionLabels =
+			tasks.length > 1 ? new Map<string, Promise<string>>() : undefined
 		const tracker: AssetPoolConcurrencyTracker = {
 			inFlight: 0,
 			peakConcurrency: 0,
@@ -315,6 +317,7 @@ export class ConcurrentAssetPool {
 							task,
 							signal,
 							this.busyPainters,
+							expressionLabels,
 						)
 						return executeAssetTask(
 							executionContext,
@@ -403,7 +406,7 @@ export class ConcurrentAssetPool {
 					attempts: 0,
 					baseAssetId: task.baseAssetId,
 					lastFeedback:
-						'画面还在绘制，或上一次绘制没有结果；继续制作时会重新画。',
+						'画面还在绘制，或上一次绘制没有结果。请先核对，重试可能再次收费。',
 				})
 			}
 

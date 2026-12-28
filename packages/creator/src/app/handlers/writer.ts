@@ -25,6 +25,7 @@ import {
 	writePreferences,
 } from '../../domain/settings'
 import { sampleWorkId } from '../../domain/usage'
+import { withUsage } from '../../usage'
 import { CREW_TOOL_DISPLAY_OPTIONS } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
@@ -273,9 +274,20 @@ export const writerHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 						? project.store.getChapter(workId, chapterId)
 						: project.store.listChapters(workId)[0]
 					if (!chapter) invalid('找不到试写章节。')
-					return ctx
-						.ensureScheduler(workId, project)
-						.previewWriting(chapter, { preset, sceneId, sampleText, signal })
+					const scheduler = ctx.ensureScheduler(workId, project)
+					return withUsage(
+						project,
+						workId,
+						'write',
+						() =>
+							scheduler.previewWriting(chapter, {
+								preset,
+								sceneId,
+								sampleText,
+								signal,
+							}),
+						'sample',
+					)
 				}),
 			)
 		},

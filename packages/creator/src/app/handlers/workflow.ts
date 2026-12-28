@@ -391,6 +391,7 @@ export const workflowHandlerModule: CapabilityHandlerModule<CrewHandlerContext> 
 					let queued = false
 					if (input.startProduction !== false) {
 						const scheduler = ctx.ensureScheduler(input.workId, project)
+						await ctx.deps.resumeImageQuota?.()
 						const saved = intent(project, input.workId)
 						const original =
 							resumePoints(project, input.workId).some(

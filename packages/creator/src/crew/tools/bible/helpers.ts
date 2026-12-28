@@ -65,13 +65,33 @@ export function normalizeOffset(value: number | undefined): number {
 	return Math.max(0, Math.floor(value))
 }
 
-export function buildScope(
+export function bibleWriteTarget(
 	ctx: BibleToolsContext,
-	level: ProjectScope['level'] | undefined,
-): ProjectScope {
-	if (level === 'series') return { level: 'series' }
-	if (level === 'volume') return { level: 'volume', volumeId: ctx.volumeId }
-	return { level: 'work', volumeId: ctx.volumeId, workId: ctx.workId }
+	level: ProjectScope['level'] = 'work',
+) {
+	const { project, volumeId, workId, sessionId } = ctx
+	const work = project.store.getWork(workId)
+	if (
+		!work ||
+		work.volumeId !== volumeId ||
+		project.store.getSession(sessionId)?.workId !== workId
+	)
+		throw new Error('当前会话、作品与分卷不匹配，请核对后重试。')
+	let targetScope: ProjectScope
+	switch (level) {
+		case 'series':
+			targetScope = { level }
+			break
+		case 'volume':
+			targetScope = { level, volumeId }
+			break
+		case 'work':
+			targetScope = { level, volumeId, workId }
+			break
+		default:
+			throw new Error('请选择系列、分卷或作品作为设定写入范围。')
+	}
+	return { targetScope, expectedWorkRevision: work.revision }
 }
 
 /** 大纲还差什么：没写的章按目录顺序列出，概览和摘要都有才算写完。 */
@@ -92,14 +112,16 @@ export function outlineGap(
 		.all(ctx.workId, ctx.volumeId)
 		.filter(({ chapter_id }) => !covered.has(String(chapter_id)))
 		.map(({ title }) => String(title))
+	const missing: string[] = []
+	if (!skeleton?.overview.trim()) missing.push('总览（entry.overview）')
+	if (!digest?.summary.trim())
+		missing.push('分卷摘要（entry.summary，顶层 summary 只说明本次改动）')
+	if (!covered.size || left.length) missing.push('分章进展（entry.chapters）')
 	return {
-		started: covered.size > 0,
+		started: !!(skeleton || digest),
 		left,
-		ready:
-			covered.size > 0 &&
-			!left.length &&
-			!!skeleton?.overview.trim() &&
-			!!digest?.summary.trim(),
+		missing,
+		ready: !missing.length,
 	}
 }
 
@@ -144,9 +166,11 @@ export function describeBibleWriteProgress(
 	const next =
 		outline.started && outline.left.length
 			? `大纲还差 ${outline.left.length} 章，从「${outline.left[0]}」起；接着读这些章，补大纲和新出现的设定，已写进大纲的章不用重读。`
-			: missing.length > 0
-				? '初次导入时，只补本轮计划中尚未保存、原文有依据的必要条目；没有适用条目就如实汇报，不必凑齐类别。'
-				: '核心设定类别已齐，不要重写已保存的条目。初次导入的必要条目完成后，用一两句话说明结果并结束本轮。'
+			: outline.started && !outline.ready
+				? `请用 bible_write 补齐${outline.missing.join('、')}，保留已写的其余内容。`
+				: missing.length > 0
+					? '初次导入时，只补本轮计划中尚未保存、原文有依据的必要条目；没有适用条目就如实汇报，不必凑齐类别。'
+					: '核心设定类别已齐，不要重写已保存的条目。初次导入的必要条目完成后，用一两句话说明结果并结束本轮。'
 	return `已保存的核心设定：${saved.join('、') || '无'}。尚缺类别：${missing.join('、') || '无'}。${next}`
 }
 
@@ -166,6 +190,7 @@ export function normalizeGlossaryView(
 
 export function normalizeBibleEntryPayload(
 	collection: BibleCollectionName,
+	resolved: ResolvedBible,
 	rawInput: Record<string, unknown>,
 	existing?: BibleEntryByCollection[BibleCollectionName],
 ): BibleEntryByCollection[BibleCollectionName] {
@@ -175,6 +200,19 @@ export function normalizeBibleEntryPayload(
 
 	if (merged.status !== 'candidate' && merged.status !== 'confirmed') {
 		merged.status = existing?.status ?? 'confirmed'
+	}
+
+	if (collection === 'relation') {
+		const [from, to] = [merged.from, merged.to].map((value) =>
+			typeof value === 'string'
+				? findEntry(resolved.character, value)?.id
+				: undefined,
+		)
+		if (!from || !to || from === to)
+			throw new Error(
+				'关系未保存：两端必须是目标范围内两个已保存的角色。对方还没有角色条目时，先建角色再写关系。',
+			)
+		Object.assign(merged, { from, to })
 	}
 
 	if (collection === 'character') {

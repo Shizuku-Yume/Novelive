@@ -3,7 +3,7 @@ import type {
 	SessionCitation,
 } from '@novelive/creator/contract'
 import { MessageCircle, Quote } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { scoped } from '../../i18n'
 import { Button, SelectionToolbar } from '../../kit'
 import { useSessions } from '../sessions'
@@ -26,6 +26,21 @@ export function useBibleSelection(
 	const fields = useRef(new WeakMap<Element, MessageFocusDto>())
 	const [selection, select] = useState<Selected>()
 	const { open, active } = useSessions()
+	const { kind, id } = focus
+	// 同文案的字段可能复用同一个 DOM 节点，不能靠 selectionchange 识别换人。
+	useLayoutEffect(() => {
+		if (!data) return
+		const entries = fields.current
+		return () => {
+			const selection = document.getSelection()
+			const node = selection?.anchorNode
+			const field = node instanceof Element ? node : node?.parentElement
+			const target = field && entries.get(field)
+			if (target && target.kind === kind && target.id === id)
+				selection?.removeAllRanges()
+			select(undefined)
+		}
+	}, [data, kind, id])
 	const text = (value: string | undefined, field: string, object = focus) =>
 		value && (
 			<span

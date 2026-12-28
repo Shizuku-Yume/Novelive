@@ -935,6 +935,38 @@ test('each dispatch reserves again, failed attempts stay reserved, and terminal 
 	).toEqual([{ actual_tokens: 50 }, { actual_tokens: null }])
 })
 
+test.each([
+	{
+		input_tokens: 8,
+		cache_creation_input_tokens: 9,
+		cache_read_input_tokens: 3,
+		output_tokens: 7,
+	},
+	{
+		prompt_tokens: 20,
+		prompt_tokens_details: { cached_tokens: 3, cache_write_tokens: 9 },
+		completion_tokens: 7,
+	},
+])(
+	'budget counts cache traffic once when the provider omits total_tokens: %j',
+	async (usage) => {
+		using database = new DatabaseSync(':memory:')
+		await projectSpend(database, caps(2000, 0))(
+			new Request('https://example.invalid/v1/chat/completions', {
+				method: 'POST',
+				body: JSON.stringify({
+					max_tokens: 300,
+					messages: [{ role: 'user', content: 'hi' }],
+				}),
+			}),
+			async () => Response.json({ usage }),
+		)
+		expect(
+			database.prepare('SELECT actual_tokens FROM spend_reservation').get(),
+		).toEqual({ actual_tokens: 27 })
+	},
+)
+
 test('a corrupt SSE data line is skipped: the stream continues and no usage is recorded for it', async () => {
 	// Usage observation is a side-channel over the response bytes; a non-JSON
 	// data line carries no usage sample and must not kill the stream the
@@ -1175,15 +1207,11 @@ test.each([false, true])(
 			expect(deadline).toHaveBeenCalledExactlyOnceWith(300_000)
 			await vi.advanceTimersByTimeAsync(300_000)
 			if (timesOut) {
-				// The first timed-out attempt's reservation never settles (the
-				// provider may still bill it), so the SDK's automatic retry hits
-				// the budget check on admission: at this tight cap the chain
-				// cannot afford a second generation reservation, the refusal is
-				// surfaced as the spend error itself rather than the SDK's
-				// connection-error wrap, and no further dispatch happens.
-				for (let attempt = 0; attempt < 3; attempt++)
-					await vi.advanceTimersByTimeAsync(91_000)
-				await expect(result).rejects.toThrow('超出工程预算')
+				// A timeout leaves the original reservation outstanding without a second admission.
+				await expect(result).resolves.toMatchObject({
+					doNotRegenerate: true,
+					error: { code: 'network' },
+				})
 				expect(send).toHaveBeenCalledTimes(1)
 			} else {
 				expect(await result).toEqual({ bytes: Buffer.from('fixture') })

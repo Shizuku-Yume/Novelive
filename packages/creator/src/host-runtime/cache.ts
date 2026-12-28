@@ -1,5 +1,7 @@
+import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute, join, resolve } from 'node:path'
+import { Readable } from 'node:stream'
 import { assertRealpathContained } from '../containment'
 import { isFsError } from '../fs-error'
 
@@ -15,7 +17,53 @@ const mime = new Map([
 // sees this error — it is caught below and answered with a visible 403.
 class EscapesCacheRoot extends Error {}
 
-export async function cacheResponse(root: string, url: string) {
+const musicTypes: Record<string, string> = {
+	'.wav': 'audio/wav',
+	'.mp3': 'audio/mpeg',
+	'.ogg': 'audio/ogg',
+}
+
+// Chromium requests byte ranges for metadata, seeking and looping. Only the
+// content-addressed player cache serves music, never private attachments.
+function streamMusic(
+	target: string,
+	type: string,
+	size: number,
+	range?: string | null,
+) {
+	let start = 0
+	let end = size - 1
+	const headers = new Headers({
+		'content-type': type,
+		'accept-ranges': 'bytes',
+		'x-content-type-options': 'nosniff',
+	})
+	const match = range?.match(/^bytes=(\d*)-(\d*)$/)
+	if (match) {
+		if (match[1]) {
+			start = Number(match[1])
+			if (match[2]) end = Math.min(end, Number(match[2]))
+		} else start = Math.max(0, size - Number(match[2]))
+		if (start > end)
+			return new Response(null, {
+				status: 416,
+				headers: { 'content-range': `bytes */${size}` },
+			})
+		headers.set('content-range', `bytes ${start}-${end}/${size}`)
+	}
+	headers.set('content-length', String(end - start + 1))
+	const stream = createReadStream(target, { start, end })
+	return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, {
+		status: match ? 206 : 200,
+		headers,
+	})
+}
+
+export async function cacheResponse(
+	root: string,
+	url: string,
+	range?: string | null,
+) {
 	// Protocol boundary: a missing cache entry is a visible 404, a traversal
 	// attempt a visible 403. Filesystem failures other than ENOENT (unreadable
 	// cache directory, I/O errors) propagate to the protocol handler instead
@@ -55,12 +103,16 @@ export async function cacheResponse(root: string, url: string) {
 			return new Response(null, { status: 404 })
 		throw error
 	}
-	const type = mime.get(extname(target).toLowerCase())
+	const extension = extname(target).toLowerCase()
+	const audio = /^player\/[a-f0-9]{64}\.(wav|mp3|ogg)$/.test(name)
+	const type = audio ? musicTypes[extension] : mime.get(extension)
 	if (!type) return new Response(null, { status: 404 })
 	let bytes: Buffer<ArrayBuffer>
 	try {
-		if (!(await stat(target)).isFile())
+		const info = await stat(target)
+		if (!info.isFile() || (audio && !info.size))
 			return new Response(null, { status: 404 })
+		if (audio) return streamMusic(target, type, info.size, range)
 		bytes = await readFile(target)
 	} catch (error) {
 		if (isFsError(error, 'ENOENT', 'ENOTDIR'))
@@ -204,13 +256,14 @@ export async function attachmentResponse(
 export async function noveliveResourceResponse(
 	options: {
 		cacheRoot: string
+		range?: string | null
 		resolveProjectDir: (workId: string) => Promise<string | null>
 	},
 	url: string,
 ): Promise<Response> {
 	const request = new URL(url)
 	if (request.hostname === 'cache') {
-		return cacheResponse(options.cacheRoot, url)
+		return cacheResponse(options.cacheRoot, url, options.range)
 	}
 	if (request.hostname === 'attachment') {
 		return attachmentResponse(options.resolveProjectDir, url)

@@ -4,8 +4,8 @@ import {
 	projectFiles,
 } from '@novelive/format/model'
 import {
+	type CompiledScene,
 	editScriptLine,
-	parseScript,
 	ScriptEditError,
 } from '@novelive/format/script'
 import type { CommandInput } from '../../contract'
@@ -15,7 +15,7 @@ import {
 	ProjectStore,
 	writeAuditedFiles,
 } from '../project'
-import { replaceSceneRefs, sceneRefs } from '../publication'
+import { compiledSceneRefs, replaceSceneRefs } from '../publication'
 
 type SceneText = { sceneId: string; nvs: string }
 
@@ -75,6 +75,12 @@ const STAGE_LABEL: Record<string, string> = {
 
 type Labeler = (id: string) => string
 
+export function spokenLine(text: string) {
+	return /^([\w-]*)(\s+\(inner\))?(?:\s+as\s+([^:]+?))?(\s+\(inner\))?:\s*(.*)$/.exec(
+		text,
+	)
+}
+
 export function readableLine(line: string, label: Labeler) {
 	const text = line.replace(/\s*#[\da-f]{4}\s*$/i, '').trim()
 	const [, action, target] = /^@([\w-]+)\s*(\S*)/.exec(text) ?? []
@@ -86,10 +92,7 @@ export function readableLine(line: string, label: Labeler) {
 			: `〔${kind}〕`
 	}
 	if (/^(?:scene|source)\s/.test(text)) return ''
-	const spoken =
-		/^([\w-]*)(\s+\(inner\))?(?:\s+as\s+([^:]+?))?(\s+\(inner\))?:\s*(.*)$/.exec(
-			text,
-		)
+	const spoken = spokenLine(text)
 	if (!spoken) return text
 	const [, id, before, alias, after, body] = spoken
 	const inner = before ?? after
@@ -98,10 +101,14 @@ export function readableLine(line: string, label: Labeler) {
 	return `${alias?.trim() ?? label(id)}${inner ? '（独白）' : ''}：${words}`
 }
 
-// 只保留有差异的可读行，不保留 NVS 指令、行标识或可执行逆补丁。
-function editedLines(before: string, after: string, label: Labeler) {
-	const left = before.split(/\r?\n/)
-	const right = after.split(/\r?\n/)
+// 只有确认页要用原行对齐台词和演出。会话记录与学习示例仍只保留可读摘要。
+function editedLines(
+	before: string,
+	after: string,
+	label: Labeler | 'preview',
+) {
+	const left = before.split(/\r\n?|\n/)
+	const right = after.split(/\r\n?|\n/)
 	let from = 0
 	while (from < left.length && left[from] === right[from]) from++
 	let endLeft = left.length,
@@ -129,17 +136,23 @@ function editedLines(before: string, after: string, label: Labeler) {
 		}
 	}
 	const display = (lines: string[]) =>
-		lines
-			.map((line) => readableLine(line, label))
-			.filter(Boolean)
-			.join('\n')
+		label === 'preview'
+			? lines.join('\n')
+			: lines
+					.map((line) => readableLine(line, label))
+					.filter(Boolean)
+					.join('\n')
 	return {
 		before: display(left.slice(from, endLeft)),
 		after: display(right.slice(from, endRight)),
 	}
 }
 
-export function scriptChange(before: string, after: string, label: Labeler) {
+export function scriptChange(
+	before: string,
+	after: string,
+	label: Labeler | 'preview',
+) {
 	return { kind: 'text' as const, ...editedLines(before, after, label) }
 }
 
@@ -150,6 +163,7 @@ export async function commitSceneEdits(
 	seq: number,
 	before: SceneText[],
 	after: SceneText[],
+	compiled: CompiledScene[],
 	reason: 'edit' | 'rewrite',
 ) {
 	const files = new Map<string, string>()
@@ -175,13 +189,13 @@ export async function commitSceneEdits(
 			})
 		}
 		const revision = store.bumpChapterRevision(workId, chapterId)
-		for (const item of after)
+		for (const [index, item] of after.entries())
 			replaceSceneRefs(
 				project.database,
 				ref,
 				revision,
 				item.sceneId,
-				parseScript(item.nvs).scenes.flatMap((s) => sceneRefs(s, item.sceneId)),
+				compiledSceneRefs(compiled[index], item.sceneId),
 			)
 		store.sessions.recordChange({
 			workId,

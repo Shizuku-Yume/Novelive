@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import { projectFiles } from '@novelive/format/model'
-import { packageMimetype } from '@novelive/format/package'
+import { packageMimetype, packageReaderVersion } from '@novelive/format/package'
 import { openPackage } from '@novelive/format/package/codec'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type Entry, openPromise } from 'yauzl'
@@ -143,79 +143,92 @@ describe('M5 .novelive archive', () => {
 		})
 	})
 
-	it('opens the first published chapter by default in a fork', async () => {
-		await rm(join(projectRoot, 'project.db'))
-		initializeExtractedProject(projectRoot)
-		using project = await Project.open(projectRoot)
-		const ref = { ...scope, chapterId: work.chapterIds[0] }
-		const first = await project.read(projectFiles.chapter(ref))
-		const second = { ...ref, chapterId: 'ch-2' }
-		const file = projectFiles.work(ref.volumeId, ref.workId)
-		await project.write(file, {
-			...(await project.read(file)),
-			chapterIds: [ref.chapterId, second.chapterId],
-		})
-		await project.write(projectFiles.chapter(second), {
-			...first,
-			chapterId: second.chapterId,
-		})
-		project.registerWork({
-			workId: workA,
-			title: work.title,
-			volumeId: scope.volumeId,
-		})
-		project.database
-			.prepare(
-				"INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at) VALUES (?, ?, ?, 'Ch1', 1, 'writing', 0, 1, 0, 0), (?, ?, ?, 'Ch2', 2, 'writing', 0, 1, 0, 0)",
+	it.each([
+		[': @shadow {{form letter}雨天。{{/form}', 1, 1],
+		['@shadow guest off\n: 雨天。', 1, 2],
+		[': {form letter}雨天。{/form}', 1, 2],
+		[': 雨天。', 2, 2],
+	] as const)(
+		'opens the first published chapter in a fork: %s',
+		async (body, minimum, expected) => {
+			await rm(join(projectRoot, 'project.db'))
+			initializeExtractedProject(projectRoot)
+			using project = await Project.open(projectRoot)
+			const ref = { ...scope, chapterId: work.chapterIds[0] }
+			const first = await project.read(projectFiles.chapter(ref))
+			const second = { ...ref, chapterId: 'ch-2' }
+			const file = projectFiles.work(ref.volumeId, ref.workId)
+			await project.write(file, {
+				...(await project.read(file)),
+				minReaderVersion: minimum,
+				chapterIds: [ref.chapterId, second.chapterId],
+			})
+			await project.write(projectFiles.chapter(second), {
+				...first,
+				chapterId: second.chapterId,
+			})
+			project.registerWork({
+				workId: workA,
+				title: work.title,
+				volumeId: scope.volumeId,
+			})
+			project.database
+				.prepare(
+					"INSERT INTO chapter (work_id, chapter_id, volume_id, title, seq, status, published, revision, created_at, updated_at) VALUES (?, ?, ?, 'Ch1', 1, 'writing', 0, 1, 0, 0), (?, ?, ?, 'Ch2', 2, 'writing', 0, 1, 0, 0)",
+				)
+				.run(
+					workA,
+					ref.chapterId,
+					scope.volumeId,
+					workA,
+					second.chapterId,
+					scope.volumeId,
+				)
+			for (const sceneId of first.sceneIds)
+				await project.writeFile(
+					projectFiles.scene(second, sceneId),
+					Buffer.from(`scene 雨\nsource p0001-p0001\n\n${body} #cafe\n`),
+				)
+			using domain = await DomainProject.open(projectRoot)
+			expect((await publishChapter(domain, second, 'production')).changed).toBe(
+				true,
 			)
-			.run(
-				workA,
-				ref.chapterId,
-				scope.volumeId,
-				workA,
-				second.chapterId,
-				scope.volumeId,
+			await exportProject({ projectRoot, destination, scope })
+			using archive = await openPackage(destination)
+			expect(archive.works[0].work).toMatchObject({
+				formatVersion: 1,
+				minReaderVersion: expected,
+			})
+			const { projectRoot: fork, workIds } = await importProject(
+				archive,
+				directory,
+				directory,
 			)
-		for (const sceneId of first.sceneIds)
-			await project.writeFile(
-				projectFiles.scene(second, sceneId),
-				Buffer.from('scene 雨\nsource p0001-p0001\n\n: 雨天。 #cafe\n'),
-			)
-		using domain = await DomainProject.open(projectRoot)
-		expect((await publishChapter(domain, second, 'production')).changed).toBe(
-			true,
-		)
-		await exportProject({ projectRoot, destination, scope })
-		using archive = await openPackage(destination)
-		const { projectRoot: fork, workIds } = await importProject(
-			archive,
-			directory,
-			directory,
-		)
-		using copy = await Project.open(fork)
-		const mapped = (
-			await copy.read(projectFiles.work(ref.volumeId, workIds[0]))
-		).chapterIds
-		expect(mapped[1]).not.toBe(second.chapterId)
-		expect(
-			await copy.read(
-				projectFiles.chapter({
-					...second,
-					workId: workIds[0],
-					chapterId: mapped[1],
-				}),
-			),
-		).toMatchObject({ sourceChapterId: second.chapterId })
-		const cache = join(directory, 'cache')
-		await expect(
-			loadPlayerChapter(fork, workIds[0], cache),
-		).resolves.toMatchObject({
-			chapter: { chapterId: mapped[1] },
-		})
-		await expect(
-			loadPlayerChapter(fork, workIds[0], cache, mapped[0]),
-		).rejects.toMatchObject({ code: 'unpublished' })
-	})
+			using copy = await Project.open(fork)
+			const mapped = (
+				await copy.read(projectFiles.work(ref.volumeId, workIds[0]))
+			).chapterIds
+			expect(mapped[1]).not.toBe(second.chapterId)
+			expect(
+				await copy.read(
+					projectFiles.chapter({
+						...second,
+						workId: workIds[0],
+						chapterId: mapped[1],
+					}),
+				),
+			).toMatchObject({ sourceChapterId: second.chapterId })
+			const cache = join(directory, 'cache')
+			await expect(
+				loadPlayerChapter(fork, workIds[0], cache),
+			).resolves.toMatchObject({
+				chapter: { chapterId: mapped[1] },
+			})
+			await expect(
+				loadPlayerChapter(fork, workIds[0], cache, mapped[0]),
+			).rejects.toMatchObject({ code: 'unpublished' })
+		},
+	)
 
 	it('writes the host version only after a successful export', async () => {
 		await rm(join(projectRoot, 'project.db'))
@@ -507,7 +520,11 @@ describe('M5 .novelive archive', () => {
 		],
 		[
 			workPath,
-			JSON.stringify({ ...work, version: 1, minReaderVersion: 2 }),
+			JSON.stringify({
+				...work,
+				version: 1,
+				minReaderVersion: packageReaderVersion + 1,
+			}),
 			'unsupported_reader',
 		],
 		[

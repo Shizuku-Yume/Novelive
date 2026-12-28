@@ -1,0 +1,36 @@
+.preview,
+.preview section,
+.title {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.preview {
+	gap: var(--space-5);
+}
+
+.actions,
+.people {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.actions {
+	width: 100%;
+	justify-content: flex-end;
+}
+
+.imageChoice {
+	display: grid;
+	justify-items: start;
+	gap: var(--space-2);
+}
+
+.actions > span {
+	margin-right: auto;
+	color: var(--color-on-surface-variant);
+}

@@ -12,6 +12,18 @@ import {
 
 export { pendingRequests, recoveryEntries }
 
+// 只有这次失败实际写了占位才可概括。单图重试不会写占位，原图的占位
+// 凭据仍在，但本次可能已有可续下载的结果，不能盖住它的诊断。
+export const wrotePlaceholder = `a.status='failed' AND s.placeholder_ref IS NOT NULL
+ AND s.revision=json_extract(a.input_ref,'$.assetRevision')+1`
+
+// 空集返回 NULL；混有中断、未知计费或其他失败时保留原诊断。
+export const onlyPlaceholderFailures = `SELECT min(CASE WHEN
+ i.source_kind='asset_failure' AND i.blocking_scope='none' AND ${wrotePlaceholder} THEN 1 ELSE 0 END)
+ FROM crew_item i LEFT JOIN asset_attempt a ON a.work_id=i.work_id AND a.attempt_id=i.failed_attempt_id
+ LEFT JOIN asset s ON s.work_id=a.work_id AND s.asset_id=a.asset_id
+ WHERE i.status='open'`
+
 export type ProductionDemand = {
 	workId: string
 	taskId: string
@@ -159,15 +171,27 @@ export function assessTasks(
 			"SELECT item_id,source_kind,source_id,blocking_scope,blocked_ids,reason FROM crew_item WHERE work_id=? AND status='open' AND blocking_scope!='none' ORDER BY priority DESC,created_at",
 		)
 		.all(workId)
-	const activeRequestKeys = new Set(requests.map(({ row }) => row.requestKey))
+	// 章节配图有独立的请求和尝试。整作被叫停后仍能继续其余目标，
+	// 不让这张图的外层任务或核对事项再次拦住整部作品。
+	const activeRequests = new Map<string, boolean>()
+	for (const { row, ref } of requests)
+		activeRequests.set(
+			row.requestKey,
+			Boolean(
+				row.attemptOwner &&
+					ref.requestKind === 'image' &&
+					row.targetId !== 'main_visual',
+			),
+		)
 	const blocked = items
 		.filter(
 			(i) =>
-				i.source_kind !== 'request' ||
-				activeRequestKeys.has(String(i.source_id)),
+				i.source_kind !== 'request' || activeRequests.has(String(i.source_id)),
 		)
 		.map((i) => ({
 			scope: i.blocking_scope,
+			imageAttempt:
+				i.source_kind === 'request' && activeRequests.get(String(i.source_id)),
 			ids: JSON.parse(String(i.blocked_ids)) as string[],
 			reason: String(i.reason),
 			itemId: String(i.item_id),
@@ -196,7 +220,10 @@ export function assessTasks(
 		const inputRef = JSON.parse(row.inputRef) as InputRef
 		const unknown = requests.filter(
 			({ owner, row: request }) =>
-				owner?.id === row.executionId ||
+				(owner?.id === row.executionId &&
+					!(
+						row.kind === 'production' && activeRequests.get(request.requestKey)
+					)) ||
 				(row.kind === 'asset' &&
 					request.assetId === row.targetId &&
 					request.targetId === row.targetId) ||
@@ -221,7 +248,10 @@ export function assessTasks(
 		if (unknown.length || image) {
 			if (image) blockingItemIds.add(image)
 			for (const r of unknown) blockingItemIds.add(r.row.requestKey)
-			reason = '有请求没拿到结果，继续制作会重新发送。'
+			reason =
+				image || unknown.some(({ ref }) => ref.requestKind === 'image')
+					? '画面还没收到结果，重试可能再次收费。'
+					: '有请求没拿到结果，继续制作会重新发送。'
 			continue
 		}
 		const deps = JSON.parse(row.dependencies) as string[]
@@ -239,6 +269,8 @@ export function assessTasks(
 		}
 		const target = row.targetId ?? undefined
 		const guards = blocked.filter((b) => {
+			if (row.kind === 'production' && b.scope === 'task' && b.imageAttempt)
+				return false
 			if (b.scope === 'work') return true
 			if (b.scope === 'production') return row.kind === 'production'
 			// 重画正是为了修好出错的图，不能反被这张图的出错提醒拦住。
@@ -342,7 +374,23 @@ export function approvedPaint(
 	assetId: string,
 ) {
 	const executionId = currentProductionExecutionId(project, workId)
-	if (!executionId) return
+	if (!executionId) {
+		const manual = project.database
+			.prepare(`SELECT r.request_key,e.input_ref FROM task_execution e JOIN model_request r USING(execution_id)
+			WHERE e.work_id=? AND e.session_id=? AND r.target_id=? AND json_extract(e.input_ref,'$.assetId')=r.target_id
+			AND json_extract(e.input_ref,'$.productionExecutionId') IS NULL AND e.status='interrupted'
+			AND r.state='unknown' AND r.retry_approved_at IS NOT NULL AND r.result_ref IS NULL
+			AND NOT EXISTS (SELECT 1 FROM asset_attempt a WHERE a.request_key=r.request_key)
+			AND EXISTS (SELECT 1 FROM crew_item i WHERE i.work_id=e.work_id AND i.source_kind='request' AND i.source_id=r.request_key AND i.result_route IS NULL AND i.status='resolved')
+			ORDER BY r.rowid DESC LIMIT 1`)
+			.get(workId, sessionId, assetId)
+		if (manual)
+			return {
+				requestKey: String(manual.request_key),
+				input: JSON.parse(String(manual.input_ref)) as InputRef,
+			}
+		return
+	}
 	const row = project.database
 		.prepare(`SELECT r.request_key,e.input_ref
 	FROM task_execution p JOIN crew_item i ON p.work_id=i.work_id AND p.resumes_execution_id=json_extract(i.result_route,'$.resultRef.id')
@@ -414,10 +462,18 @@ export function queueEntry(
 					: blockingItemIds.length || s.status === 'waiting_confirm'
 						? 'waiting_confirm'
 						: 'done'
+	const placeholder =
+		state === 'needs_attention' &&
+		!unknown &&
+		!s.resumeRequired &&
+		project.database
+			.prepare(`SELECT (${onlyPlaceholderFailures} AND i.work_id=:id) AS only_placeholders
+ WHERE NOT EXISTS (SELECT 1 FROM chapter WHERE work_id=:id AND participates_in_adaptation=1 AND published=0)`)
+			.get({ id: workId })?.only_placeholders
 	const detail = s.manualStop
 		? (s.reason ?? '已停止')
 		: unknown
-			? '有画面没拿到结果，继续制作会重新画。'
+			? '有画面还没收到结果，请单独核对，重试可能再次收费。'
 			: s.resumeRequired
 				? (s.reason ?? '制作中断，请继续制作。')
 				: s.status === 'needs_attention' && !attention
@@ -434,12 +490,13 @@ export function queueEntry(
 		state,
 		revision: s.revision,
 		resumeRequired: Boolean(s.resumeRequired),
-		canResume: Boolean(s.manualStop || s.resumeRequired || unknown),
+		canResume: Boolean(s.manualStop || s.resumeRequired),
 		productionRequested: Boolean(s.productionRequested),
 		activeTaskIds,
 		blockingItemIds,
 		resumeRefs,
 		...(detail && !eligible ? { reason: detail } : {}),
+		...(placeholder ? { issueKind: 'placeholder' as const } : {}),
 	}
 }
 

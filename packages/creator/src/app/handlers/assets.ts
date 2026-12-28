@@ -3,7 +3,6 @@ import type { FailureBinding, Publication } from '../../contract'
 import {
 	createContentPolicyProposal,
 	extractTextFromAssistantMessage,
-	generatePlaceholderWebp,
 	toPlaceholderKind,
 } from '../../crew'
 import {
@@ -12,6 +11,7 @@ import {
 	type DomainProject,
 	DomainProjectError,
 	failureTarget,
+	generatePlaceholderWebp,
 	getAssetCandidate,
 	getAttempt,
 	replaceAssetWithLocalUpload,
@@ -24,6 +24,7 @@ import {
 import { productionDemand, requestTask } from '../../domain/execution'
 import { finishItem, readItem } from '../../domain/items'
 import { publishChapter, referencedChapters } from '../../domain/publication'
+import { chaptersUsingPicture } from '../../domain/usage'
 import { toCrewQueueSnapshotDto } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
@@ -33,12 +34,13 @@ export async function refreshAssetPublications(
 	workId: string,
 	assetId: string,
 ) {
-	const affectedChapterIds = referencedChapters(
-		project.database,
+	const affectedChapterIds = await chaptersUsingPicture(
+		project,
 		workId,
 		assetId,
 	)
 	const publications: Publication[] = []
+	let updatedChapterCount = 0
 	for (const chapterId of affectedChapterIds) {
 		const chapter = project.store.getChapter(workId, chapterId)
 		if (!chapter)
@@ -50,9 +52,9 @@ export async function refreshAssetPublications(
 			chapter.revision,
 		)
 		publications.push(publication)
-		if (changed)
+		if (changed) {
+			updatedChapterCount++
 			ctx.ensureScheduler(workId, project).reviewPublication(workId, chapterId)
-		if (changed)
 			ctx.publishWorkEvent(workId, {
 				type: 'chapter.changed',
 				payload: {
@@ -64,8 +66,10 @@ export async function refreshAssetPublications(
 					reason: 'republish',
 				},
 			})
+		}
 	}
 	return {
+		updatedChapterCount,
 		affectedChapterIds,
 		publications,
 		publication: publications[0] ?? null,
@@ -196,24 +200,28 @@ export function requestFailedRetries(
 	project: DomainProject,
 	workId: string,
 ) {
+	// 没画成、先拿别的图顶着的，也算没做完：重新打开那次失败，一起重画。
+	project.database
+		.prepare(`UPDATE crew_item SET status='open',target_ref=json_set(target_ref,'$.revision',
+				(SELECT a.revision FROM asset_attempt t JOIN asset a USING(work_id,asset_id) WHERE t.attempt_id=crew_item.failed_attempt_id))
+			WHERE work_id=? AND source_kind='asset_failure' AND status='resolved' AND failed_attempt_id IN (
+				SELECT t.attempt_id FROM asset a JOIN asset_attempt t ON t.rowid=(SELECT rowid FROM asset_attempt
+					WHERE work_id=a.work_id AND asset_id=a.asset_id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+				WHERE a.work_id=crew_item.work_id AND a.status='placeholder' AND t.status='failed'
+				AND NOT EXISTS(SELECT 1 FROM asset_resolution WHERE failed_attempt_id=t.attempt_id))`)
+		.run(workId)
 	const rows = project.database
-		.prepare(`SELECT i.item_id,i.failed_attempt_id,json_extract(i.target_ref,'$.revision') revision,a.asset_id,a.request_key,
+		.prepare(`SELECT i.item_id,i.failed_attempt_id,json_extract(i.target_ref,'$.revision') revision,a.asset_id,
 			c.chapter_id IS NOT NULL AND c.publication_id IS NULL unfinished
 			FROM crew_item i JOIN asset_attempt a ON a.work_id=i.work_id AND a.attempt_id=i.failed_attempt_id
 			LEFT JOIN chapter c ON c.work_id=a.work_id AND c.chapter_id=json_extract(a.input_ref,'$.chapterId')
 			WHERE i.work_id=? AND i.source_kind='asset_failure' AND i.status='open'
+			AND NOT EXISTS(SELECT 1 FROM model_request r WHERE r.request_key=a.request_key AND r.state IN ('requested','accepted','unknown'))
 			AND EXISTS(SELECT 1 FROM json_each(i.actions) WHERE value='same')`)
 		.all(workId)
 	for (const row of rows) {
 		if (row.unfinished) {
-			project.store.runInTransaction(() => {
-				project.database
-					.prepare(
-						"UPDATE model_request SET retry_approved_at=? WHERE request_key=? AND state='unknown'",
-					)
-					.run(Date.now(), row.request_key)
-				finishItem(project, workId, String(row.item_id), 'resolved')
-			})
+			finishItem(project, workId, String(row.item_id), 'resolved')
 			continue
 		}
 		try {
@@ -231,7 +239,7 @@ export function requestFailedRetries(
 				throw error
 		}
 	}
-	requestTask(project, productionDemand(workId))
+	if (rows.length) requestTask(project, productionDemand(workId))
 }
 async function local(
 	ctx: CrewHandlerContext,
@@ -432,7 +440,15 @@ async function local(
 				},
 			})
 			scheduler.queue.publish()
-			return { receipt: selectedReceipt, ...result }
+			const { affectedChapterIds, publication, publications, missingRefs } =
+				result
+			return {
+				receipt: selectedReceipt,
+				affectedChapterIds,
+				publication,
+				publications,
+				missingRefs,
+			}
 		},
 	)
 }
@@ -446,11 +462,14 @@ export const assetHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				const scheduler = ctx.ensureScheduler(workId, project)
 				signal.throwIfAborted()
 				const selected = selectedResolution(project, input)
-				if (!selected)
+				if (!selected) {
+					const demand = requestRetry(ctx, project, input)
+					await ctx.deps.resumeImageQuota?.()
 					scheduler.queue.enqueue(workId, {
-						demand: requestRetry(ctx, project, input),
+						demand,
 						autoStart: Boolean(ctx.deps.resolveModel),
 					})
+				}
 				const chosen = receipt(project, input, selected)
 				return {
 					...chosen,

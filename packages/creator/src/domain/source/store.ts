@@ -23,11 +23,11 @@ function encodeCursor(offset: number): string {
 	return offset.toString(36)
 }
 
-function decodeCursor(cursor: string | undefined): number {
+export function decodeSearchCursor(cursor: string | undefined): number {
 	if (cursor === undefined) return 0
-	if (!/^[0-9a-z]+$/.test(cursor)) throw new Error('Invalid search cursor')
 	const offset = Number.parseInt(cursor, 36)
-	if (!Number.isSafeInteger(offset)) throw new Error('Invalid search cursor')
+	if (!/^[0-9a-z]+$/.test(cursor) || !Number.isSafeInteger(offset))
+		throw new Error('分页游标无效，请不带 cursor 从第一页重新检索。')
 	return offset
 }
 
@@ -145,12 +145,18 @@ export class SourceIndex {
 			Math.max(1, Math.floor(options.limit ?? defaultLimit)),
 			maximumLimit,
 		)
-		const offset = decodeCursor(options.cursor)
+		const offset = decodeSearchCursor(options.cursor)
 		const chapters = options.chapterIds
 		if (chapters && !chapters.length)
 			throw new Error('Empty chapter filter matches nothing; omit it instead')
 		const terms = query.split(/\s+/).filter(Boolean)
 		const rows = this.matchingRows(workId, terms, chapters)
+		if (options.orderByChapterIds && chapters) {
+			const order = new Map(chapters.map((id, i) => [id, i]))
+			rows.sort(
+				(a, b) => (order.get(a.chapterId) ?? 0) - (order.get(b.chapterId) ?? 0),
+			)
+		}
 		const hits = rows.slice(offset, offset + limit).map((row) => ({
 			...row,
 			snippet: this.snippet(row.text, terms),
@@ -263,7 +269,7 @@ export class SourceIndex {
 			Math.max(1, Math.floor(options.limit ?? defaultLimit)),
 			maximumLimit,
 		)
-		const offset = decodeCursor(options.cursor)
+		const offset = decodeSearchCursor(options.cursor)
 		const rows = this.database
 			.prepare(
 				`SELECT rowid, chapter_id AS chapterId, paragraph_id AS paragraphId, text

@@ -1,7 +1,6 @@
 import type { StoryAnchor, StoryRole, StoryWorld } from '../../contract/story'
 import { resolveInheritedAssetRegistry } from '../assets'
 import type { DomainProject } from '../project'
-import { earlierDigests } from '../series'
 import { guestFaces } from './faces'
 import type { StoryCast, StoryVocabulary } from './parse'
 import { callings } from './prompt'
@@ -15,6 +14,7 @@ export {
 	recall,
 	type StoryVocabulary,
 } from './parse'
+export { dueActors, perspective, replayPrefix } from './perspective'
 export {
 	type PictureBrief,
 	parsePicture,
@@ -25,12 +25,16 @@ export {
 export {
 	hooksPrompt,
 	type StoryHooks,
+	sceneCast,
+	sourceLines,
 	storyMessages,
 	turnPrompt,
 	viewPrompt,
 } from './prompt'
+export { checkedStream, checkText, type StoryAsk } from './review'
 export { listRuns, readRun, removeRun, saveRun } from './runs'
 export { type StoryExtras, StoryShelf } from './shelf'
+export { performTurn } from './turn'
 
 type StoryAsset = Omit<StoryWorld['assets'][number], 'path'> & {
 	filePath: string
@@ -39,8 +43,6 @@ type StoryAsset = Omit<StoryWorld['assets'][number], 'path'> & {
 
 export interface StorySource {
 	world: World
-	/** 同系列前几卷的剧情，每卷一行；第一卷为空。 */
-	earlier: string
 	assets: StoryAsset[]
 }
 
@@ -51,10 +53,9 @@ export async function readStory(
 	project: DomainProject,
 	ref: { workId: string; volumeId: string },
 ): Promise<StorySource> {
-	const [world, { registry }, earlier] = await Promise.all([
+	const [world, { registry }] = await Promise.all([
 		readWorld(project, ref),
 		resolveInheritedAssetRegistry(project, { level: 'work', ...ref }),
-		earlierDigests(project, ref),
 	])
 	const statures = new Map(world.bible.character.map((c) => [c.id, c.stature]))
 	const about = new Map(
@@ -81,7 +82,44 @@ export async function readStory(
 			},
 		]
 	})
-	return { world, earlier, assets }
+	return { world, assets }
+}
+
+/** Keep anonymous display numbers aligned with the role picker, including ties. */
+function rankedCast(world: World) {
+	const counts = lineCounts(world)
+	const appearances = new Map<string, number>()
+	for (const scene of world.scenes) {
+		const cast = new Set(
+			scene.lines.flatMap((l) => (l.speaker ? [l.speaker] : [])),
+		)
+		for (const id of cast) appearances.set(id, (appearances.get(id) ?? 0) + 1)
+	}
+	return world.bible.character
+		.filter((c) => counts.has(c.id))
+		.map((c) => ({
+			characterId: c.id,
+			name: c.name,
+			aliases: c.aliases,
+			lineCount: counts.get(c.id) ?? 0,
+		}))
+		.sort(
+			(a, b) =>
+				(appearances.get(b.characterId) ?? 0) -
+					(appearances.get(a.characterId) ?? 0) || b.lineCount - a.lineCount,
+		)
+}
+
+/** 开局还没有玩家和存档，只需要与选角页一致的匿名名牌。 */
+export function openingCast(world: World): StoryCast[] {
+	return rankedCast(world).map(({ characterId, name, aliases }, index) => ({
+		id: characterId,
+		name,
+		aliases,
+		alias: `来客${index + 1}`,
+		faces: [],
+		portrait: false,
+	}))
 }
 
 export function describeStory(
@@ -89,26 +127,10 @@ export function describeStory(
 	chapterTitle: (chapterId: string) => string,
 	hooks: ReadonlyMap<string, { hook: string; heat: number }>,
 ): Omit<StoryWorld, 'assets'> {
-	const counts = lineCounts(world)
 	const chapters = Map.groupBy(world.scenes, (s) => s.chapterId)
-	// 主角是一路都在的人，不一定是话最多的人。
-	const scenesOf = (id: string) =>
-		world.scenes.filter((s) => s.lines.some((l) => l.speaker === id)).length
 	return {
 		title: world.title,
-		roles: world.bible.character
-			.filter((c) => counts.get(c.id))
-			.map((c) => ({
-				characterId: c.id,
-				name: c.name,
-				...(c.identity ? { identity: c.identity } : {}),
-				lineCount: counts.get(c.id) ?? 0,
-			}))
-			.sort(
-				(a, b) =>
-					scenesOf(b.characterId) - scenesOf(a.characterId) ||
-					b.lineCount - a.lineCount,
-			),
+		roles: rankedCast(world),
 		chapters: [...chapters].map(([chapterId, scenes]) => ({
 			chapterId,
 			title: chapterTitle(chapterId),
@@ -148,21 +170,30 @@ export function vocabularyOf(
 	const known = new Map(world.bible.character.map((c) => [c.id, c]))
 	const { people, places } = extras
 	const ids = new Set([
+		...rankedCast(world).map((c) => c.characterId),
 		...known.keys(),
 		...looks.keys(),
 		...alias.keys(),
 		...Object.keys(people),
 	])
-	const cast: StoryCast[] = [...ids].map((id) => {
-		const calling = alias.get(id)
+	const handles = new Map<string, string>()
+	for (const a of assets)
+		if (['location', 'variant', 'cg'].includes(a.kind))
+			handles.set(`${a.kind === 'cg' ? 'C' : 'B'}${handles.size + 1}`, a.id)
+	for (const id of Object.keys(places)) handles.set(`B${handles.size + 1}`, id)
+	const cast: StoryCast[] = [...ids].map((id, index) => {
+		const card = known.get(id)
+		const label = alias.get(id)
+		const calling =
+			label && !label.includes(card?.name ?? id) && !/^P?\d+$/i.test(label)
+				? label
+				: (!card && people[id]?.name) || `来客${index + 1}`
 		return {
 			id,
-			name: known.get(id)?.name ?? calling ?? people[id]?.name ?? id,
-			...(calling ? { alias: calling } : {}),
-			aliases: [
-				...(known.get(id)?.aliases ?? []),
-				...(calling ? [calling] : []),
-			],
+			handle: `P${index + 1}`,
+			name: card?.name ?? calling,
+			alias: calling,
+			aliases: [...(card?.aliases ?? []), calling],
 			faces: [
 				...new Set([
 					...(looks.get(id) ?? []).map((a) => a.id.split('/').at(-1) ?? ''),
@@ -174,6 +205,7 @@ export function vocabularyOf(
 	})
 	return {
 		me: { id: role.characterId, name: role.name },
+		handles,
 		cast,
 		backgrounds: new Set([
 			...assets

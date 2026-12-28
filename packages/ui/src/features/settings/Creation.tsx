@@ -9,7 +9,7 @@ import {
 	type WorkSettingsV2Patch,
 	type WorkStyleReference,
 } from '@novelive/creator/contract'
-import { Plus, Sparkles, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { localeNames } from '../../i18n'
@@ -39,6 +39,7 @@ import { AutoImageReview } from './AutoImageReview'
 import { call } from './api'
 import { finishWorkSave, useSettingsDraft } from './drafts'
 import { presetName, writerPresetOptions } from './labels'
+import { MusicLibrary } from './MusicLibrary'
 import {
 	Choice,
 	Group,
@@ -478,6 +479,7 @@ export function WorkPreferences({
 					</KvRow>
 				)}
 			</Group>
+			<MusicLibrary key={entry.workId} workId={entry.workId} />
 			<Fields
 				workId={entry.workId}
 				config={config}
@@ -696,6 +698,8 @@ export function WorkRules({ workId }: { workId: string }) {
 		'all',
 	)
 	const [adding, setAdding] = useSettingsDraft('rule', workId)
+	const ruleEditor = useRef<HTMLTextAreaElement>(null)
+	const editButton = useRef<HTMLButtonElement | null>(null)
 	const [source, showSource] = useState<{
 		entryId: string
 		change: CardChange
@@ -703,6 +707,13 @@ export function WorkRules({ workId }: { workId: string }) {
 	const [remove, ask] = useState<RoleRuleDto>()
 	const { book } = useBook(workId)
 	const { busy, run } = useOperation()
+	useEffect(() => {
+		if (adding?.ruleId) ruleEditor.current?.focus()
+		else if (!busy && editButton.current) {
+			editButton.current.focus()
+			editButton.current = null
+		}
+	}, [adding?.ruleId, busy])
 	useEffect(() => {
 		void call('crew.rules.list', { workId }).then((result) => set(result.rules))
 	}, [workId])
@@ -785,8 +796,23 @@ export function WorkRules({ workId }: { workId: string }) {
 								}
 							/>
 							<IconButton
+								icon={Pencil}
+								label={t('编辑规则')}
+								disabled={busy || !!adding}
+								onClick={(event) => {
+									editButton.current = event.currentTarget
+									setAdding({
+										ruleId: rule.ruleId,
+										role: rule.role,
+										chapterId: rule.scopeChapterId ?? '',
+										text: rule.text,
+									})
+								}}
+							/>
+							<IconButton
 								icon={Trash2}
 								label={t('删除规则')}
+								disabled={busy || adding?.ruleId === rule.ruleId}
 								onClick={() => ask(rule)}
 							/>
 						</div>
@@ -818,20 +844,18 @@ export function WorkRules({ workId }: { workId: string }) {
 						{ value: 'chapter', label: t('章节规则') },
 					]}
 				/>
-				<Button
-					icon={Plus}
-					variant={adding ? 'ghost' : 'secondary'}
-					onClick={() =>
-						setAdding(
-							adding ? undefined : { role: 'all', chapterId: '', text: '' },
-						)
-					}
-				>
-					{adding ? t('取消') : t('添加规则')}
-				</Button>
+				{!adding && (
+					<Button
+						icon={Plus}
+						variant="secondary"
+						onClick={() => setAdding({ role: 'all', chapterId: '', text: '' })}
+					>
+						{t('添加规则')}
+					</Button>
+				)}
 			</div>
 			{adding && (
-				<Group title={t('新增规则')}>
+				<Group title={adding.ruleId ? t('编辑规则') : t('新增规则')}>
 					<div className={s.cardPad}>
 						<div className={s.group}>
 							<div className={s.pair}>
@@ -862,6 +886,7 @@ export function WorkRules({ workId }: { workId: string }) {
 								</Field>
 							</div>
 							<Textarea
+								ref={ruleEditor}
 								aria-label={t('规则内容')}
 								placeholder={t('把首章修改或其他创作要求写成规则。')}
 								value={adding.text}
@@ -877,13 +902,27 @@ export function WorkRules({ workId }: { workId: string }) {
 									disabled={!adding.text.trim()}
 									onClick={() =>
 										void run(async () => {
-											const { rule } = await call('crew.rules.add', {
+											const input = {
 												workId,
 												role: adding.role,
 												scopeChapterId: adding.chapterId || null,
 												text: adding.text.trim(),
-											})
-											set([...rules, rule])
+											}
+											const { rule } = adding.ruleId
+												? await call('crew.rules.update', {
+														...input,
+														ruleId: adding.ruleId,
+													})
+												: await call('crew.rules.add', input)
+											set(
+												adding.ruleId
+													? rules.map((r) =>
+															r.ruleId === rule.ruleId ? rule : r,
+														)
+													: [...rules, rule],
+											)
+											if (scopeFilter !== 'all')
+												setScopeFilter(rule.scopeChapterId ? 'chapter' : 'work')
 											setAdding(undefined)
 										})
 									}

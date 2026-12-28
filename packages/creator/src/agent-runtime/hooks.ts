@@ -7,12 +7,27 @@ import type {
 	SystemMessage,
 	TextContent,
 	ToolResultMessage,
-	UserMessage,
 } from '@earendil-works/pi-ai'
 import { createDisplayTextResolver } from '../domain/assets'
 import type { CrewRole, DomainProject } from '../domain/project'
+import { isChildSession } from '../domain/sessions'
+import {
+	deliveredPipelineResults,
+	isReceipt,
+	liveStart,
+	openPipelineReplies,
+	previousReceipts,
+	readLocation,
+	trimRepeatedReads,
+} from './context-reads'
 import { queuedInputId, rewriteMessage } from './session'
-import { persistCompactionEntry, storedMessageSeq } from './session-store'
+import {
+	historySummaries,
+	historySummary,
+	persistCompactionEntry,
+	pipelineInputs,
+	storedMessageSeq,
+} from './session-store'
 import { producerState, workIndex } from './work-state'
 
 // 汉字、假名、谚文一个字就要一个多 token，和西文放在一起按字符平均会低估好几倍。
@@ -40,7 +55,6 @@ function isAllowedLlmRole(role: string): boolean {
 	)
 }
 const DEFAULT_TOOL_STUB_THRESHOLD_CHARS = 600
-const COMPACTION_SUMMARY_PREFIX = '[早期对话摘要]\n'
 
 export interface RoleContextTransformOptions {
 	project: DomainProject
@@ -67,6 +81,7 @@ export interface WriterFinishTurnOptions {
 		text: string,
 		signal?: AbortSignal,
 	) => Promise<
+		| undefined // 校验期间收到本轮纠正，交回 Pi 调度。
 		| { ok: true; savedPath?: string }
 		| { ok: false; errors: string[]; scenes?: string[] }
 	>
@@ -207,7 +222,7 @@ function buildRoleRulesBody(
 ): string | null {
 	const rules = project.store.listRoleRules(workId, {
 		role,
-		...(chapterId ? { chapterId } : {}),
+		chapterId: chapterId ?? null,
 		enabledOnly: true,
 	})
 	if (rules.length === 0) return null
@@ -222,7 +237,19 @@ function buildRoleRulesBody(
 
 /** 读完一大段剧本后，模型容易接着办更早的要求：把这一轮的原话放回末尾。 */
 function currentRequest(messages: readonly AgentMessage[]) {
-	const asked = messages.findLast((m) => m.role === 'user')?.content
+	const index = messages.findLastIndex((m) => m.role === 'user')
+	const request = messages[index]
+	if (
+		request?.role !== 'user' ||
+		historySummaries.has(request) ||
+		pipelineInputs.has(request) ||
+		queuedInputId(request)
+	)
+		return
+	// A single adjacent tool exchange does not bury the question. Don't
+	// quote selections or a truncated request as if they were instructions.
+	if (messages.length - index <= 3) return
+	const asked = request.content
 	const text = (
 		typeof asked === 'string'
 			? asked
@@ -230,7 +257,8 @@ function currentRequest(messages: readonly AgentMessage[]) {
 					.map((block) => (block.type === 'text' ? block.text : ''))
 					.join('\n')
 	).trim()
-	return text && `正在办的要求（之前的都已经答过）：${text.slice(0, 400)}`
+	if (!text || text.length > 400 || text.startsWith('[会话上下文]')) return
+	return `正在办的要求（之前的都已经答过）：${text}`
 }
 
 /** 流程建的会话里创作者也会来说话：看这一轮是谁说的，不看会话是谁建的。 */
@@ -249,13 +277,18 @@ function appendState(
 	// 编剧会话固定在一章，上下文版式由创作者的预设决定，不往里加。
 	const producer = role === 'producer'
 	if (role === 'writer') return
-	if (!producer && !askedByCreator(project, sessionId)) return
+	const creator = askedByCreator(project, sessionId)
+	if (!producer && !creator) return
 	const last = messages.at(-1)
 	if (last?.role !== 'user' && last?.role !== 'toolResult') return
 	const text = [
 		producer && producerState(project, workId),
 		workIndex(project, workId),
-		last.role === 'toolResult' && currentRequest(messages),
+		// 子助手的委托里可能附有原文，不能把它当成创作者的要求重述。
+		last.role === 'toolResult' &&
+			creator &&
+			!isChildSession(sessionId) &&
+			currentRequest(messages),
 	]
 		.filter(Boolean)
 		.join('\n')
@@ -280,7 +313,7 @@ export function anchorUsage<T extends AgentMessage>(messages: T[]): T[] {
 	if (last?.role !== 'assistant') return messages
 	const totalTokens = estimateTokensFromMessages(messages.slice(0, index + 1))
 	if (last.usage.totalTokens <= totalTokens) return messages
-	return messages.with(index, {
+	const anchored = messages.with(index, {
 		...last,
 		usage: {
 			...last.usage,
@@ -291,6 +324,8 @@ export function anchorUsage<T extends AgentMessage>(messages: T[]): T[] {
 			totalTokens,
 		},
 	})
+	if (openPipelineReplies.has(last)) openPipelineReplies.add(anchored[index])
+	return anchored
 }
 
 export function stubOldToolResults<T extends AgentMessage>(
@@ -300,7 +335,12 @@ export function stubOldToolResults<T extends AgentMessage>(
 ): AgentMessage[] {
 	const cutoff = Math.max(0, convo.length - keepRecent)
 	return convo.map((msg, idx) => {
-		if (idx >= cutoff || msg.role !== 'toolResult') {
+		if (
+			idx >= cutoff ||
+			msg.role !== 'toolResult' ||
+			isReceipt(msg) ||
+			msg.content.some((block) => block.type === 'image')
+		) {
 			return msg
 		}
 		let totalTextLen = 0
@@ -312,61 +352,60 @@ export function stubOldToolResults<T extends AgentMessage>(
 		if (totalTextLen <= stubThresholdChars) {
 			return msg
 		}
-		const nonTextBlocks = msg.content.filter((block) => block.type !== 'text')
+		const location = readLocation(msg)
 		const stubBlock: TextContent = {
 			type: 'text',
-			text: `[已归档的较早工具结果：${msg.toolName}，原长 ${totalTextLen} 字符；如需原文请重新读取]`,
+			text: `[已归档的较早工具结果：${msg.toolName}${location ? ` ${location}` : ''}，原长 ${totalTextLen} 字符；如需原文请重新读取]`,
 		}
 		const cloned: ToolResultMessage = {
 			...msg,
-			content: [stubBlock, ...nonTextBlocks],
+			content: [stubBlock],
 		}
+		if (deliveredPipelineResults.has(msg)) deliveredPipelineResults.add(cloned)
 		return cloned
 	})
 }
 
-function findSafeCompactionSplitIndex(
+// A tool batch belongs to its preceding assistant, not to every earlier
+// assistant that happened to use the same provider call ID.
+function compactionSelection(
 	convo: AgentMessage[],
 	keepRecent: number,
-): number {
-	let splitIndex = Math.max(0, convo.length - keepRecent)
-	if (splitIndex <= 0) return 0
-
-	// Never split an assistant toolCall message from its subsequent toolResult messages.
-	let changed = true
-	while (changed && splitIndex > 0) {
-		changed = false
-		while (splitIndex > 0 && convo[splitIndex].role === 'toolResult') {
-			splitIndex -= 1
-			changed = true
-		}
-
-		const tailToolResultIds = new Set<string>()
-		for (let i = splitIndex; i < convo.length; i += 1) {
-			const msg = convo[i]
-			if (msg.role === 'toolResult') {
-				tailToolResultIds.add(msg.toolCallId)
-			}
-		}
-
-		if (tailToolResultIds.size > 0) {
-			for (let i = splitIndex - 1; i >= 0; i -= 1) {
-				const msg = convo[i]
-				if (msg.role !== 'assistant') continue
-				const hasMatchingCall = msg.content.some(
-					(block) =>
-						block.type === 'toolCall' && tailToolResultIds.has(block.id),
+	project: DomainProject,
+) {
+	const live = liveStart(convo)
+	const receipts = previousReceipts(
+		convo,
+		live,
+		(id) => project.store.getProposal(id)?.status === 'pending',
+	)
+	const cutoff = deliveredPipelineResults.has(convo[live - 1])
+		? Math.max(live, convo.length - keepRecent)
+		: convo.length - keepRecent
+	const dropped = new Set<number>()
+	for (let i = 0; i < cutoff; i++) {
+		const message = convo[i]
+		if (message.role === 'user' && i >= live && !historySummaries.has(message))
+			continue
+		let end = i + 1
+		let retain = receipts.has(i)
+		if (message.role === 'assistant') {
+			while (convo[end]?.role === 'toolResult') {
+				const result = convo[end++] as ToolResultMessage
+				if (
+					i >= live &&
+					(isReceipt(result) ||
+						readLocation(result) ||
+						result.content.some((b) => b.type === 'image'))
 				)
-				if (hasMatchingCall) {
-					splitIndex = i
-					changed = true
-					break
-				}
+					retain = true
 			}
 		}
+		if (end > cutoff) break
+		if (!retain) for (let index = i; index < end; index++) dropped.add(index)
+		i = end - 1
 	}
-
-	return splitIndex
+	return dropped
 }
 
 function buildDeterministicDigest(
@@ -376,6 +415,16 @@ function buildDeterministicDigest(
 	const lines: string[] = []
 	for (const msg of olderMessages) {
 		if (msg.role === 'user') {
+			const history = historySummaries.get(msg)
+			if (history !== undefined) {
+				lines.push(...history.split('\n'))
+				continue
+			}
+			const pipeline = pipelineInputs.get(msg)
+			if (pipeline !== undefined) {
+				lines.push(`- 流程：${pipeline}`)
+				continue
+			}
 			const text =
 				typeof msg.content === 'string'
 					? msg.content
@@ -426,26 +475,18 @@ function buildDeterministicDigest(
 	if (lines.length === 0) {
 		return `已压缩 ${olderMessages.length} 条较早消息。`
 	}
-	const maxLines = 20
-	if (lines.length > maxLines) {
-		return [
-			...lines.slice(0, maxLines),
-			`...（共压缩 ${olderMessages.length} 条消息）`,
-		].join('\n')
-	}
-	return lines.join('\n')
+	return lines.slice(-20).join('\n')
 }
 
 function compactionBoundary(
 	project: DomainProject,
 	sessionId: string,
 	messages: readonly AgentMessage[],
-	start: number,
-	length: number,
+	dropped: ReadonlySet<number>,
 ) {
 	const seqs = new Set<number>()
 	const inputs = new Set<string>()
-	for (let index = start; index < start + length; index++) {
+	for (const index of dropped) {
 		const message = messages[index]
 		const seq = storedMessageSeq.get(message)
 		if (seq !== undefined) seqs.add(seq)
@@ -545,32 +586,49 @@ export function createRoleContextTransform(
 			)
 		}
 
-		let convo = llmMessages.slice(leadingSystemCount)
+		const original = llmMessages.slice(leadingSystemCount)
+		let convo = trimRepeatedReads(original, stubThresholdChars)
 		let working: AgentMessage[] = [...leadingSystem, ...convo]
+		if (convo !== original) working = anchorUsage(working)
+		let tokens = estimateTokensFromMessages(working)
 
 		// 3. Tier 1: Soft cleanup of older verbose tool results.
-		if (estimateTokensFromMessages(working) > softTokens) {
-			convo = stubOldToolResults(convo, keepRecent, stubThresholdChars)
-			working = anchorUsage([...leadingSystem, ...convo])
-		}
-
-		// 单个结果就占去大半时（长卷核读汇总），模型读过一遍就归档，留出写的余地。
-		if (estimateTokensFromMessages(working) > hardTokens) {
+		if (tokens > softTokens && (convo === original || tokens > hardTokens)) {
 			const answered = convo.findLastIndex((m) => m.role === 'assistant')
 			convo = stubOldToolResults(
 				convo,
-				Math.min(keepRecent, convo.length - answered),
+				Math.max(keepRecent, convo.length - answered),
 				stubThresholdChars,
 			)
 			working = anchorUsage([...leadingSystem, ...convo])
+			tokens = estimateTokensFromMessages(working)
+		}
+
+		// 单个结果就占去大半时（长卷核读汇总），模型读过一遍就归档，留出写的余地。
+		if (tokens > hardTokens) {
+			const answered = convo.findLastIndex((m) => m.role === 'assistant')
+			convo = stubOldToolResults(
+				convo,
+				convo.length - answered,
+				stubThresholdChars,
+			)
+			working = anchorUsage([...leadingSystem, ...convo])
+			tokens = estimateTokensFromMessages(working)
 		}
 
 		// 4. Tier 2: Hard compaction when still above compaction ratio.
-		if (estimateTokensFromMessages(working) > hardTokens) {
-			const splitIndex = findSafeCompactionSplitIndex(convo, keepRecent)
-			if (splitIndex > 0) {
-				const olderMessages = convo.slice(0, splitIndex)
-				const tailMessages = convo.slice(splitIndex)
+		if (tokens > hardTokens) {
+			const dropped = compactionSelection(convo, keepRecent, options.project)
+			if (
+				dropped.size &&
+				!(
+					dropped.size === 1 &&
+					dropped.has(0) &&
+					historySummaries.has(convo[0])
+				)
+			) {
+				const olderMessages = convo.filter((_, index) => dropped.has(index))
+				const tailMessages = convo.filter((_, index) => !dropped.has(index))
 				// 摘要既喂回模型上下文也入库下发，先过一遍展示名净化：
 				// 摘要里只允许出现中文展示名，绝不带内部编号/资产键原文。
 				const resolveDisplayText = createDisplayTextResolver(
@@ -587,9 +645,8 @@ export function createRoleContextTransform(
 				const boundary = compactionBoundary(
 					options.project,
 					options.sessionId,
-					llmMessages,
-					leadingSystemCount,
-					splitIndex,
+					original,
+					dropped,
 				)
 				if (boundary)
 					persistCompactionEntry(options.project, options.sessionId, {
@@ -598,19 +655,9 @@ export function createRoleContextTransform(
 						droppedCount: olderMessages.length,
 					})
 
-				const summaryUserMessage: UserMessage = {
-					role: 'user',
-					content: [
-						{
-							type: 'text',
-							text: `${COMPACTION_SUMMARY_PREFIX}${summary}`,
-						},
-					],
-					timestamp: Date.now(),
-				}
 				working = anchorUsage([
 					...leadingSystem,
-					summaryUserMessage,
+					historySummary(summary, Date.now()),
 					...tailMessages,
 				])
 			}
@@ -654,6 +701,7 @@ export function createWriterScriptFinishTurnHook(
 
 		const validation = await options.validateAndSaveNvs(text, signal)
 		signal?.throwIfAborted()
+		if (!validation) return
 		if (validation.ok) {
 			invalidOutputs.clear()
 			return { action: 'end' }

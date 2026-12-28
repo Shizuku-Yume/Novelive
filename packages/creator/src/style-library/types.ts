@@ -1,4 +1,3 @@
-import type { Usage } from '@earendil-works/pi-ai'
 import {
 	arr,
 	bool,
@@ -12,6 +11,7 @@ import {
 	str,
 } from '@earendil-works/pi-schema'
 import type { RenderImage, TextConnection } from '../models'
+import type { UsageReceipt } from '../usage'
 
 /**
  * 画风库数据类型（style.json 的形状）与分析步骤的上下文接口。
@@ -307,14 +307,14 @@ export type StepProgress = (update: {
 
 /**
  * 画风库用量记录：画风库不属于任何作品，用量行写应用级追加文件
- * `<dataDir>/usage-style-library.jsonl`（实现归 commands.ts，契约 §6；
- * 接口形状固定为这两个方法）。source 是模型/渲染调用底层的连接对象
- * （usageConnections 的键），让用量行带上供应商与连接名。
+ * `<dataDir>/usage-style-library.jsonl`。每次下发单独登记，回执只结算该次请求。
  */
-export type UsageRecorder = {
-	text(model: string, usage: Usage, source?: object): void
-	image(model: string, imageCount: number, source?: object): void
-}
+export type UsageRecorder = (
+	kind: 'text' | 'image',
+	model: string,
+	source: object,
+	requestKey?: string,
+) => UsageReceipt
 
 export interface StyleLibraryStore {
 	list(): Promise<StyleRecord[]>

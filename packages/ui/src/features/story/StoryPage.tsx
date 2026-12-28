@@ -1,6 +1,6 @@
 import type { StoryRunHead, StoryWorld } from '@novelive/creator/contract'
 import { BookOpen, Hourglass } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { humanizeError } from '../../format/errors'
@@ -30,7 +30,19 @@ function Story({ work }: { work: StoryWork }) {
 	const [world, setWorld] = useState<StoryWorld>()
 	const [runs, setRuns] = useState<StoryRunHead[]>([])
 	const [error, setError] = useState<unknown>()
-	const [run, setRun] = useState<Run>()
+	const [active, setActive] = useState<{
+		run: Run
+		world: StoryWorld
+		key: number
+	}>()
+	const selection = useRef(0)
+	const resume = (runId: string) => {
+		if (!world) return
+		const key = ++selection.current
+		void api.load(work, runId).then((run) => {
+			if (key === selection.current) setActive({ run, world, key })
+		}, fail)
+	}
 	const [attempt, retry] = useState(0)
 	const refresh = useCallback(
 		() => api.runs(work).then(setRuns, fail),
@@ -122,18 +134,20 @@ function Story({ work }: { work: StoryWork }) {
 				/>
 			</div>
 		)
-	if (world && run)
+	if (active)
 		return (
 			<PlayView
-				key={run.runId}
+				key={active.key}
 				work={work}
-				world={world}
-				run={run}
+				world={active.world}
+				run={active.run}
 				runs={runs}
 				onRuns={refresh}
-				onSwitch={(runId) => void api.load(work, runId).then(setRun, fail)}
+				onSwitch={resume}
 				onExit={() => {
-					setRun(undefined)
+					selection.current++
+					setActive(undefined)
+					setRuns([])
 					void refresh()
 				}}
 			/>
@@ -143,8 +157,15 @@ function Story({ work }: { work: StoryWork }) {
 			world={world}
 			last={runs[0]}
 			onLeave={leave}
-			onResume={(runId) => void api.load(work, runId).then(setRun, fail)}
-			onStart={(role, start) => setRun(newRun(role, start))}
+			onResume={resume}
+			onStart={(role, start) => {
+				if (world)
+					setActive({
+						run: newRun(role, start),
+						world,
+						key: ++selection.current,
+					})
+			}}
 		/>
 	)
 }

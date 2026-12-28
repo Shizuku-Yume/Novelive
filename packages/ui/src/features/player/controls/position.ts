@@ -5,6 +5,21 @@ import type {
 	WorkProgress,
 } from '@novelive/player/contract'
 
+/** 按完整目录判断，不能只看「没有下一可玩章」：中间也可能有仅目录章。 */
+export function isWorkFinale(
+	chapters: readonly { chapterId: string; published: boolean }[],
+	current: { chapterId: string; mode: PlaybackMode; draft: boolean },
+	playtest: boolean,
+) {
+	return (
+		!playtest &&
+		!current.draft &&
+		current.mode === 'main' &&
+		chapters.at(-1)?.chapterId === current.chapterId &&
+		chapters.every((chapter) => chapter.published)
+	)
+}
+
 export function restoredChapterMode(
 	progress: WorkProgress,
 	chapterId: string,

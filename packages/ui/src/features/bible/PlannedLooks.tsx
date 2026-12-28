@@ -6,7 +6,7 @@ import s from './Bible.module.css'
 
 const t = scoped('bible')
 
-/** 设定里写好、还没画出来的造型。 */
+/** 分开列出未画的立绘和只在插画里出现的造型。 */
 export function PlannedLooks({
 	looks,
 	chapter,
@@ -15,19 +15,32 @@ export function PlannedLooks({
 	chapter: (id?: string) => string | undefined
 }) {
 	if (!looks.length) return null
+	const group = (title: string, items: typeof looks) =>
+		items.length > 0 && (
+			<section>
+				<h3>{title}</h3>
+				{items.map(({ id, name, description, fromChapter }) => (
+					<KvRow key={id} align="start" label={lookName({ name, description })}>
+						{description}
+						{chapter(fromChapter) && (
+							<span className={s.hint}>
+								{t('{{chapter}}起', { chapter: chapter(fromChapter) })}
+							</span>
+						)}
+					</KvRow>
+				))}
+			</section>
+		)
 	return (
-		<section>
-			<h3>{t('还没画的造型')}</h3>
-			{looks.map(({ id, name, description, fromChapter }) => (
-				<KvRow key={id} align="start" label={lookName({ name, description })}>
-					{description}
-					{chapter(fromChapter) && (
-						<span className={s.hint}>
-							{t('{{chapter}}起', { chapter: chapter(fromChapter) })}
-						</span>
-					)}
-				</KvRow>
-			))}
-		</section>
+		<>
+			{group(
+				t('还没画的造型'),
+				looks.filter((look) => !look.eventOnly),
+			)}
+			{group(
+				t('仅用于事件插画'),
+				looks.filter((look) => look.eventOnly),
+			)}
+		</>
 	)
 }

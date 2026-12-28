@@ -180,6 +180,25 @@ async function makeTempProject(
 	return { root, project }
 }
 
+async function addDestination(project: DomainProject, volumeId = 'v2') {
+	await project.write(projectFiles.series, {
+		...baseSeries,
+		volumeIds: [VOLUME_ID, volumeId],
+	})
+	await project.write(projectFiles.volume(volumeId), {
+		formatVersion,
+		volumeId,
+		title: '北境',
+		workIds: [WORK_ID],
+	})
+	const destination = projectFiles.work(volumeId, WORK_ID)
+	await project.write(destination, {
+		...(await project.read(projectFiles.work(VOLUME_ID, WORK_ID))),
+		chapterIds: [],
+	})
+	return destination
+}
+
 function createRoleSession(
 	project: DomainProject,
 	role: CrewRole,
@@ -348,7 +367,274 @@ describe('crew.stop 工具写入栅栏', () => {
 		expect(project.store.listProposals(WORK_ID)).toHaveLength(0)
 	})
 
-	it('move_chapter：源卷文档写完时停止，还原源卷并移除目标副本', async () => {
+	it('move_chapter、reorder_chapters：拒绝不存在或不属于本作品的卷和重复、遗漏的目录', async () => {
+		const { root, project } = await makeTempProject('invalid-order')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const before = project.store.listChapters(WORK_ID)
+		const revision = project.store.getWork(WORK_ID)?.revision
+		const source = projectFiles.work(VOLUME_ID, WORK_ID)
+		const doc = await project.read(source)
+		await project.write(projectFiles.series, {
+			...baseSeries,
+			volumeIds: [VOLUME_ID, 'other', 'missing'],
+		})
+		for (const volumeId of ['other', 'missing'])
+			await project.write(projectFiles.volume(volumeId), {
+				formatVersion,
+				volumeId,
+				title: '另一卷',
+				workIds: [
+					volumeId === 'other'
+						? '0659e92d-62c9-4a50-8ef7-b495361658bc'
+						: WORK_ID,
+				],
+			})
+		await project.write(projectFiles.work('other', WORK_ID), {
+			...doc,
+			chapterIds: [],
+		})
+		for (const args of [
+			...['vol-nonexistent', 'other', 'missing'].map((targetVolumeId) => ({
+				action: 'move_chapter',
+				chapterId: CHAPTER_1,
+				targetVolumeId,
+			})),
+			...[
+				[CHAPTER_1, CHAPTER_2, CHAPTER_1],
+				[CHAPTER_1],
+				[CHAPTER_1, 'unknown'],
+			].map((chapterOrder) => ({ action: 'reorder_chapters', chapterOrder })),
+		]) {
+			const result = await box.exec(
+				'source_edit_volumes',
+				'invalid-order',
+				args,
+			)
+			expect(result.isError).toBe(true)
+			expect(result.details).toMatchObject({ ok: false })
+		}
+		project.close()
+		const reopened = await DomainProject.open(root)
+		try {
+			expect(reopened.store.listChapters(WORK_ID)).toEqual(before)
+			expect(reopened.store.getWork(WORK_ID)?.revision).toBe(revision)
+			expect(reopened.store.listProposals(WORK_ID)).toEqual([])
+			expect(await reopened.read(source)).toEqual(doc)
+			expect(await reopened.exists(projectFiles.chapter(before[0]).path)).toBe(
+				true,
+			)
+			expect(
+				await reopened.exists(
+					projectFiles.chapter({ ...before[0], volumeId: 'vol-nonexistent' })
+						.path,
+				),
+			).toBe(false)
+		} finally {
+			reopened.close()
+		}
+	})
+
+	it('reorder_chapters：不参与改编的章节仍占目录序号，但不写入播放顺序', async () => {
+		const { project } = await makeTempProject('reorder-skipped')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const home = projectFiles.work(VOLUME_ID, WORK_ID)
+		project.database
+			.prepare(
+				'UPDATE chapter SET participates_in_adaptation=0 WHERE work_id=? AND chapter_id=?',
+			)
+			.run(WORK_ID, CHAPTER_1)
+		await project.write(home, {
+			...(await project.read(home)),
+			chapterIds: [CHAPTER_2],
+		})
+		const result = await box.exec('source_edit_volumes', 'reorder', {
+			action: 'reorder_chapters',
+			chapterOrder: [CHAPTER_2, CHAPTER_1],
+		})
+		expect(result.details).toMatchObject({ ok: true })
+		expect(project.store.listChapters(WORK_ID)).toMatchObject([
+			{ chapterId: CHAPTER_2, seq: 1 },
+			{ chapterId: CHAPTER_1, seq: 2 },
+		])
+		expect((await project.read(home)).chapterIds).toEqual([CHAPTER_2])
+		project.close()
+	})
+
+	it('move_chapter：同卷序号和跨卷插入位置在重开后与两卷目录一致', async () => {
+		const { root, project } = await makeTempProject('move-order')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const home = projectFiles.work(VOLUME_ID, WORK_ID)
+		const move = (
+			chapterId: string,
+			targetVolumeId: string,
+			targetSeq: number,
+		) =>
+			box.exec('source_edit_volumes', `move-${chapterId}-${targetVolumeId}`, {
+				action: 'move_chapter',
+				chapterId,
+				targetVolumeId,
+				targetSeq,
+			})
+		const same = await move(CHAPTER_1, VOLUME_ID, 2)
+		expect(same.details).toMatchObject({
+			ok: true,
+			summaryText: expect.stringContaining('第 2 章'),
+		})
+		expect((await project.read(home)).chapterIds).toEqual([
+			CHAPTER_2,
+			CHAPTER_1,
+		])
+		expect(project.store.listChapters(WORK_ID).map((c) => c.chapterId)).toEqual(
+			[CHAPTER_2, CHAPTER_1],
+		)
+		const north = await addDestination(project, 'north')
+		expect((await move(CHAPTER_2, 'north', 1)).details).toMatchObject({
+			ok: true,
+		})
+		expect((await move(CHAPTER_1, 'north', 1)).details).toMatchObject({
+			ok: true,
+			summaryText: expect.stringContaining('北境'),
+		})
+		expect((await project.read(north)).chapterIds).toEqual([
+			CHAPTER_1,
+			CHAPTER_2,
+		])
+		const reordered = await box.exec('source_edit_volumes', 'reorder-north', {
+			action: 'reorder_chapters',
+			chapterOrder: [CHAPTER_2, CHAPTER_1],
+		})
+		expect(reordered.details).toMatchObject({ ok: true })
+		project.close()
+		const reopened = await DomainProject.open(root)
+		try {
+			expect((await reopened.read(home)).chapterIds).toEqual([])
+			expect((await reopened.read(north)).chapterIds).toEqual([
+				CHAPTER_2,
+				CHAPTER_1,
+			])
+			expect(reopened.store.listChapters(WORK_ID)).toMatchObject([
+				{ chapterId: CHAPTER_2, seq: 1, volumeId: 'north' },
+				{ chapterId: CHAPTER_1, seq: 2, volumeId: 'north' },
+			])
+			expect(reopened.store.listProposals(WORK_ID)).toHaveLength(4)
+		} finally {
+			reopened.close()
+		}
+	})
+
+	it('move_chapter：目标卷目录引用的章节文件缺失时保留源卷', async () => {
+		const { project } = await makeTempProject('move-incomplete')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const destination = await addDestination(project)
+		const move = (chapterId: string) =>
+			box.exec('source_edit_volumes', `move-${chapterId}`, {
+				action: 'move_chapter',
+				chapterId,
+				targetVolumeId: 'v2',
+			})
+		expect((await move(CHAPTER_2)).details).toMatchObject({ ok: true })
+		await project.removeFile(
+			projectFiles.chapter({
+				workId: WORK_ID,
+				volumeId: 'v2',
+				chapterId: CHAPTER_2,
+			}).path,
+		)
+		expect((await move(CHAPTER_1)).isError).toBe(true)
+		expect(project.store.getChapter(WORK_ID, CHAPTER_1)?.volumeId).toBe(
+			VOLUME_ID,
+		)
+		expect((await project.read(destination)).chapterIds).toEqual([CHAPTER_2])
+		expect(
+			(await project.read(projectFiles.work(VOLUME_ID, WORK_ID))).chapterIds,
+		).toEqual([CHAPTER_1])
+		expect(project.store.listProposals(WORK_ID)).toHaveLength(1)
+		project.close()
+	})
+
+	it('move_chapter：迁移前校验全部场景，缺失末场时不移动首场或写入目录', async () => {
+		const { project } = await makeTempProject('move-scenes')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const chapter = {
+			workId: WORK_ID,
+			chapterId: CHAPTER_1,
+			volumeId: VOLUME_ID,
+		}
+		const dest = { ...chapter, volumeId: 'v2' }
+		const home = projectFiles.work(VOLUME_ID, WORK_ID)
+		const north = await addDestination(project)
+		await project.write(projectFiles.chapter(chapter), {
+			...(await project.read(projectFiles.chapter(chapter))),
+			sceneIds: ['aabbccdd', '11223344'],
+		})
+		await project.writeFile(projectFiles.scene(chapter, 'aabbccdd'), '第一场')
+		const result = await box.exec('source_edit_volumes', 'missing-scene', {
+			action: 'move_chapter',
+			chapterId: CHAPTER_1,
+			targetVolumeId: 'v2',
+		})
+		expect(result.isError).toBe(true)
+		expect(await project.exists(projectFiles.scene(chapter, 'aabbccdd'))).toBe(
+			true,
+		)
+		expect(await project.exists(projectFiles.scene(dest, 'aabbccdd'))).toBe(
+			false,
+		)
+		expect(await project.exists(projectFiles.chapter(dest).path)).toBe(false)
+		expect((await project.read(home)).chapterIds).toEqual([
+			CHAPTER_1,
+			CHAPTER_2,
+		])
+		expect((await project.read(north)).chapterIds).toEqual([])
+		expect(project.store.listProposals(WORK_ID)).toEqual([])
+		project.close()
+	})
+
+	it('move_chapter：预检时另一章修订已改变，不覆盖新修订或迁移文件', async () => {
+		const { project } = await makeTempProject('move-stale')
+		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
+		const box = makeToolbox(project, session.sessionId, 'archivist')
+		const destination = await addDestination(project)
+		const read = project.readFile.bind(project)
+		vi.spyOn(project, 'readFile').mockImplementation(async (path) => {
+			const result = await read(path)
+			if (path === destination.path)
+				project.store.bumpChapterRevision(WORK_ID, CHAPTER_2)
+			return result
+		})
+		const result = await box.exec('source_edit_volumes', 'move-stale', {
+			action: 'move_chapter',
+			chapterId: CHAPTER_1,
+			targetVolumeId: 'v2',
+			targetSeq: 2,
+		})
+		expect(result.isError).toBe(true)
+		expect(project.store.listChapters(WORK_ID)).toMatchObject([
+			{ chapterId: CHAPTER_1, seq: 1, volumeId: VOLUME_ID },
+			{ chapterId: CHAPTER_2, seq: 2, revision: 2 },
+		])
+		expect(
+			(await project.read(projectFiles.work(VOLUME_ID, WORK_ID))).chapterIds,
+		).toEqual([CHAPTER_1, CHAPTER_2])
+		expect(
+			await project.exists(
+				projectFiles.chapter({
+					workId: WORK_ID,
+					chapterId: CHAPTER_1,
+					volumeId: 'v2',
+				}).path,
+			),
+		).toBe(false)
+		expect(project.store.listProposals(WORK_ID)).toEqual([])
+		project.close()
+	})
+
+	it('move_chapter：事务内写入修订时停止，回滚两卷目录、章节与审计', async () => {
 		const { project } = await makeTempProject('stop-move-work')
 		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
 		const box = makeToolbox(project, session.sessionId, 'archivist')
@@ -359,15 +645,15 @@ describe('crew.stop 工具写入栅栏', () => {
 			chapterId: CHAPTER_1,
 		}
 		const originalDoc = await project.read(projectFiles.chapter(chapterRef))
+		const destination = await addDestination(project)
 		const controller = new AbortController()
-		const originalWrite = project.writeFile.bind(project)
-		vi.spyOn(project, 'writeFile').mockImplementation(
-			async (path, bytes, signal) => {
-				await originalWrite(path, bytes, signal)
-				if (path === workDoc.path && signal === controller.signal)
-					controller.abort()
-			},
-		)
+		const revisionBefore = project.store.getWork(WORK_ID)?.revision
+		const bump = project.store.bumpWorkRevision.bind(project.store)
+		vi.spyOn(project.store, 'bumpWorkRevision').mockImplementationOnce((id) => {
+			const revision = bump(id)
+			controller.abort()
+			return revision
+		})
 		const result = await box.exec(
 			'source_edit_volumes',
 			'tc-move-stop',
@@ -394,7 +680,12 @@ describe('crew.stop 工具写入栅栏', () => {
 		expect(project.store.getChapter(WORK_ID, CHAPTER_1)?.volumeId).toBe(
 			VOLUME_ID,
 		)
+		expect((await project.read(destination)).chapterIds).toEqual([])
+		expect(project.store.getWork(WORK_ID)?.revision).toBe(revisionBefore)
 		expect(project.store.listProposals(WORK_ID)).toHaveLength(0)
+		expect(
+			project.database.prepare('SELECT path FROM file_write_intent').all(),
+		).toEqual([])
 	})
 
 	it('art_inspect：登记表提交之前停止不会改动当前图、登记表和候选', async () => {
@@ -691,21 +982,19 @@ describe('crew.stop 工具写入栅栏', () => {
 		expect(project.store.listProposals(WORK_ID)).toHaveLength(0)
 	})
 
-	it('reorder_chapters：工作文档写入完成后才中止时回滚文档且不改库', async () => {
+	it('reorder_chapters：写入意图之后中止时回滚文档且不改库', async () => {
 		const { project } = await makeTempProject('stop-reorder-mid')
 		const session = createRoleSession(project, 'archivist', 'work', WORK_ID)
 		const box = makeToolbox(project, session.sessionId, 'archivist')
 		const revisionBefore = project.store.getWork(WORK_ID)?.revision
 
 		const controller = new AbortController()
-		const originalWriteFile = project.writeFile.bind(project)
-		vi.spyOn(project, 'writeFile').mockImplementation(
-			async (relative, value) => {
-				const result = await originalWriteFile(relative, value)
-				controller.abort()
-				return result
-			},
-		)
+		const bump = project.store.bumpWorkRevision.bind(project.store)
+		vi.spyOn(project.store, 'bumpWorkRevision').mockImplementationOnce((id) => {
+			const revision = bump(id)
+			controller.abort()
+			return revision
+		})
 
 		const result = await box.exec(
 			'source_edit_volumes',
@@ -865,18 +1154,24 @@ describe('crew.stop 工具写入栅栏', () => {
 		const box = makeToolbox(project, session.sessionId, 'archivist')
 		const revisionBefore = project.store.getWork(WORK_ID)?.revision
 
-		// 中止在进入 applyManualBibleEdit 的写入途中触发：其内部 throwIfAborted
-		// 必须拦住 bumpWorkRevision / emitSyncEntry，提案也不得再落库。
+		// 在术语表准备期间中止，不能提交文件意图、修订或提案。
 		const controller = new AbortController()
-		const originalWriteFile = project.writeFile.bind(project)
-		vi.spyOn(project, 'writeFile').mockImplementation(
-			async (relative, value) => {
-				const result = await originalWriteFile(relative, value)
-				controller.abort()
-				return result
-			},
-		)
-
+		const readFile = project.readFile.bind(project)
+		vi.spyOn(project, 'readFile').mockImplementation(async (relative) => {
+			try {
+				return await readFile(relative)
+			} finally {
+				if (
+					relative ===
+					projectFiles.glossary({
+						level: 'work',
+						volumeId: VOLUME_ID,
+						workId: WORK_ID,
+					}).path
+				)
+					controller.abort()
+			}
+		})
 		const result = await box.exec(
 			'bible_resolve_conflict',
 			'tc-bible-mid-abort',

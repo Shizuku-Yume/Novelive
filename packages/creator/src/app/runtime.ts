@@ -321,6 +321,7 @@ export class CrewAppRuntime {
 					(await this.deps.readCrewConfig?.())?.models?.image?.concurrency,
 			}),
 			readWriterCatalog: this.deps.writerCatalog?.readWriterCatalog,
+			readImagePause: this.deps.readImagePause,
 			project,
 			resolveProject: (targetWorkId) => this.resolveProject(targetWorkId),
 			resolveRuntime: (targetWorkId, targetProject) =>
@@ -350,9 +351,10 @@ export class CrewAppRuntime {
 					type: 'crew.reworkChanged',
 					payload: batch,
 				}),
-			onEvent: (event) => {
+			onEvent: (event, localOnly) => {
 				this.schedulerEvents.handleEvent(event)
-				this.producerVoice.handle(this.runtimes.get(event.workId), event)
+				if (!localOnly)
+					this.producerVoice.handle(this.runtimes.get(event.workId), event)
 				this.emitItemDeltas()
 			},
 		})

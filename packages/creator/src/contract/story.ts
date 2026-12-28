@@ -65,7 +65,7 @@ const storyWorld = obj({
 		obj({
 			characterId: entityId,
 			name: str(),
-			identity: opt(str()),
+			aliases: opt(arr(text)),
 			lineCount: count,
 		}),
 	),
@@ -77,12 +77,102 @@ const storyWorld = obj({
 })
 export type StoryWorld = Static<typeof storyWorld>
 
+/** 只认本人在一句话中明确报出的姓名，不从称呼、猜测、转述或身份资料推断。 */
+export function introducedName(
+	text: string,
+	name: string,
+	aliases: readonly string[] = [],
+) {
+	const own = text.replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu, '…')
+	for (const match of own.matchAll(
+		/(?:^|[。！!?？；;，,]\s*)(?:我(?:就)?是|我名?叫|我的名字是|叫我|my name is |call me |i am |i['’]m )[\s…—·:：]*/giu,
+	)) {
+		const rest = own.slice(match.index + match[0].length)
+		for (const candidate of [name, ...aliases]) {
+			if (!candidate || !rest.startsWith(candidate)) continue
+			if (/^\s*(?:$|[。！!；;，,、.…—])/.test(rest.slice(candidate.length)))
+				return candidate
+		}
+	}
+}
+
+/** 一条线内的事件编号永不复用。me 指玩家；传闻的来源和被推翻的消息不是一回事。 */
+export const storyEventKinds = [
+	'witness',
+	'rumor',
+	'denial',
+	'inference',
+	'plan',
+	'promise',
+	'kept',
+	'missed',
+	'refused',
+	'resolved',
+	'time',
+	'transfer',
+] as const
+const eventChange = {
+	id: text,
+	kind: oneOf(storyEventKinds),
+	actor: text,
+	witnesses: arr(text),
+	text,
+	source: opt(text),
+	replaces: opt(text),
+}
+const occurrence = obj({
+	...eventChange,
+	private: opt(lit(true)),
+	kind: oneOf([
+		...storyEventKinds,
+		'gain',
+		'lose',
+		'goal',
+		'self',
+		'attitude',
+		'where',
+		'chapter',
+		'ending',
+	]),
+	beat: count,
+	chapterId: entityId,
+})
+export type StoryOccurrence = Static<typeof occurrence>
+
+/** 改约只撤下同一人指明的旧约，新约本身仍待履行。 */
+export function replacesCommitment(
+	prior: StoryOccurrence,
+	next: Pick<StoryOccurrence, 'actor' | 'kind' | 'replaces'>,
+) {
+	return (
+		next.replaces === prior.id &&
+		next.actor === prior.actor &&
+		(prior.kind === 'promise' || prior.kind === 'plan') &&
+		((prior.kind === 'promise' && next.kind === 'promise') ||
+			['kept', 'missed', 'refused'].includes(next.kind))
+	)
+}
+
+/** 传入这条线、这组听众能见到的事件，不把场外结果带进共同记忆。 */
+export function openCommitments(events: readonly StoryOccurrence[]) {
+	const open = new Map<string, StoryOccurrence>()
+	for (const event of events) {
+		const prior = event.replaces && open.get(event.replaces)
+		if (prior && replacesCommitment(prior, event)) open.delete(prior.id)
+		if (event.kind === 'promise' || event.kind === 'plan')
+			open.set(event.id, event)
+	}
+	return open
+}
+
 /** 模型写出的一行，解析后逐条推给界面。 */
 export const storyStep = union([
+	obj({ type: lit('event'), ...eventChange }),
 	obj({
 		type: lit('say'),
 		characterId: opt(str()),
 		name: opt(str()),
+		audience: opt(arr(text)),
 		text,
 	}),
 	/** 空的是走到了没有背景图的地方。 */
@@ -117,6 +207,9 @@ export type StoryStep = Static<typeof storyStep>
 
 /** 岔开以来的一句：我说的，或别人演的；没有名字的是旁白。 */
 const storyBeat = obj({
+	private: opt(lit(true)),
+	characterId: opt(text),
+	audience: opt(arr(text)),
 	me: opt(lit(true)),
 	name: opt(text),
 	text,
@@ -125,6 +218,8 @@ export type StoryBeat = Static<typeof storyBeat>
 
 /** 眼下台上的样子和记下来的事。 */
 const storyNow = obj({
+	goal: opt(text),
+	events: opt(arr(occurrence)),
 	/** 时间 · 地点。 */
 	where: opt(text),
 	/** 我现在的伤、处境或新本事。 */
@@ -133,9 +228,11 @@ const storyNow = obj({
 	background: opt(text),
 	facts: arr(text),
 	items: arr(text),
-	people: arr(obj({ name: text, relation: str(), view: text })),
-	/** 名牌上最后用的称呼：台词只带最近的，名字不能跟着忘。 */
-	called: arr(text),
+	people: arr(obj({ id: opt(text), name: text, relation: str(), view: text })),
+	/** 称呼附带当时的听众，不因省略早期台词而遗忘或向新来者公开。 */
+	called: arr(
+		obj({ id: text, name: text, audience: arr(text), private: opt(lit(true)) }),
+	),
 })
 export type StoryNow = Static<typeof storyNow>
 
@@ -153,8 +250,28 @@ export const storyRun = obj({
 	state: unknown(),
 })
 export type StoryRun = Static<typeof storyRun>
-const runHeadSchema = obj(runHead)
+const runHeadSchema = obj({
+	...runHead,
+	/** 从父线保留的句数，和离开原作的位置无关。 */
+	from: opt(obj({ runId: runHead.runId, beats: count })),
+	finished: opt(lit(true)),
+})
 export type StoryRunHead = Static<typeof runHeadSchema>
+
+/** 走法预览只取公开的句子；岔开后优先显示玩家的发言。 */
+export function storyRunPreview(
+	beats: readonly (StoryBeat & { inner?: true })[],
+	diverged: boolean,
+) {
+	let last = ''
+	for (let i = beats.length - 1; i >= 0; i--) {
+		const beat = beats[i]
+		if (beat.private || beat.inner) continue
+		if (!diverged || beat.me) return beat.text.slice(0, 80)
+		last ||= beat.text
+	}
+	return last.slice(0, 80)
+}
 
 /** 哪一部作品；带 `version` 的是导入的作品包，不带的是自己的工程。 */
 const storyWork = { workId, version: opt(releasedVersion) }
@@ -191,6 +308,8 @@ export const storyCommands = {
 			streamId: nonEmptyId,
 			role: storyRole,
 			anchor: storyAnchor,
+			action: opt(obj({ input: str(), recipient: opt(text) })),
+			prefix: opt(arr(storyBeat)),
 			chapterId: entityId,
 			beats: arr(storyBeat),
 			now: storyNow,

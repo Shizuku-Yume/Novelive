@@ -1,7 +1,8 @@
 import type { CommandOutput } from '@novelive/creator/contract'
-import { ArrowUp, Brush, RotateCcw } from 'lucide-react'
+import { ArrowUp, Brush, RotateCcw, ScanEye } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
 import { actionLabel } from '../../format/action'
 import { display } from '../../format/display'
 import { humanizeError } from '../../format/errors'
@@ -35,6 +36,7 @@ export function ChapterChain({
 }) {
 	const { workId, chapterId, revision, title, priorityOrder } = row
 	const { open } = useSessions()
+	const go = useNavigate()
 	const { t } = useTranslation('studio')
 	const [chain, setChain] = useState<CommandOutput<'workflow.chapter.chain'>>()
 	const [error, setError] = useState<string>()
@@ -83,7 +85,9 @@ export function ChapterChain({
 	) =>
 		reviewReason && step.stepId === 'chapter_review' && step.status === 'failed'
 			? reviewReason
-			: display(step.lastResult, fallback)
+			: step.issueKind
+				? humanizeError(step.issueKind).message
+				: display(step.lastResult, fallback)
 	const focus = {
 		kind: 'chapter',
 		id: chapterId,
@@ -92,6 +96,14 @@ export function ChapterChain({
 		objectRevision: revision,
 	} as const
 	const page = { workId, view: 'studio', chapterId }
+	// 尚未执行的常规步骤没有进度可看；保留自定义检查、跳过项和可打开的会话。
+	const steps = chain?.steps.filter(
+		(step) =>
+			step.status !== 'pending' ||
+			step.action ||
+			step.sessionId ||
+			step.lastResult,
+	)
 	return (
 		<div className={s.detail} data-testid="chapter-chain">
 			{error && (
@@ -103,47 +115,49 @@ export function ChapterChain({
 				<Skeleton />
 			) : (
 				<>
-					<div className={s.steps}>
-						{chain.steps.map((step) => {
-							const clickable = Boolean(step.sessionId && step.role)
-							return (
-								<Button
-									key={step.stepId}
-									variant="unstyled"
-									className={s.step}
-									title={resultText(step)}
-									disabled={!clickable}
-									onClick={() => {
-										if (!step.sessionId || !step.role) return
-										open({
-											workId,
-											role: step.role,
-											sessionId: step.sessionId,
-											focus,
-											page,
-										})
-									}}
-								>
-									{step.role && (
-										<span className={s.stepRole}>
-											<RoleAvatar role={step.role} size="sm" />
-											<span>{CREW_ROLE_META[step.role].label}</span>
-										</span>
-									)}
-									{step.action && (
-										<span className={s.stepAction}>
-											{actionLabel(step.action)}
-										</span>
-									)}
-									<StatusWord
-										tone={step.status === 'failed' ? 'danger' : 'neutral'}
+					{steps && steps.length > 0 && (
+						<div className={s.steps}>
+							{steps.map((step) => {
+								const clickable = Boolean(step.sessionId && step.role)
+								return (
+									<Button
+										key={step.stepId}
+										variant="unstyled"
+										className={s.step}
+										title={resultText(step)}
+										disabled={!clickable}
+										onClick={() => {
+											if (!step.sessionId || !step.role) return
+											open({
+												workId,
+												role: step.role,
+												sessionId: step.sessionId,
+												focus,
+												page,
+											})
+										}}
 									>
-										{statuses[step.status]}
-									</StatusWord>
-								</Button>
-							)
-						})}
-					</div>
+										{step.role && (
+											<span className={s.stepRole}>
+												<RoleAvatar role={step.role} size="sm" />
+												<span>{CREW_ROLE_META[step.role].label}</span>
+											</span>
+										)}
+										{step.action && (
+											<span className={s.stepAction}>
+												{actionLabel(step.action)}
+											</span>
+										)}
+										<StatusWord
+											tone={step.status === 'failed' ? 'danger' : 'neutral'}
+										>
+											{statuses[step.status]}
+										</StatusWord>
+									</Button>
+								)
+							})}
+						</div>
+					)}
 					{chain.steps
 						.filter(
 							(step) =>
@@ -168,12 +182,14 @@ export function ChapterChain({
 									.join(' · ')}
 							</div>
 						))}
-					<div className={s.muted}>
-						{t('出图 {{paint}}，监修 {{inspect}}', {
-							paint: row.paint.done + ' / ' + row.paint.total,
-							inspect: row.inspect.done + ' / ' + row.inspect.total,
-						})}
-					</div>
+					{(row.paint.total > 0 || row.inspect.total > 0) && (
+						<div className={s.muted}>
+							{t('出图 {{paint}}，监修 {{inspect}}', {
+								paint: row.paint.done + ' / ' + row.paint.total,
+								inspect: row.inspect.done + ' / ' + row.inspect.total,
+							})}
+						</div>
+					)}
 					{chain.scenes.length > 0 && (
 						<div className={s.actions}>
 							{chain.scenes.map(({ sceneId }, index) => {
@@ -207,6 +223,23 @@ export function ChapterChain({
 						</div>
 					)}
 					<div className={s.actions}>
+						{chain.scenes.length > 0 && (
+							<Button
+								icon={ScanEye}
+								size="sm"
+								onClick={() =>
+									go('/script', {
+										state: {
+											preview: true,
+											screening: true,
+											position: { chapterId },
+										},
+									})
+								}
+							>
+								{t('成片检查')}
+							</Button>
+						)}
 						{canRetry && (
 							<Button
 								icon={RotateCcw}
@@ -236,14 +269,18 @@ export function ChapterChain({
 								{t('恢复本章制作')}
 							</Button>
 						)}
-						<Button
-							size="sm"
-							icon={RotateCcw}
-							disabled={busy}
-							onClick={() => show({ type: 'redo', title: t('重做本章'), row })}
-						>
-							{t('重做本章')}
-						</Button>
+						{(chain.scenes.length > 0 || row.published) && (
+							<Button
+								size="sm"
+								icon={RotateCcw}
+								disabled={busy}
+								onClick={() =>
+									show({ type: 'redo', title: t('重做本章'), row })
+								}
+							>
+								{t('重做本章')}
+							</Button>
+						)}
 						<Button
 							icon={ArrowUp}
 							size="sm"
@@ -261,17 +298,19 @@ export function ChapterChain({
 						>
 							{priorityOrder === null ? t('优先制作') : t('取消优先')}
 						</Button>
-						<Button
-							icon={Brush}
-							size="sm"
-							variant="ghost"
-							disabled={busy}
-							onClick={() =>
-								show({ type: 'redraw', title: t('重画本章'), row })
-							}
-						>
-							{t('重画本章')}
-						</Button>
+						{chain.assets.length > 0 && (
+							<Button
+								icon={Brush}
+								size="sm"
+								variant="ghost"
+								disabled={busy}
+								onClick={() =>
+									show({ type: 'redraw', title: t('重画本章'), row })
+								}
+							>
+								{t('重画本章')}
+							</Button>
+						)}
 						<Button
 							size="sm"
 							variant="ghost"

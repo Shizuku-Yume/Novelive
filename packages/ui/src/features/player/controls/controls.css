@@ -16,10 +16,102 @@
 	/* 不做全屏 scrim/模糊：舞台画布在章末仍需保持像素纯净
 	   （m1b 会断言章末背景色）。视觉收束由卡片自身的面纱底色承担。 */
 	background: transparent;
-	animation: play-screen-in 0.24s var(--ease-out) both;
+	animation: play-screen-in var(--dur-page) var(--ease-enter) both;
 	font-family: var(--font-body);
 }
 
+/* 只用正文下方的页脚；右侧留出菜单、退出和两个按钮之间的间距。 */
+.play-finale {
+	--finale-end: var(--play-hud-end, 7%);
+	--finale-nav-width: calc(2 * var(--nav-row-h) + var(--space-px-2));
+	inset: auto calc(var(--finale-end) + var(--finale-nav-width) + var(--space-3))
+		var(--space-3) 17%;
+	container-type: inline-size;
+	justify-content: flex-start;
+	padding: 0;
+	color: var(--stage-text);
+	text-shadow: 0 var(--space-px-1) var(--space-2) var(--stage-ink-shadow);
+}
+
+/* 字幕结尾没有底部渐变，衬底只跟随实际内容，不铺满舞台。 */
+.play-finale-strip,
+:where(.play-finale-nav) .play-qgroup {
+	background: var(--stage-scrim);
+	border-radius: var(--radius-control);
+}
+
+.play-finale-strip {
+	display: flex;
+	align-items: center;
+	gap: var(--space-5);
+	margin-inline-start: calc(-1 * var(--space-3));
+	padding-inline-start: var(--space-3);
+}
+
+.play-finale h3 {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-24);
+	font-weight: 500;
+	letter-spacing: 0.12em;
+	white-space: nowrap;
+}
+
+.play-finale-actions {
+	--text-13: var(--text-16);
+	--control-h: var(--nav-row-h);
+	--color-on-surface-variant: var(--stage-text);
+	--color-primary: var(--stage-ink);
+	--accent-wash: color-mix(in srgb, var(--stage-text) 14%, transparent);
+	--focus-ring-color: var(--stage-text);
+	display: flex;
+	gap: var(--space-2);
+	pointer-events: auto;
+}
+
+.play-quick-bar.play-finale-nav {
+	--control-h-sm: var(--nav-row-h);
+	bottom: var(--space-3);
+}
+
+@media (max-width: 700px) {
+	.play-finale {
+		--finale-end: 4%;
+		left: 9.52%;
+	}
+}
+
+/* 窄窗收紧操作间距，保留完整的按钮标签。 */
+@container (max-width: 620px) {
+	.play-finale-strip {
+		gap: var(--space-2);
+		padding-inline-end: var(--space-1);
+	}
+
+	.play-finale h3 {
+		font-size: var(--text-18);
+		letter-spacing: 0;
+	}
+
+	.play-finale-actions {
+		--text-13: var(--text-14);
+		--space-4: var(--space-1);
+		--space-2: var(--space-1);
+		gap: 0;
+		flex-wrap: wrap;
+	}
+}
+
+@media (max-width: 400px) {
+	.play-finale {
+		right: 4%;
+	}
+
+	.play-quick-bar.play-finale-nav {
+		top: calc(var(--titlebar-height) + var(--space-3));
+		bottom: auto;
+	}
+}
 .play-end-card {
 	width: min(100%, var(--modal-input-w));
 	padding: var(--space-6);
@@ -443,10 +535,20 @@ img.play-chapter-thumb {
 	font-size: var(--text-12);
 }
 
+@media (max-height: 760px) {
+	.play-controls-panel[data-screen="save"] {
+		padding-top: var(--space-5);
+	}
+}
+
+.play-saves [role="alertdialog"] {
+	scroll-margin-block: var(--scroll-fade-size);
+}
+
 .play-saves {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
-	gap: var(--space-3);
+	gap: var(--space-2);
 }
 
 .play-saves h3 {
@@ -457,8 +559,11 @@ img.play-chapter-thumb {
 
 .play-save-grid {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	grid-auto-rows: 1fr;
+	grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(100%, calc(var(--tile-scene-w) - var(--space-5))), 1fr)
+		);
+	align-items: start;
 	gap: var(--space-3) var(--space-4);
 	font-size: var(--text-13);
 }
@@ -499,27 +604,41 @@ img.play-chapter-thumb {
 }
 
 .play-new-save {
-	border: 1px dashed var(--color-outline);
+	border: 1px solid var(--hairline);
+	background: transparent;
+	font-variant-numeric: tabular-nums;
 }
 
 .play-new-save:hover:not(:disabled) {
-	background: var(--white-50);
+	background: var(--accent-wash);
+	color: var(--color-on-surface);
 }
 
-.play-save-title {
+.play-save-description {
+	line-height: calc(var(--control-h) / 2);
+}
+
+.play-save-title,
+.play-save-meta span {
 	display: block;
-	font-size: var(--text-14);
-	font-weight: 500;
 	text-overflow: ellipsis;
 	overflow: hidden;
 	white-space: nowrap;
 }
 
-.play-saves time {
-	display: block;
+.play-save-title {
+	font-size: var(--text-14);
+	font-weight: 500;
+}
+
+.play-save-meta {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--space-1);
 	font-size: var(--text-12);
 	font-variant-numeric: tabular-nums;
 	color: var(--color-on-surface-variant);
+	white-space: nowrap;
 }
 
 .play-save-actions,
@@ -534,14 +653,21 @@ img.play-chapter-thumb {
 	margin-top: var(--space-px-6);
 }
 
+/* 留出两行说明和操作栏的位置，空位本身只占缩略图。 */
 .play-save-slot.play-new-save {
-	min-height: 100%;
+	margin-bottom: calc(
+		var(--space-2) +
+		var(--control-h) +
+		var(--space-px-6) +
+		var(--control-h-sm)
+	);
 }
 
-.play-new-save strong {
-	font-size: var(--text-14);
-	font-weight: 500;
-	color: var(--color-on-surface);
+@media (hover: hover) and (not (any-pointer: coarse)) {
+	.play-saves article:not(:hover, :focus-within) .play-save-manage {
+		opacity: 0;
+		pointer-events: none;
+	}
 }
 
 .play-quick-save {
@@ -558,14 +684,8 @@ img.play-chapter-thumb {
 	align-items: center;
 }
 
-.play-quicksave-strip .play-save-thumb {
-	grid-row: 1 / 3;
-	margin: 0;
-}
-
+.play-quicksave-strip .play-save-thumb,
 .play-quicksave-strip .play-save-actions {
-	grid-row: 1 / 3;
-	grid-column: 3;
 	margin: 0;
 }
 
@@ -574,7 +694,11 @@ img.play-chapter-thumb {
 	align-items: center;
 	justify-content: center;
 	aspect-ratio: auto;
-	min-height: var(--row-h);
+	min-height: calc(
+		var(--tile-expression) *
+		var(--tile-scene-h) /
+		var(--tile-scene-w)
+	);
 }
 
 .play-save-pages {
@@ -617,17 +741,16 @@ img.play-chapter-thumb {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
+	.play-quick-save .play-new-save {
+		margin-bottom: var(--control-h-sm);
+	}
+
 	.play-quicksave-strip {
 		grid-template-columns: var(--tile-expression) minmax(0, 1fr);
 	}
 
 	.play-quicksave-strip .play-save-actions {
 		grid-column: 1 / -1;
-		grid-row: auto;
-	}
-
-	.play-save-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
 	.play-menu-secondary {

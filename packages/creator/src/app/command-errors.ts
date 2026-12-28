@@ -1,4 +1,5 @@
 import { type CommandErrorCode, commandErrorCodes } from '../contract/errors'
+import { crewRoleTitles } from '../contract/refs'
 import { type CommandError, commandError } from '../contract/transport'
 
 const COMMAND_ERROR_CODE_SET = new Set<string>(commandErrorCodes)
@@ -171,6 +172,7 @@ interface AgentRuntimeErrorLike {
 	structured?: {
 		code?: unknown
 		message?: unknown
+		details?: { refusal?: unknown; words?: unknown }
 	}
 }
 
@@ -206,15 +208,7 @@ function mapAgentRuntimeCode(code: string): CommandErrorCode {
 	}
 }
 
-const ROLE_NAMES_ZH: Record<string, string> = {
-	producer: '制片',
-	archivist: '资料员',
-	writer: '编剧',
-	reviewer: '审稿',
-	director: '导演',
-	painter: '画师',
-	art_supervisor: '美术监修',
-}
+const ROLE_NAMES_ZH: Readonly<Record<string, string>> = crewRoleTitles
 
 function isStructuredCrewSourceError(error: unknown): boolean {
 	if (typeof error !== 'object' || error === null) return false
@@ -254,6 +248,8 @@ export function toCrewCommandError(error: unknown): CommandError {
 						? candidate.code
 						: 'unknown'
 			const mappedCode = mapAgentRuntimeCode(rawCode)
+			const kind = candidate.structured?.details?.refusal
+			const words = candidate.structured?.details?.words
 			const rawMsg =
 				typeof candidate.structured?.message === 'string'
 					? candidate.structured.message
@@ -263,6 +259,14 @@ export function toCrewCommandError(error: unknown): CommandError {
 			return {
 				code: mappedCode,
 				message: sanitizeCrewErrorMessage(rawMsg, fallbackForCode(mappedCode)),
+				...(kind === 'model' || kind === 'parameter' || kind === 'request'
+					? {
+							refusal: {
+								kind,
+								...(typeof words === 'string' ? { words } : {}),
+							},
+						}
+					: {}),
 			}
 		}
 

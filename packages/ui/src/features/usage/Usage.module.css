@@ -31,7 +31,7 @@
 	gap: var(--space-5);
 }
 
-@media (min-width: 1200px) and (min-height: 720px) {
+@media (min-width: 1440px) and (min-height: 720px) {
 	.controls {
 		position: sticky;
 		top: 0;
@@ -39,6 +39,12 @@
 		background: var(--surface-canvas);
 		padding-bottom: var(--space-5);
 		margin-bottom: calc(-1 * var(--space-5));
+	}
+}
+
+@media (max-width: 1439px) {
+	.controls .metrics {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 	}
 }
 
@@ -79,4 +85,17 @@
 }
 .swatch[data-c="6"] {
 	background: var(--c6);
+}
+
+.requests {
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+.request {
+	display: grid;
+	gap: var(--space-1);
+	padding-block: var(--space-3);
+}
+.request + .request {
+	border-top: 1px solid var(--hairline);
 }

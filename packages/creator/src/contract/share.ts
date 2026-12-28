@@ -41,6 +41,7 @@ const assetStats = obj({
 	expression: stat,
 	background: stat,
 	cg: stat,
+	music: opt(stat),
 })
 const file = obj({ path, bytes: count, sha256: title })
 const chapter = obj({

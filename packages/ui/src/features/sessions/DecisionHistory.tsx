@@ -135,7 +135,8 @@ function DecisionHistory({
 			{!primary &&
 				proposal.fields?.map(({ label, value }) => (
 					<div key={label}>
-						<strong>{display(label)}</strong> {display(value)}
+						<strong>{display(label)}</strong>{' '}
+						{proposal.actionKind === 'rules.write' ? value : display(value)}
 					</div>
 				))}
 			{details.length > 3 ? (

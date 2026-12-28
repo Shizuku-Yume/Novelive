@@ -7,6 +7,9 @@ import {
 } from './common'
 
 interface UsageRow {
+	origin: UsageRecord['origin']
+	elapsed_ms: number | null
+	cache_write_tokens: number | null
 	request_key: string
 	kind: 'text' | 'image'
 	chapter_id: string | null
@@ -24,6 +27,7 @@ interface UsageRow {
 }
 
 interface UsageAggregateRow {
+	cache_write_tokens: number
 	group_key: string
 	input_tokens: number
 	output_tokens: number
@@ -34,6 +38,9 @@ interface UsageAggregateRow {
 
 function mapUsage(row: UsageRow): UsageRecord {
 	return {
+		origin: row.origin,
+		elapsedMs: row.elapsed_ms,
+		cacheWriteTokens: row.cache_write_tokens,
 		requestKey: row.request_key,
 		kind: row.kind,
 		chapterId: row.chapter_id,
@@ -52,6 +59,8 @@ function mapUsage(row: UsageRow): UsageRecord {
 }
 
 export interface RecordUsageInput {
+	origin?: UsageRecord['origin']
+	cacheWriteTokens?: number | null
 	requestKey: string
 	kind: 'text' | 'image'
 	chapterId?: string | null
@@ -85,11 +94,14 @@ export class UsageStore extends CapabilityStore {
 			.prepare(
 				`INSERT INTO usage (
 					request_key, kind, chapter_id, task_id, settled, work_id, session_id, role,
-					model, connection, input_tokens, output_tokens, cache_read_tokens, image_count, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					model, connection, input_tokens, output_tokens, cache_read_tokens, image_count, created_at,
+					origin, cache_write_tokens
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(request_key) DO UPDATE SET
 					input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
 					cache_read_tokens = excluded.cache_read_tokens, image_count = excluded.image_count,
+					cache_write_tokens = excluded.cache_write_tokens,
+					elapsed_ms = CASE WHEN excluded.created_at >= usage.created_at THEN excluded.created_at - usage.created_at END,
 					settled = 1
 				WHERE usage.settled = 0 AND excluded.settled = 1 AND usage.work_id = excluded.work_id AND usage.kind = excluded.kind`,
 			)
@@ -109,6 +121,10 @@ export class UsageStore extends CapabilityStore {
 				input.cacheReadTokens ?? 0,
 				input.imageCount ?? 0,
 				input.now ?? Date.now(),
+				input.origin ?? null,
+				input.pending
+					? null
+					: (input.cacheWriteTokens ?? (input.kind === 'image' ? 0 : null)),
 			)
 		const row = this.db
 			.prepare('SELECT * FROM usage WHERE request_key = ?')
@@ -133,6 +149,7 @@ export class UsageStore extends CapabilityStore {
 					COALESCE(SUM(input_tokens), 0) AS input_tokens,
 					COALESCE(SUM(output_tokens), 0) AS output_tokens,
 					COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+					COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
 					COALESCE(SUM(image_count), 0) AS image_count,
 					COUNT(*) AS entry_count
 				FROM usage
@@ -143,6 +160,9 @@ export class UsageStore extends CapabilityStore {
 			.all(workId) as unknown as UsageAggregateRow[]
 		return rows.map((row) => ({
 			groupKey: row.group_key,
+			cacheWriteTokens: row.cache_write_tokens,
+			totalInputTokens:
+				row.input_tokens + row.cache_read_tokens + row.cache_write_tokens,
 			inputTokens: row.input_tokens,
 			outputTokens: row.output_tokens,
 			cacheReadTokens: row.cache_read_tokens,

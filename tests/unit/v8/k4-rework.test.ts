@@ -83,6 +83,44 @@ import {
 } from '../../../packages/creator/src/domain'
 import { kernelSse, textSse } from '../../fixtures/kernel-sse'
 
+it('第二张生成期间放弃已返回的第一张，不能因此多请求一张', async () => {
+	let edits = 0
+	let decline: () => Promise<void>
+	await replayScenario(
+		async (h, p) => {
+			edits = 0
+			const assetId = req.targets[0]
+			pending(p, assetId)
+			decline = async () => {
+				const [first] = listAssetCandidates(p, workId, assetId)
+				await h.call('bibleAssets.rejectCandidate', {
+					workId,
+					assetId,
+					candidateId: first.candidateId,
+				})
+			}
+			const key = await start(h, { ...req, count: 2 })
+			await h.idle()
+			expect(edits).toBe(2)
+			expect((await h.call('crew.rework.get', key)).status).toBe('success')
+			expect(
+				listAssetCandidates(p, workId, assetId).map((c) => c.state),
+			).toEqual(['rejected', 'pending'])
+		},
+		(p, _, mode) => ({
+			imageEngine: artTransport(
+				p,
+				mode,
+				() => 'draw',
+				async () => {
+					if (++edits === 2) await decline()
+				},
+			).imageEngine,
+			offlineTurn: assistant,
+		}),
+	)
+})
+
 it('返工各角色只认实际成果；重写和重排接着做到重新发布', () =>
 	replayScenario(
 		async (h, p) => {
@@ -159,14 +197,18 @@ it('返工各角色只认实际成果；重写和重排接着做到重新发布'
 						readFileSync(join(p.root, path), 'utf8')
 					const { sceneIds } = JSON.parse(text(projectFiles.chapter(ref).path))
 					const nvs = text(projectFiles.scene(ref, sceneIds[0]))
+					const lineId = /#([0-9a-f]{4})/.exec(nvs)?.[1]
+					assert(lineId)
 					return kernelSse('art_direct', {
 						chapterId,
+						summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 						scenes: [
 							{
 								sceneId: sceneIds[0],
+								aftermath: [{ lineId, mode: 'end' }],
 								directives: [
 									{
-										atLineId: /#([0-9a-f]{4})/.exec(nvs)?.[1],
+										atLineId: lineId,
 										op: 'cg',
 										asset: 'cg-bridge',
 									},
@@ -295,6 +337,221 @@ it('重画整章：先换立绘，表情照新立绘画，剧本不动，重新�
 	)
 })
 
+it('按角色重画只派发冻结清单，镜头里的过期插画和同章待画、待修图不跟着重试', () => {
+	const base = 'rin/coat/neutral'
+	return replayScenario(
+		async (h, p) => {
+			p.store.upsertAsset({
+				workId,
+				assetId: base,
+				kind: 'character',
+				scopeId: workId,
+				scopeLevel: 'work',
+				filePath: `assets/${base}.webp`,
+				metadata: { characterId: 'rin', outfitId: 'coat', chapterId },
+			})
+			await upload(h, 'cg-bridge', 'green')
+			await scene(
+				p,
+				`@show ${base} left\n: 旅人。 #1111\n@cg cg-bridge\n: 石桥。 #2222`,
+			)
+			await scene(p, `@show ${base} right\n: 灯下。 #3333`, 'ch-2')
+			await plan(h, p, { paint: false })
+			await produce(h)
+			assert(currentPublicationId(p, workId, chapterId))
+			const shared = await h.call('workflow.publication', {
+				workId,
+				chapterId: 'ch-2',
+			})
+			expect(shared.placeholderIds).toEqual([base])
+			await plan(h, p)
+			p.store.updateAssetStatus(workId, 'cg-bridge', 'stale', {
+				bumpRevision: true,
+			})
+			pending(p, 'cg-tree')
+			pending(p, 'cg-garden')
+			p.store.updateAssetStatus(workId, 'cg-garden', 'needs_attention')
+			const others = ['cg-bridge', 'cg-tree', 'cg-garden']
+			const before = others.map((id) => p.store.getAsset(workId, id))
+			const args = {
+				...req,
+				actionKind: 'repaint' as const,
+				targets: [chapterId],
+			}
+			expect((await h.call('crew.rework.preview', args)).repaintIds).toContain(
+				'cg-bridge',
+			)
+			const scoped = { ...args, characterIds: ['rin'] }
+			expect((await h.call('crew.rework.preview', scoped)).repaintIds).toEqual([
+				base,
+			])
+			const from = h.requests.length
+			await start(h, scoped)
+			await h.idle()
+			const dispatched = h.requests.slice(from).flatMap((body) => {
+				const last = JSON.parse(body).messages.at(-1)
+				if (last.role !== 'user') return []
+				return (
+					JSON.stringify(last.content)
+						.match(/美术资产「([^」]+)」/u)
+						?.slice(1) ?? []
+				)
+			})
+			expect(dispatched).toEqual([base])
+			expect(p.store.getAsset(workId, base)?.status).toBe('drawn')
+			expect(others.map((id) => p.store.getAsset(workId, id))).toEqual(before)
+			expect(currentPublicationId(p, workId, 'ch-2')).toBe(shared.publicationId)
+		},
+		(p, _, mode) => ({
+			imageEngine: artTransport(p, mode, () => 'draw', undefined, true)
+				.imageEngine,
+			offlineTurn: (_, raw) =>
+				JSON.parse(raw).messages.at(-1).role === 'tool'
+					? textSse('完成。')
+					: kernelSse('art_paint', {
+							assetId: base,
+							kind: 'character',
+							characterId: 'rin',
+							subject: '穿外套的旅人',
+							pose: '静立',
+							mood: '平静',
+						}),
+		}),
+	)
+})
+
+it('重排写完一场后断线，重开只补遗漏的场次，再复查整章疑点', () => {
+	const second = 'abcd1234'
+	let turns = 0
+	return replayScenario(
+		async (h, p) => {
+			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
+			const file = projectFiles.chapter(ref)
+			await p.write(file, {
+				...(await p.read(file)),
+				sceneIds: [sceneId, second],
+			})
+			// 两场都实际清除旧调度；空场重交不应产生新版本。
+			await scene(p, '@hide left\n: 灯下，雨声渐远。 #aaaa')
+			await p.writeFile(
+				projectFiles.scene(ref, second),
+				'scene 门外\nsource p0001-p0001\n\n@hide right\nrin: 等等。 #aaaa\nrin: 别走。 #bbbb\nrin: 好吗？ #cccc\nrin: 求你。 #dddd\n',
+			)
+			const key = await start(h, {
+				...req,
+				actionKind: 'restage_chapter',
+				targets: [chapterId],
+			})
+			await h.idle()
+			expect(p.store.getChapter(workId, chapterId)?.revision).toBe(2)
+			const source = async (id: string) =>
+				(await p.readFile(projectFiles.scene(ref, id))).toString()
+			expect(await source(sceneId)).not.toContain('@hide')
+			expect(await source(second)).toContain('@hide right')
+			await h.restart()
+			await h.call('crew.resume', { workId })
+			await h.idle()
+			expect(await source(second)).not.toContain('@hide')
+			const result = await h.call('crew.rework.get', key)
+			expect(result, JSON.stringify(result)).toMatchObject({
+				status: 'success',
+			})
+			const requests = h.requests
+				.filter((raw) => raw.includes('# 导演（Director）'))
+				.map((raw) => JSON.stringify(JSON.parse(raw).messages.at(-1).content))
+			expect(requests).toHaveLength(4)
+			expect(requests[2]).toContain(second)
+			expect(requests[2]).not.toContain(sceneId)
+			expect(requests[3]).toContain('没有上台')
+			expect(p.store.getChapter(workId, chapterId)?.revision).toBe(3)
+		},
+		() => ({
+			offlineTurn: (n, body) => {
+				if (!body.includes('# 导演（Director）')) return assistant(n, body)
+				turns++
+				if (turns === 2) return new Response(null, { status: 401 })
+				if (turns === 4) return textSse('门外只传来声音，不必上台。')
+				return kernelSse('art_direct', {
+					chapterId,
+					summary: '门外的呼喊只闻其声。',
+					scenes: [
+						{
+							sceneId: turns === 1 ? sceneId : second,
+							replaceScene: true,
+							directives: [],
+						},
+					],
+				})
+			},
+		}),
+	)
+})
+
+it('同一导演会话上次已交齐，本次只交一场不能沿用旧回执通过', () => {
+	const other = 'abcd1234'
+	let turns = 0
+	return replayScenario(
+		async (h, p) => {
+			await h.call('workflow.applyPreset', { workId, preset: 'full_auto' })
+			const file = projectFiles.chapter(ref)
+			await p.write(file, {
+				...(await p.read(file)),
+				sceneIds: [sceneId, other],
+			})
+			await p.writeFile(
+				projectFiles.scene(ref, other),
+				'scene 门外\nsource p0001-p0001\n\n: 门外下着雨。 #bbbb\n',
+			)
+			const input = {
+				...req,
+				actionKind: 'restage_chapter' as const,
+				targets: [chapterId],
+			}
+			const first = await start(h, input)
+			await h.idle()
+			expect((await h.call('crew.rework.get', first)).status).toBe('success')
+			const second = await start(h, { ...input, reason: '改用人物近景' })
+			const [after] = (await h.idle()).entries
+			expect(after.state).toBe('needs_attention')
+			expect((await h.call('crew.rework.get', second)).status).not.toBe(
+				'success',
+			)
+			const requests = h.requests.filter((raw) =>
+				raw.includes('# 导演（Director）'),
+			)
+			const last = JSON.stringify(
+				JSON.parse(requests.at(-1) ?? '{}').messages.at(-1).content,
+			)
+			expect(last).toContain(other)
+			expect(last).not.toContain(sceneId)
+		},
+		() => ({
+			offlineTurn: (n, raw) => {
+				if (!raw.includes('# 导演（Director）')) return assistant(n, raw)
+				turns++
+				if (turns > 2) return textSse('整章排好了。')
+				return kernelSse('art_direct', {
+					chapterId,
+					summary: '庭院转入门外的雨景。',
+					scenes: (turns === 1 ? [sceneId, other] : [sceneId]).map((id) => ({
+						sceneId: id,
+						replaceScene: true,
+						directives: [{ op: 'bg', asset: 'yard/night', atLineId: '' }],
+						newAssets: [
+							{
+								kind: 'location',
+								id: 'yard/night',
+								name: '庭院',
+								description: '夜色中的庭院',
+							},
+						],
+					})),
+				})
+			},
+		}),
+	)
+})
+
 it('重排断在半路：任务留着，继续后接着做完，会话里不露给模型的指令', () => {
 	let down = true
 	return replayScenario(
@@ -333,12 +590,164 @@ it('重排断在半路：任务留着，继续后接着做完，会话里不露�
 					? textSse('完成。')
 					: kernelSse('art_direct', {
 							chapterId,
-							scenes: [{ sceneId, replaceScene: true, directives: [] }],
+							summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
+							scenes: [
+								{
+									sceneId,
+									replaceScene: true,
+									directives: [{ op: 'bg', asset: 'yard/night', atLineId: '' }],
+									newAssets: [
+										{
+											kind: 'location',
+											id: 'yard/night',
+											name: '庭院',
+											description: '夜色中的庭院',
+										},
+									],
+								},
+							],
 						})
 			},
 		}),
 	)
 })
+
+it.each([1, 2])(
+	'返工首张结果不明，后续目标仍交付；核对只补原候选，不替换正式图（每图 %i 张）',
+	async (count) => {
+		let images: string[]
+		await replayScenario(
+			async (h, p) => {
+				for (const id of ['cg-bridge', 'cg-tree']) pending(p, id)
+				const key = await start(h, {
+					...req,
+					targets: ['cg-bridge', 'cg-tree'],
+					count,
+				})
+				await h.idle()
+				const batch = await h.call('crew.rework.get', key)
+				const [first, second] = batch.targets
+				expect(first.status).toBe('failed')
+				expect(second.status).toBe('success')
+				expect(second.candidateIds).toHaveLength(count)
+				const { item } = await failure(h, first.targetId)
+				assert(item.imageDeliveryUnknown)
+				await expect(
+					h.call('crew.rework.retryFailed', {
+						...key,
+						targetIds: [first.targetId],
+					}),
+				).rejects.toThrow()
+				expect(images).toHaveLength(count + 1)
+				await h.call('crew.request.retry', {
+					workId,
+					...item.imageDeliveryUnknown,
+				})
+				await h.idle()
+				expect(images).toHaveLength(count + 2)
+				expect(images.at(-1)).toContain(first.targetId)
+				const result = await h.call('crew.rework.get', key)
+				expect(result.targets[1]).toEqual(second)
+				expect(result.targets[0].candidateIds).toHaveLength(1)
+				expect(result.status).toBe(count === 1 ? 'success' : 'partial_failure')
+				expect(
+					p.store.getAsset(workId, first.targetId)?.currentContent,
+				).toBeNull()
+				assert(item.failedAttemptId)
+				expect(getAttempt(p, workId, item.failedAttemptId).status).toBe(
+					'candidate',
+				)
+			},
+			(p, _, mode) => {
+				const t = artTransport(p, mode, () =>
+					images.length === 1 ? 'unknown' : 'draw',
+				)
+				images = t.requests
+				return { ...t, offlineTurn: assistant }
+			},
+		)
+	},
+)
+
+it.each(['current', 'before', 'queued'] as const)(
+	'已采用的共享图只补返工候选，确认前后均核对原稿（%s）',
+	async (change) => {
+		let images: string[]
+		await replayScenario(
+			async (h, p) => {
+				const assetId = req.targets[0]
+				await plan(h, p)
+				const original = await upload(h, assetId, 'navy')
+				for (const id of [chapterId, 'ch-2']) {
+					await scene(p, '@cg cg-bridge\n: 雨。 #aaaa', id)
+					p.database
+						.prepare('INSERT INTO chapter_asset_ref VALUES (?,?,?,?,?,1,?)')
+						.run(workId, id, 1, sceneId, assetId, 'cg')
+				}
+				const key = await start(h, req)
+				await h.idle()
+				const { item, binding } = await failure(h, assetId)
+				assert(item.imageDeliveryUnknown)
+				const exact = { workId, ...item.imageDeliveryUnknown }
+				const edit = p.database.prepare(
+					'UPDATE chapter SET revision=revision+1 WHERE work_id=? AND chapter_id=?',
+				)
+				const status = async () =>
+					(await h.call('crew.item', { workId, itemId: item.itemId })).status
+				expect(p.store.getAsset(workId, assetId)?.status).toBe('drawn')
+				if (change === 'before') {
+					edit.run(workId, chapterId)
+					await expect(h.call('crew.request.retry', exact)).rejects.toThrow()
+					expect(await status()).toBe('open')
+					expect(
+						p.database
+							.prepare(
+								'SELECT state,retry_approved_at FROM model_request WHERE request_key=?',
+							)
+							.get(exact.requestKey),
+					).toEqual({ state: 'unknown', retry_approved_at: null })
+					expect(images).toHaveLength(1)
+					return
+				}
+				if (change === 'queued') await h.call('crew.stop', { workId })
+				else await h.call('crew.start', { workId, autoStart: false })
+				await h.call('crew.request.retry', exact)
+				if (change === 'queued') {
+					expect(await status()).toBe('in_progress')
+					edit.run(workId, chapterId)
+					await h.call('crew.resume', { workId })
+				}
+				await h.idle()
+				const result = await h.call('crew.rework.get', key)
+				if (change === 'queued') {
+					expect(images).toHaveLength(1)
+					expect(result.status).toBe('stale')
+					expect(await status()).toBe('superseded')
+					expect(getAttempt(p, workId, binding.failedAttemptId).status).toBe(
+						'superseded',
+					)
+				} else {
+					expect(images).toHaveLength(2)
+					expect(await status()).toBe('resolved')
+					expect(result.targets[0].candidateIds).toHaveLength(1)
+					expect(p.store.getChapter(workId, 'ch-2')?.published).toBe(true)
+				}
+				expect(p.store.getAsset(workId, assetId)).toMatchObject({
+					status: 'drawn',
+					currentContent: original.currentContent,
+					revision: original.asset.revision,
+				})
+			},
+			(p, _, mode) => {
+				const t = artTransport(p, mode, () =>
+					images.length === 1 ? 'unknown' : 'draw',
+				)
+				images = t.requests
+				return { ...t, offlineTurn: assistant }
+			},
+		)
+	},
+)
 
 it('共享图真实位置、跨筛选选择、冻结去重、部分失败与只重试失败项', () =>
 	replayScenario(

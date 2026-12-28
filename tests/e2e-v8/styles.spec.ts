@@ -34,7 +34,7 @@ async function expectRingInside(button: Locator) {
 
 test('书库与画风库互切：首帧就有正确的正文和新建入口', async () => {
 	await withLibrary(async ({ page }) => {
-		const library = '接上模型，制作组就能开工'
+		const library = '先选一本要改编的书'
 		const empty = '建立自己的画风库'
 		const named = '清晨水彩'
 		await expect(page.getByRole('heading', { name: library })).toBeVisible()
@@ -282,20 +282,78 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 				await expect(trial).toContainText('heroine.png')
 			}
 			await shot('style-trial-draft')
-			await tab('立绘')
+			await trial.getByRole('tab', { name: '场景' }).press('ArrowLeft')
+			await expect(trial.getByRole('tab', { name: '立绘' })).toBeFocused()
+			const requests = controls.imageRequests
+			await page.getByLabel('排除要求').fill('光晕')
+			await button('添加要求').click()
+			await expect(trial.getByRole('status')).toContainText('请先保存描述')
+			await expect(button('生成试画')).toBeDisabled()
+			await expect(fromImage).toBeDisabled()
+			await button('保存描述').click()
+			await expect(button('生成试画')).toBeEnabled()
+			expect((await read()).negativePrompts).toEqual(['粗黑轮廓', '光晕'])
+			await technique.fill('淡蓝线条，保留纸张留白。')
+			await expect(trial.getByRole('status')).toContainText('请先保存描述')
+			await expect(button('生成试画')).toBeDisabled()
+			await expect(button('AI 润色')).toBeDisabled()
+			await expect(fromImage).toBeDisabled()
+			await shot('style-trial-unsaved')
+			await button('保存描述').click()
+			await expect(button('生成试画')).toBeEnabled()
+			expect((await read()).generatedDescription).toContain('保留纸张留白')
+			expect(controls.imageRequests).toBe(requests)
 			await button('AI 润色').click()
 			await expect(prompt).not.toHaveValue('少女提灯走来')
 			expect((await read()).trials).toHaveLength(0)
 			const accepted = await samples()
 			const imagesBefore = controls.imageRequests
 			controls.loseImage = true
-			await button('生成试画').click()
 			const confirm = page.getByRole('dialog')
+			// 同一轮事件内改参考图，保证改动先于本地服务的中断回执。
+			await button('生成试画').evaluate((trigger: HTMLButtonElement) => {
+				trigger.click()
+				const clear = document.querySelector<HTMLButtonElement>(
+					'[aria-label="清除人物参考"]',
+				)
+				if (!clear) throw new Error('找不到清除人物参考按钮')
+				clear.click()
+			})
+			await expect(button('AI 想一张')).toBeEnabled()
+			await expect(confirm).toHaveCount(0)
+			expect(controls.imageRequests).toBe(imagesBefore + 1)
+			await upload.setInputFiles(await file('heroine'))
+			await button('生成试画').evaluate((trigger: HTMLButtonElement) => {
+				trigger.click()
+				const field = document.querySelector<HTMLTextAreaElement>(
+					'textarea[aria-label="画法"]',
+				)
+				if (!field) throw new Error('找不到画法输入框')
+				field.setRangeText('蓝色', 0, 0)
+				field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+			})
+			await expect(button('保存描述')).toBeEnabled()
+			await expect(confirm).toHaveCount(0)
+			await expect(button('生成试画')).toBeDisabled()
+			await technique.fill('淡蓝线条，保留纸张留白。')
+			await button('生成试画').click()
+			await expect(confirm).toBeVisible()
+			await callCreator(page, 'styleLibrary.setReferenceMode', {
+				styleId: ready.id,
+				mode: 'samples',
+			})
+			await expect(confirm).toHaveCount(0)
+			await tab('原始参考图')
+			await expect(
+				page.getByRole('tab', { name: '原始参考图' }),
+			).toHaveAttribute('aria-selected', 'true')
+			await button('生成试画').click()
 			await expect(confirm).toBeVisible()
 			expect(controls.imageRequests).toBe(imagesBefore + 1)
 			await shot('trial-interrupted')
 			await confirm.getByRole('button', { name: '取消' }).click()
 			await expect(confirm).toHaveCount(0)
+			await expect(button('生成试画')).toBeFocused()
 			expect((await read()).trials).toHaveLength(0)
 			controls.loseImage = false
 			await button('生成试画').click()
@@ -315,6 +373,11 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 			await expect(button('删除试画')).toBeVisible()
 			await expectFrame(page.getByAltText('试画结果'), 180, 240)
 			await shot('style-trial')
+			await button('试画结果').press('Enter')
+			await expect(confirm.getByRole('img', { name: '试画结果' })).toBeVisible()
+			await page.keyboard.press('Escape')
+			await expect(confirm).toHaveCount(0)
+			await expect(button('试画结果')).toBeFocused()
 			await button('删除试画').click()
 			await expect.poll(async () => (await read()).trials.length).toBe(0)
 			const firstDetail = page.url()
@@ -369,6 +432,18 @@ test('C11-13 / B14 / R614–616 · 原图分类、暂停、失败重试、确认
 				expect(top).toBeGreaterThan(bottom)
 			}
 			await shot('styles')
+			const longName = 'WatercolorStudy'.repeat(4)
+			await callCreator(page, 'styleLibrary.rename', {
+				styleId: ready.id,
+				name: longName,
+			})
+			await catalog.getByRole('heading', { name: longName }).click()
+			const heading = page.getByRole('heading', { name: longName })
+			await expect(heading).toBeInViewport({ ratio: 1 })
+			await expect(button('重命名')).toBeInViewport({ ratio: 1 })
+			expect(
+				await heading.evaluate((el) => el.scrollWidth <= el.clientWidth),
+			).toBe(true)
 		})
 	})
 })

@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { expect, it, vi } from 'vitest'
@@ -59,7 +59,6 @@ async function setup() {
 		async [Symbol.asyncDispose]() {
 			await runtime.shutdown()
 			vi.unstubAllEnvs()
-			await rm(root, { recursive: true, force: true })
 		},
 	}
 }
@@ -126,7 +125,10 @@ it('F5 · 写提示词实传人物图与描述，不拿画风原图顶替；坏�
 	await config.update({
 		models: { visual: { ...connection, inheritFast: false } },
 	})
-	const { id: styleId } = await call('styleLibrary.create', { name: '雨巷' })
+	const { id: styleId } = await call('styleLibrary.create', {
+		name: '雨巷',
+		negativePrompts: ['粗黑轮廓', '光晕'],
+	})
 	await call('styleLibrary.uploadReference', {
 		styleId,
 		fileName: 'style.png',
@@ -162,6 +164,8 @@ it('F5 · 写提示词实传人物图与描述，不拿画风原图顶替；坏�
 	expect(reply.prompt).not.toBe('')
 	expect(requests[0].tools).toEqual(['submit_trial_prompt'])
 	expect(requests[0].text).toContain(input.characterDescription)
+	expect(requests[0].text).toContain('画面排除要求：粗黑轮廓；光晕')
+	expect(requests[0].text.match(/粗黑轮廓/g)).toHaveLength(1)
 	const user = requests[0].body.messages?.find((m) => m.role === 'user')
 	expect(user?.content).toEqual([
 		expect.objectContaining({ type: 'text' }),

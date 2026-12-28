@@ -60,7 +60,7 @@ export function SessionsProvider({
 	const toast = useToast()
 	const go = useNavigate()
 	const open = useCallback(
-		({ citations, ...target }: Target) => {
+		({ citations, authority, stageFrame, ...target }: Target) => {
 			if (target.item) {
 				target.sessionId ??= target.item.sessionId
 				if (!target.sessionId) {
@@ -70,11 +70,14 @@ export function SessionsProvider({
 				}
 			}
 			// 对外只保留目的地，返回来源页时不会重放已消费的选区动作。
-			const writing = citations?.length
-				? appendCitations(target, citations, (cause) =>
-						toast(humanizeError(cause).message),
-					)
-				: undefined
+			const writing =
+				citations?.length || authority || stageFrame
+					? appendCitations(
+							{ ...target, authority, stageFrame },
+							citations ?? [],
+							toast,
+						)
+					: undefined
 			setRequest((from) => ({ target, writing, max: from?.max ?? false }))
 		},
 		[toast, go],

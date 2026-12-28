@@ -53,10 +53,12 @@ describe('M5 package contract', () => {
 
 	it('separates unreadable package versions from corrupt same-format data', () => {
 		expect(packageFormatVersion).toBe(1)
-		expect(packageReaderVersion).toBe(1)
+		expect(packageVersionStatus(1, 2)).toBe('current')
 		expect(packageVersionStatus(1, 1)).toBe('current')
 		expect(packageVersionStatus(2, 1)).toBe('unsupported_format')
-		expect(packageVersionStatus(1, 2)).toBe('unsupported_reader')
+		expect(packageVersionStatus(1, packageReaderVersion + 1)).toBe(
+			'unsupported_reader',
+		)
 		expect(packageVersionStatus(1, '1')).toBe('invalid_version')
 		expect(packageVersionStatus(0)).toBe('invalid_version')
 		expect(
@@ -66,6 +68,25 @@ describe('M5 package contract', () => {
 				minReaderVersion: 1,
 			}),
 		).toBe(false)
+	})
+
+	it('stores only content-addressed work music, never arbitrary audio paths', () => {
+		const root = `volumes/vol_1/works/${work.workId}/assets/music`
+		const hash = 'a'.repeat(64)
+		for (const extension of ['mp3', 'wav', 'ogg'])
+			expect(packageEntry(`${root}/${hash}.${extension}`)).toEqual({
+				kind: 'content',
+				compression: 'store',
+			})
+		for (const path of [
+			`assets/music/${hash}.wav`,
+			`volumes/vol_1/assets/music/${hash}.wav`,
+			`${root}/file.mp3`,
+			`${root}/${hash}.webp`,
+			`${root}/../${hash}.ogg`,
+			`${root}/extra/${hash}.wav`,
+		])
+			expect(packageEntry(path)).toBeUndefined()
 	})
 
 	it('defines a first stored MIME marker, stored WebP, and deflated text', () => {

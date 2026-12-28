@@ -4,6 +4,7 @@ import { projectFiles } from '@novelive/format/model'
 import { parseScript } from '@novelive/format/script'
 import type { CommandInput, CommandOutput } from '../contract'
 import type { CrewRoleDto } from '../contract/refs'
+import type { UsageOrigin } from '../contract/usage'
 import { aggregateUsage, sampleDirectory, sampleWorkId } from '../domain/usage'
 import { isFsError } from '../fs-error'
 import {
@@ -13,6 +14,7 @@ import {
 	readInstallations,
 } from '../project'
 import type { UsagePhase } from './context.js'
+import { styleUsage } from './style'
 
 const ROLE_TO_PHASE: Record<string, UsagePhase> = {
 	producer: 'chat',
@@ -55,6 +57,7 @@ export async function listUsage(
 		if (exists)
 			result.records.push(...(await projectUsage(directory, filter)).records)
 	}
+	if (!filter?.workId) await styleUsage(dataDir, result.records, filter)
 	const directories = new Set<string>()
 	// 绑定文件第二行是作品名：只有第一行是工程目录；整文件内容当路径
 	// 会把标题折进路径，真实工程全被误报 moved。标题行同时是
@@ -163,6 +166,8 @@ async function projectUsage(directory: string, filter?: UsageFilter) {
 						inputTokens: Number(row.input_tokens),
 						outputTokens: Number(row.output_tokens),
 						cacheReadTokens: Number(row.cache_read_tokens),
+						cacheWriteTokens: row.cache_write_tokens as number | null,
+						origin: row.origin as UsageOrigin | null,
 						...(row.settled === 0 ? { unreported: true as const } : {}),
 					},
 				})

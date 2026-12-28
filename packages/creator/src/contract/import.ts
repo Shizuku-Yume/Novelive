@@ -38,6 +38,26 @@ export const importFailureSchema = obj({
 const text = str({ minLength: 1 })
 const encoding = oneOf(encodings)
 const start = int({ minimum: 0 })
+export const pictureRangeSchema = obj({ min: start, max: start })
+
+// 每卷共用定调与首批造型。切换预设只需重组本地估算，不重新读原文。
+export const setupPictures = { min: 3, max: 6 }
+export function plannedPictureRange(
+	full: Static<typeof pictureRangeSchema>,
+	steps: readonly { stepId: string; enabled: boolean }[] | undefined,
+) {
+	const setup =
+		steps?.find((s) => s.stepId === 'first_chapter_visual')?.enabled !== false
+	const chapters =
+		steps?.find((s) => s.stepId === 'chapter_paint')?.enabled !== false
+	if (setup && chapters) return full
+	if (chapters)
+		return {
+			min: full.min - setupPictures.min,
+			max: full.max - setupPictures.max,
+		}
+	return setup ? setupPictures : { min: 0, max: 0 }
+}
 
 export const workVolumeLinkSchema = obj({
 	seriesId: entityId,
@@ -261,6 +281,7 @@ export const importCommands = {
 			obj({
 				status: lit('ready'),
 				parseRef,
+				pictures: pictureRangeSchema,
 				...inspectionFields,
 				files: arr(obj({ ...inspectionFields, sourcePath: text })),
 				volumes: arr(obj({ title: text, chapters: arr(text) })),

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type NavigateFunction, useNavigate } from 'react-router-dom'
 import { display } from '../../format/display'
+import { humanizeError, placeholderIssue } from '../../format/errors'
 import { ActionCard, Button, Collapse } from '../../kit'
 import { type Target, useSessions } from './host'
 import s from './Sessions.module.css'
@@ -99,14 +100,14 @@ export function ReviewNotes({
 export function ItemCard({
 	item,
 	attached,
+	unknownImage,
 	resumeText,
-	resumeWork,
 	busy,
 }: {
 	item: CrewItem
 	attached?: boolean
+	unknownImage?: boolean
 	resumeText?: () => void
-	resumeWork?: () => void
 	busy?: boolean
 }) {
 	const { t } = useTranslation('sessions')
@@ -120,10 +121,10 @@ export function ItemCard({
 		openItemAction(go, item)
 	}
 	if (attached && sourceKind === 'review_recovery') return null
-	const resume = resumeText ?? resumeWork
-	const action = resume ? (
-		<Button variant="primary" disabled={busy} onClick={resume}>
-			{resumeText ? t('继续这次工作') : t('继续制作', { ns: 'studio' })}
+	const issue = attached ? undefined : placeholderIssue(item)
+	const action = resumeText ? (
+		<Button variant="primary" disabled={busy} onClick={resumeText}>
+			{t('继续这次工作')}
 		</Button>
 	) : (
 		<>
@@ -146,12 +147,14 @@ export function ItemCard({
 				action
 			) : (
 				<ActionCard
-					title={display(item.reason, t('需要处理'))}
+					title={issue?.message ?? display(item.reason, t('需要处理'))}
 					summary={
 						<div className={s.decisionActions}>
 							{resumeText
 								? t('只补中断的回复，已完成的内容会保留。')
-								: display(item.impact)}
+								: unknownImage || item.imageDeliveryUnknown
+									? humanizeError('image_delivery_unknown').message
+									: (issue?.hint ?? display(item.impact))}
 							{action}
 						</div>
 					}

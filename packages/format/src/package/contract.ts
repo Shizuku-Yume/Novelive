@@ -2,7 +2,7 @@ import { compile, int, obj, type Static } from '@earendil-works/pi-schema'
 import { entityId, formatVersion, sceneId, workId } from '../model/metadata'
 
 export const packageFormatVersion = formatVersion
-export const packageReaderVersion = 1
+export const packageReaderVersion = 3
 export const packageMimetype = {
 	path: 'mimetype',
 	index: 0,
@@ -90,6 +90,7 @@ function scopedContent(parts: string[]) {
 	const relative = file.join('/')
 	if (folder === 'bible') return relative.endsWith('.json')
 	if (folder !== 'assets') return false
+	if (file[0] === 'music') return false
 	// `assets/style/local/` 是创作者上传的原图，绝不导出（W6）：样本与描述
 	// 仍在 `assets/style/` 与 `bible/style.json` 里，导入后的工程没有原图
 	// 也能继续出图。这里同时拒收，导入端拿到含 local/ 的篡改包也会拒绝。
@@ -115,6 +116,8 @@ function projectContent(parts: string[]) {
 			scopedContent(parts.slice(2))
 		)
 	if (!validWork(workId)) return false
+	if (chapterFolder === 'assets' && chapterId === 'music')
+		return parts.length === 7 && /^[a-f0-9]{64}\.(?:wav|mp3|ogg)$/.test(leaf)
 	if (chapterFolder !== 'chapters')
 		return (
 			(parts.length === 5 && chapterFolder === 'work.json') ||
@@ -207,7 +210,7 @@ export function packageEntry(path: string): PackageEntry | undefined {
 		return
 	return {
 		kind: isSource ? 'source' : 'content',
-		compression: path.endsWith('.webp') ? 'store' : 'deflate',
+		compression: /\.(?:webp|wav|mp3|ogg)$/.test(path) ? 'store' : 'deflate',
 	}
 }
 

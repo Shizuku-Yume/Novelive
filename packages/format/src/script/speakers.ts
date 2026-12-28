@@ -1,4 +1,27 @@
-import type { Scene } from './schema'
+import type { Scene, TextLine } from './schema'
+
+// 旧阅读器把整段 as 当显示名，也能看见称呼和位置。只有完整分隔符表示声源。
+export function readNameplate(name: string) {
+	const explicit = /^(.+) · 〔([^〔〕]+)〕$/.exec(name)
+	if (explicit)
+		return { alias: explicit[1], voiceSource: { source: explicit[2] } }
+	const implicit = /^〔([^〔〕]+)〕 · (.+)$/.exec(name)
+	if (implicit)
+		return { voiceSource: { source: implicit[1], fallback: implicit[2] } }
+	return { alias: name }
+}
+
+export function nameplate(
+	{ alias, voiceSource }: Pick<TextLine, 'alias' | 'voiceSource'>,
+	name?: string,
+) {
+	if (!voiceSource) return alias ?? name
+	const position = `〔${voiceSource.source}〕`
+	// 只有写回剧本时才用前置方位区分别名；播放时始终先读人名。
+	return alias || name
+		? `${alias ?? name} · ${position}`
+		: `${position} · ${voiceSource.fallback}`
+}
 
 /**
  * 补上剧本里出场、但设定集没有收录的路人：先用剧本写的显示名，再用 nameOf，

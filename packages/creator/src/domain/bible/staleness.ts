@@ -125,7 +125,7 @@ async function loadRegistryDepictsFallback(
 	return map
 }
 
-export async function propagateVisualStaleness(
+export async function prepareVisualStaleness(
 	project: DomainProject,
 	input: {
 		workId: string
@@ -134,9 +134,9 @@ export async function propagateVisualStaleness(
 		after: VisualBibleSnapshot
 		signal?: AbortSignal
 	},
-): Promise<string[]> {
+): Promise<() => string[]> {
 	const prefixes = computeStalePrefixes(input.before, input.after)
-	if (prefixes.length === 0) return []
+	if (prefixes.length === 0) return () => []
 
 	const assets = project.store.listAssets(input.workId)
 	const hasCgWithoutDepicts = assets.some(
@@ -149,27 +149,29 @@ export async function propagateVisualStaleness(
 			: undefined
 
 	input.signal?.throwIfAborted()
-	const staleAssetIds: string[] = []
-	for (const asset of assets) {
-		if (asset.status !== 'drawn') continue
-		let isStale = false
-		if (asset.kind === 'character' || asset.kind === 'expression') {
-			isStale = matchesStalePrefix(asset.assetId, 'character', prefixes)
-		} else if (asset.kind === 'location' || asset.kind === 'variant') {
-			isStale = matchesStalePrefix(asset.assetId, 'location', prefixes)
-		} else if (asset.kind === 'cg') {
-			const depicts = asset.depicts ?? fallbackDepicts?.get(asset.assetId)
-			if (depicts) {
-				isStale = depictsStale(depicts, prefixes)
+	return () => {
+		const staleAssetIds: string[] = []
+		for (const asset of project.store.listAssets(input.workId)) {
+			if (asset.status !== 'drawn') continue
+			let isStale = false
+			if (asset.kind === 'character' || asset.kind === 'expression') {
+				isStale = matchesStalePrefix(asset.assetId, 'character', prefixes)
+			} else if (asset.kind === 'location' || asset.kind === 'variant') {
+				isStale = matchesStalePrefix(asset.assetId, 'location', prefixes)
+			} else if (asset.kind === 'cg') {
+				const depicts = asset.depicts ?? fallbackDepicts?.get(asset.assetId)
+				if (depicts) {
+					isStale = depictsStale(depicts, prefixes)
+				}
+			}
+			if (isStale) {
+				input.signal?.throwIfAborted()
+				project.store.updateAssetStatus(input.workId, asset.assetId, 'stale', {
+					bumpRevision: true,
+				})
+				staleAssetIds.push(asset.assetId)
 			}
 		}
-		if (isStale) {
-			input.signal?.throwIfAborted()
-			project.store.updateAssetStatus(input.workId, asset.assetId, 'stale', {
-				bumpRevision: true,
-			})
-			staleAssetIds.push(asset.assetId)
-		}
+		return staleAssetIds
 	}
-	return staleAssetIds
 }

@@ -51,13 +51,56 @@ it('表情以基准的轮廓为准：画外杂线清掉，稍微画小画偏放�
 		issue: expect.stringContaining('对不上'),
 		usable: false,
 	})
+	// 裤子连背景一起被抠掉：用基准补回来，不重画。
+	const legless = await check(
+		await figure(
+			[60, 40, 80, 60],
+			[30, 100, 140, 120],
+			[30, 220, 30, 80],
+			[140, 220, 30, 80],
+		),
+		person,
+	)
+	if (!legless.ok) throw new Error(legless.issue)
+	expect(await alpha(legless.png)).toBe(await alpha(person))
 	// 轮廓鼓出来一圈：先要求重画，次数用完还能用。
 	expect(
 		await check(
-			await figure([60, 40, 80, 60], [30, 100, 140, 200], [170, 180, 28, 120]),
+			await figure(
+				[60, 40, 80, 60],
+				[30, 100, 140, 200],
+				[0, 40, 60, 40],
+				[140, 40, 60, 40],
+			),
 			person,
 		),
 	).toMatchObject({ ok: false, usable: true })
+})
+
+it('姿势差分保留抬起的手，不把原来垂下的手补回来；普通换脸仍锁定轮廓', async () => {
+	const body = [65, 40, 70, 260] as const
+	const base = await figure([...body], [135, 140, 15, 90])
+	const raised = await figure([...body], [135, 120, 45, 20])
+	const face = await check(raised, base)
+	const pose = await runDeterministicImageChecks(raised, size, {
+		transparent: true,
+		base,
+		poseVariant: true,
+	})
+	for (const [result, expected] of [
+		[pose, [255, 0]],
+		[face, [0, 255]],
+	] as const) {
+		if (!result.ok) throw new Error(result.issue)
+		const alpha = await sharp(result.png)
+			.extractChannel('alpha')
+			.raw()
+			.toBuffer()
+		expect([
+			alpha[130 * size.width + 160],
+			alpha[200 * size.width + 140],
+		]).toEqual(expected)
+	}
 })
 
 it('腿平切在半空的立绘落到底边；带脚的全身像原样保留', async () => {

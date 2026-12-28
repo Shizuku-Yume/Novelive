@@ -140,7 +140,20 @@ function validateHierarchy(
 			if (!Number.isSafeInteger(work.version) || work.version < 1)
 				throw corrupt(workPath, 'invalid released work version')
 			workIds.add(workId)
-			workPaths.add(posix.dirname(workPath))
+			const root = posix.dirname(workPath)
+			workPaths.add(root)
+			const trackIds = new Set<string>()
+			for (const track of work.music ?? []) {
+				const path = `${root}/assets/music/${track.contentId}.${track.extension}`
+				if (
+					work.minReaderVersion < 3 ||
+					trackIds.has(track.id) ||
+					entries.get(path)?.uncompressedSize !== track.bytes
+				)
+					throw corrupt(workPath, 'invalid or missing music track')
+				trackIds.add(track.id)
+				expected.add(path)
+			}
 			works.push({ volumeId, work })
 			for (const chapterId of work.chapterIds) {
 				const ref = { volumeId, workId, chapterId }
@@ -158,13 +171,14 @@ function validateHierarchy(
 	}
 	if (!works.length) throw corrupt('series.json', 'package contains no works')
 	for (const path of entries.keys()) {
-		const [root, volumeId, folder, workId, leaf] = path.split('/')
+		const [root, volumeId, folder, workId, leaf, kind] = path.split('/')
 		if (
 			root === 'volumes' &&
 			(!volumes.has(volumeId) ||
 				(folder === 'works' &&
 					!workPaths.has(`volumes/${volumeId}/works/${workId}`)) ||
 				((leaf === 'chapters' ||
+					(leaf === 'assets' && kind === 'music') ||
 					folder === 'volume.json' ||
 					leaf === 'work.json') &&
 					!expected.has(path)))

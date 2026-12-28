@@ -23,7 +23,6 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 			const secondAnswer = '接续完成，提灯仍是同一件道具。'
 			const count = {
 				delegate: 0,
-				read: 0,
 				child: 0,
 				write: 0,
 				auto: 0,
@@ -65,18 +64,13 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 						if (mode === 'switch') expect(payload.model).toBe('备用文字')
 						reply = textSse(secondAnswer)
 					} else if (current?.includes(childTask)) {
-						if (!results.length) {
-							count.read++
-							expect(tools).toContain('source_read')
-							reply = kernelSse('source_read', {
-								chapterId: 'ch0001',
-								offset: 0,
-								limit: 50,
-							})
-						} else {
-							count.child++
-							reply = textSse(evidence)
-						}
+						expect(results).toHaveLength(0)
+						expect(tools).toContain('source_read')
+						expect(current).toContain('[p0001]')
+						expect(current).toContain('爱丽丝提着灯')
+						expect(current).toContain('已读至章末')
+						count.child++
+						reply = textSse(evidence)
 					} else if (current?.includes(firstPrompt)) {
 						if (!results.length) {
 							count.delegate++
@@ -189,7 +183,6 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 					).toHaveCount(1)
 					expect(count).toEqual({
 						delegate: 1,
-						read: 1,
 						child: 1,
 						write: 1,
 						auto: 2,
@@ -207,7 +200,7 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 					})
 					const file = join(projectDir, projectFiles.skeleton(volumeId).path)
 					expect(JSON.parse(await readFile(file, 'utf8')).overview).toBe(saved)
-					expect(new Set(requestKeys).size).toBe(6)
+					expect(new Set(requestKeys).size).toBe(5)
 					await expect(timeline).not.toContainText('未完成的回复')
 					expect(unexpected).toEqual([])
 					await shot('continue-work-auto-recovered')
@@ -266,7 +259,6 @@ for (const mode of ['auto', 'manual', 'switch'] as const)
 				await expect(action).toHaveCount(0)
 				expect(count).toEqual({
 					delegate: 0,
-					read: 0,
 					child: 0,
 					write: 0,
 					auto: 0,

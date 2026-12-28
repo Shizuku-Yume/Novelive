@@ -1,6 +1,6 @@
 import { sanitizeCardText } from '../../../agent-runtime'
-import type { AssetKind } from '../../../domain/project'
-import type { AssetPoolTaskKind } from './types'
+import type { AssetKind, AssetRecord } from '../../../domain/project'
+import type { AssetPoolTask, AssetPoolTaskKind } from './types'
 
 const RAW_ERROR_CODE_RE =
 	/\b(?:ENOENT|EACCES|EPERM|EISDIR|EEXIST|ECONN\w+|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_\w+|E_[A-Z0-9_]+|W_[A-Z0-9_]+|SQLITE_\w+|TypeError|ReferenceError|SyntaxError|RangeError)\b/
@@ -8,6 +8,49 @@ const RAW_ERROR_CODE_RE =
 const CJK_CHAR_RE = /[぀-ヿ㐀-䶿一-鿿豈-﫿]/u
 
 export const DEFAULT_MAX_RETRIES = 2
+
+// 每批、每个准备步骤各自持有。只合并同一轮同时发起的读取；不跨 I/O
+// 留存设定，排队中的表情、返修或下一批会重新看到创作者的修改。
+export function readExpressionInput<T>(
+	reads: Map<string, Promise<T>> | undefined,
+	task: AssetPoolTask,
+	base: AssetRecord | undefined,
+	read: () => Promise<T>,
+	styleId?: string,
+) {
+	if (
+		!reads ||
+		toDbAssetKind(task.kind) !== 'expression' ||
+		base?.kind !== 'character' ||
+		base.status !== 'drawn' ||
+		!base.currentContent
+	)
+		return read()
+	const [character, outfit, face] = task.assetId.split('/')
+	const owner =
+		task.characterId ??
+		task.metadata?.characterId ??
+		(task.depicts?.characters?.length === 1
+			? task.depicts.characters[0]
+			: undefined)
+	const look = `${character}/${outfit}`
+	if (
+		!face ||
+		owner !== character ||
+		(base.assetId !== look && base.assetId !== `${look}/neutral`) ||
+		(base.metadata.characterId ?? character) !== character ||
+		(base.metadata.outfitId ?? outfit) !== outfit ||
+		(task.metadata?.outfitId ?? outfit) !== outfit
+	)
+		return read()
+	const key = `${base.assetId}:${base.revision}:${base.currentContent.contentId}:${styleId ?? ''}`
+	const pending = reads.get(key)
+	if (pending) return pending
+	const result = read()
+	reads.set(key, result)
+	queueMicrotask(() => reads.delete(key))
+	return result
+}
 
 export function toDbAssetKind(kind: AssetPoolTaskKind): AssetKind {
 	switch (kind) {

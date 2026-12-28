@@ -58,6 +58,12 @@
 	}
 }
 
+@media (min-width: 1400px) and (max-width: 1679px) {
+	.grid:has(> :nth-child(6):last-child) .card {
+		padding-inline: var(--space-3);
+	}
+}
+
 .label {
 	overflow: hidden;
 	font-size: var(--text-13);

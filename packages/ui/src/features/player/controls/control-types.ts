@@ -1,8 +1,9 @@
 import type { Publication } from '@novelive/creator/contract'
 import type { CompiledScene } from '@novelive/format/script'
 import type { SentenceRef } from '@novelive/player/contract'
+import type { ReactNode } from 'react'
+import type { PlayerControlsController } from '../../playback'
 import type { PlaybackProject } from '../PlayActions'
-import type { PlayerControlsController } from './controller'
 import type { ProgressControlsProps } from './ProgressPanel'
 
 export interface ControlChapter {
@@ -18,12 +19,14 @@ export type ControlScreen =
 	| 'menu'
 	| 'layers'
 	| 'settings'
+	| 'title'
 	| 'chapters'
 	| 'save'
 	| 'history'
 	| null
 
 export interface PlayerControlsProps extends ProgressControlsProps {
+	readOnly?: boolean
 	controller?: PlayerControlsController
 	surface: HTMLElement | null
 	chapters: ControlChapter[]
@@ -34,11 +37,12 @@ export interface PlayerControlsProps extends ProgressControlsProps {
 	}
 	currentSceneId?: string
 	onChapter(target: string | SentenceRef): void
-	onLibrary?: () => void
+	onLibrary(): void
 	/** PLY-1：手动挑对目录后提供「记住这个位置」（library.relocate）。 */
 	onRelocate?: () => void
 	relocating?: boolean
 	onEditor(position: SentenceRef): void
+	onDraftEnd?: () => void
 	project?: PlaybackProject
 	waiting?: ControlChapter
 	awaitingClick: boolean
@@ -49,7 +53,9 @@ export interface PlayerControlsProps extends ProgressControlsProps {
 	ended?: boolean
 	reread?: boolean
 	nextChapter?: ControlChapter
-	onReplayChapter?: () => void
+	complete: boolean
+	storyLink?: ReactNode
+	onReplay(): void
 	onOverlayChange?: (active: boolean) => void
 	onCloseProducer?: () => void
 }

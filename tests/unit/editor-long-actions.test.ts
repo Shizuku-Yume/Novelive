@@ -305,10 +305,7 @@ test('regenerateImage count semantics: 1 replaces directly, N persists a pending
 			run.editor,
 			{
 				rewriteScene: async () => parseScript(rewritten).scenes[0],
-				redraw: async (_asset, target) => {
-					await run.project.writeFile(target.path, png)
-					return { status: 'drawn' }
-				},
+				redraw: (_asset, target) => target.save(png),
 				redo: vi.fn(),
 			},
 		)

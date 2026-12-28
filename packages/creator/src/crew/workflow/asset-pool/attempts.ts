@@ -8,9 +8,13 @@ import {
 	failAttempt,
 	getAssetCandidate,
 	getAttempt,
+	listAssetCandidates,
 	transition,
 } from '../../../domain/assets'
-import { ExecutionStore } from '../../../domain/execution'
+import {
+	ExecutionStore,
+	imageDeliveryCheckpoint,
+} from '../../../domain/execution'
 import type { SessionRecord } from '../../../domain/project'
 import { referencedChapters } from '../../../domain/publication'
 import { chainInput } from '../../../domain/script'
@@ -86,9 +90,75 @@ export async function executeAssetTask(
 	const { project, workId, groupId, options } = context
 	const { assetId } = source
 	const task = { ...source }
-	const retry = source.requestedAttemptId
-		? getAttempt(project, workId, source.requestedAttemptId)
+	// 同一制作任务的后章也可能用到前章尚未下载完的图。只认该任务及其接续链，
+	// 不借用手动会话的结果；拒绝和漏审候选仍只从直接前驱的原章接续。
+	let rejected = false
+	if (!task.requestedAttemptId && options.executionId) {
+		const prior = project.database
+			.prepare(`SELECT a.attempt_id,r.state FROM task_execution n
+			JOIN task_execution owner ON owner.work_id=n.work_id AND owner.task_id=n.task_id AND owner.task_kind=n.task_kind
+			JOIN asset_attempt a ON a.execution_id=owner.execution_id AND a.work_id=n.work_id
+			JOIN model_request r ON r.request_key=a.request_key AND r.target_id=a.asset_id
+			WHERE n.execution_id=? AND n.work_id=? AND a.asset_id=?
+			AND a.status IN ('painting','interrupted','failed','inspecting') AND r.retry_approved_at IS NULL
+			AND ((r.result_ref='local-image-delivery' AND (owner.execution_id=n.execution_id OR owner.status='resumed'))
+				OR (owner.execution_id=n.resumes_execution_id AND a.chapter_id IS ? AND (
+					(r.state='delivered' AND EXISTS (SELECT 1 FROM asset_candidate c WHERE c.candidate_id=a.candidate_id AND c.state='pending'))
+					OR (r.state='rejected' AND a.status='failed'))))
+			AND NOT EXISTS(SELECT 1 FROM asset_attempt later WHERE later.work_id=a.work_id AND later.asset_id=a.asset_id AND later.rowid>a.rowid)`)
+			.get(options.executionId, workId, assetId, task.chapterId ?? null)
+		if (prior) {
+			rejected = prior.state === 'rejected'
+			task.requestedAttemptId = String(prior.attempt_id)
+		}
+	}
+	let retry = task.requestedAttemptId
+		? getAttempt(project, workId, task.requestedAttemptId)
 		: undefined
+	if (retry && !attemptIsCurrent(project, retry)) {
+		// 已拒绝的请求没有付费结果；若依据已变化，按当前稿绘制，不接续旧请求。
+		if (rejected) {
+			retry = undefined
+			task.requestedAttemptId = undefined
+		} else
+			return {
+				assetId,
+				kind: task.kind,
+				status: 'needs_attention',
+				attempts: 0,
+				needsAttention: true,
+				lastFeedback: '画面依据已变更，原结果已保留，请核对后再画。',
+			}
+	}
+	// 等到实际领到槽位再看通道，前一张可能刚用完额度。未发不建尝试，已有候选和本地下载继续交付。
+	const pause = await options.readImagePause?.()
+	if (pause) {
+		const local =
+			retry?.requestKey &&
+			imageDeliveryCheckpoint(
+				project,
+				workId,
+				assetId,
+				retry.input.assetRevision ?? 0,
+				retry.requestKey,
+			)?.available
+		const pending = retry
+			? retry.candidateId &&
+				getAssetCandidate(project, retry.candidateId)?.state === 'pending'
+			: listAssetCandidates(project, workId, assetId).some(
+					(c) => c.state === 'pending',
+				)
+		if (!local && !pending)
+			return {
+				assetId,
+				kind: task.kind,
+				status: 'needs_attention',
+				attempts: 0,
+				needsAttention: true,
+				imagePause: true,
+				lastFeedback: pause,
+			}
+	}
 	const frozen = retry?.input ?? freeze(context, task, assetLabel)
 	const controller = new AbortController()
 	const signal = context.signal
@@ -185,7 +255,10 @@ export async function executeAssetTask(
 				paint({ ...input, retryFeedback: retryFeedback || undefined }),
 			)
 			if (!result.ok) unknown = Boolean(result.requestUncertain)
-			if (result.ok && result.versionId) {
+			if (
+				result.versionId &&
+				(result.ok || a.input.usage === 'choose_outfit')
+			) {
 				const candidate = getAssetCandidate(project, result.versionId)
 				if (
 					candidate &&
@@ -259,7 +332,7 @@ export async function executeAssetTask(
 			hooks,
 		)
 		if (result.status === 'needs_attention' && alreadyDrawn())
-			result = { ...result, ...drawn }
+			result = { ...result, ...drawn, imagePause: undefined }
 	} catch (error) {
 		if (current && !context.signal?.aborted && alreadyDrawn()) result = drawn
 		else if (current) {
@@ -309,7 +382,7 @@ export async function executeAssetTask(
 			error: '依据已变更，保留候选。',
 		})
 	} else {
-		const interrupted = controller.signal.aborted || signal.aborted
+		const interrupted = signal.aborted || result.status === 'aborted'
 		const uncertain =
 			unknown ||
 			Boolean(
@@ -327,7 +400,7 @@ export async function executeAssetTask(
 				(interrupted ? '已单独中止这张图。' : '未获得可用画面。'),
 			uncertain ? 'unknown' : interrupted ? 'interrupted' : 'failed',
 		)
-		if (controller.signal.aborted)
+		if (interrupted)
 			result = {
 				...result,
 				status: 'needs_attention',

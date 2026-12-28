@@ -8,6 +8,7 @@ import {
 	projectFiles,
 	workSchema,
 } from '@novelive/format/model'
+import { packageReaderVersion } from '@novelive/format/package'
 import { assertProjectPathContained } from './containment'
 import { openDomainDatabase } from './database'
 import { dispatchExecutions } from './dispatch'
@@ -37,7 +38,7 @@ export function validateDomainDocument<T>(
 			file.schema === workSchema &&
 			'minReaderVersion' in input &&
 			typeof input.minReaderVersion === 'number' &&
-			input.minReaderVersion > formatVersion
+			input.minReaderVersion > packageReaderVersion
 		) {
 			throw new DomainProjectError(
 				'invalid_document',

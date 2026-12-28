@@ -8,7 +8,7 @@ import {
 	type DomainProject,
 	DomainProjectError,
 } from '../project'
-import { readChapterScripts } from '../script'
+import { type ReadChapterScriptsResult, readChapterScripts } from '../script'
 
 export { carryEarlierVolumes, earlierDigests } from './carry'
 
@@ -115,15 +115,32 @@ export async function readSeries(
 					participatesInAdaptation: Boolean(row.participates_in_adaptation),
 					published,
 				})
-				const ref = { workId, volumeId, chapterId }
-				const script = await readChapterScripts(project, ref)
-				for (const scene of script.scenes.flatMap((s) => s.parsed)) {
-					for (const line of scene.lines) {
-						if (line.type === 'text' && line.speaker) cast.add(line.speaker)
-						if (line.type === 'action' && line.args.asset)
-							for (const id of assetCast.get(String(line.args.asset)) ?? [])
-								cast.add(id)
+			}
+			function collectCast({ scenes }: ReadChapterScriptsResult) {
+				for (const { parsed } of scenes) {
+					for (const scene of parsed) {
+						for (const line of scene.lines) {
+							if (line.type === 'text' && line.speaker) cast.add(line.speaker)
+							if (line.type === 'action' && line.args.asset)
+								for (const id of assetCast.get(String(line.args.asset)) ?? [])
+									cast.add(id)
+						}
 					}
+				}
+			}
+			// 每章内部还会并行读场次。限制同时在读的章节，仍按目录顺序处理结果和错误。
+			const batchSize = 4
+			for (let i = 0; i < chapters.length; i += batchSize) {
+				const scripts = await Promise.allSettled(
+					chapters
+						.slice(i, i + batchSize)
+						.map(({ chapterId }) =>
+							readChapterScripts(project, { workId, volumeId, chapterId }),
+						),
+				)
+				for (const script of scripts) {
+					if (script.status === 'rejected') throw script.reason
+					collectCast(script.value)
 				}
 			}
 			for (const person of bible.character) {
@@ -140,14 +157,19 @@ export async function readSeries(
 				entry.works.add(workId)
 				roles.set(person.id, entry)
 			}
-			for (const asset of project.store.listAssets(workId))
-				if (asset.currentContent) images.add(asset.currentContent.contentId)
+			let hasArtwork = false
+			for (const asset of project.store.listAssets(workId)) {
+				if (!asset.currentContent) continue
+				hasArtwork = true
+				images.add(asset.currentContent.contentId)
+			}
 			result.totals.chapters += chapters.length
 			volume.works.push({
 				workId,
 				title: workDoc.title,
 				readingOrder: volume.works.length + 1,
 				outlineRevision: outlineRevision(project, workId),
+				hasArtwork,
 				chapters,
 				characterIds: bible.character
 					.filter((c) => cast.has(c.id))

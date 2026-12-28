@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { assert, expect, it } from 'vitest'
+import { AgentRuntimeError } from '../../../packages/creator/src/agent-runtime'
 import {
 	getAttempt,
 	listAssetCandidates,
@@ -18,6 +19,7 @@ import { textSse } from '../../fixtures/kernel-sse'
 import {
 	artTransport,
 	assistant,
+	chapterId,
 	failure,
 	inspect,
 	pending,
@@ -107,6 +109,87 @@ it('continues a verified local delivery without another model request or provide
 	})
 })
 
+it('原样重试后已有可续下载的结果，旧占位不能盖住本次诊断', async () => {
+	const assetId = 'cg-bridge'
+	await replayScenario(
+		async (h, p) => {
+			pending(p, assetId)
+			pending(p, 'cg-tree')
+			await scene(
+				p,
+				'@cg cg-bridge\n: 雨落。 #aaaa\n@cg cg-tree\n: 风停。 #bbbb',
+			)
+			await plan(h, p)
+			await start(h)
+			const first = await failure(h, assetId)
+			expect(first.item.issueKind).toBe('placeholder')
+			expect(p.store.getAsset(workId, 'cg-tree')?.status).toBe('drawn')
+			const chain = await h.call('workflow.chapter.chain', {
+				workId,
+				chapterId,
+			})
+			expect(
+				chain.steps.find((step) => step.stepId === 'chapter_paint'),
+			).toMatchObject({ status: 'failed', issueKind: 'placeholder' })
+			const retry = await h.call('workflow.asset.retry', {
+				...first.binding,
+				mode: 'same',
+			})
+			const queue = await h.idle()
+			const second = await failure(h, assetId)
+			expect(second.binding).toMatchObject({
+				failedAttemptId: retry.attemptId,
+				expectedRevision: first.binding.expectedRevision,
+			})
+			const attempt = getAttempt(p, workId, retry.attemptId)
+			assert(attempt.requestKey)
+			expect(readModelRequest(p, attempt.requestKey)?.resultRef).toBe(
+				'local-image-delivery',
+			)
+			expect(second.item.reason).toContain('不会重新生成')
+			expect(second.item.issueKind).toBeUndefined()
+			const entry = queue.entries.find((row) => row.workId === workId)
+			expect(entry?.reason).toContain('不会重新生成')
+			expect(entry?.issueKind).toBeUndefined()
+			const { steps } = await h.call('workflow.chapter.chain', {
+				workId,
+				chapterId,
+			})
+			expect(
+				steps.find((step) => step.stepId === 'chapter_paint')?.issueKind,
+			).toBeUndefined()
+		},
+		(p, _b, mode) => {
+			let first = true
+			const tree = artTransport(p, mode, () => 'draw')
+			return {
+				offlineTurn: assistant,
+				imageEngine: {
+					async renderImage(req) {
+						if (req.prompt.includes('cg-tree'))
+							return tree.imageEngine.renderImage(req)
+						if (first) {
+							first = false
+							req.onRefusal?.()
+							throw new AgentRuntimeError({
+								code: 'invalid_output',
+								title: '图片生成失败',
+								message: '图片服务未接受这张图。',
+								suggestion: '请检查图片内容。',
+								actions: ['retry'],
+								retryable: false,
+							})
+						}
+						req.onAccepted('recorded-image')
+						await req.checkpoint?.({ url: 'https://offline.invalid/result' })
+						throw new Error('Download interrupted')
+					},
+				},
+			}
+		},
+	)
+})
+
 it.each(['same', 'rephrase', 'change_visual'] as const)(
 	'retry %s uses only its own local request or creates a fresh one',
 	async (mode) => {
@@ -123,6 +206,10 @@ it.each(['same', 'rephrase', 'change_visual'] as const)(
 				const old = getAttempt(p, workId, binding.failedAttemptId)
 				assert(old.requestKey)
 				expect(images).toHaveLength(1)
+				if (mode === 'same') {
+					expect(listAssetCandidates(p, workId, assetId)).toEqual([])
+					p.database.exec('DROP TRIGGER full_on_second_candidate')
+				}
 				expect(readModelRequest(p, old.requestKey)).toMatchObject({
 					state: 'unknown',
 					resultRef: 'local-image-delivery',
@@ -192,10 +279,12 @@ it.each(['same', 'rephrase', 'change_visual'] as const)(
 								.attemptId
 				await h.idle()
 				expect(images).toHaveLength(mode === 'same' ? 1 : 2)
-				expect(resumed).toBe(mode === 'same' ? 1 : 0)
+				expect(resumed).toBe(mode === 'same' ? 3 : 0)
 				const result = getAttempt(p, workId, attemptId)
 				expect(result.status).toBe('adopted')
-				expect(listAssetCandidates(p, workId, assetId)).toHaveLength(1)
+				expect(listAssetCandidates(p, workId, assetId)).toHaveLength(
+					mode === 'same' ? 2 : 1,
+				)
 				expect(readModelRequest(p, other.requestKey)).toMatchObject({
 					state: 'unknown',
 					resultRef: 'local-image-delivery',
@@ -208,6 +297,8 @@ it.each(['same', 'rephrase', 'change_visual'] as const)(
 					})
 					expect(await p.exists(checkpoint + '.bytes')).toBe(false)
 					expect(await p.exists(checkpoint + '.url')).toBe(false)
+					expect(await p.exists(checkpoint + '.1.url')).toBe(false)
+					expect(await p.exists(checkpoint + '.2.bytes')).toBe(false)
 				} else {
 					expect(result.requestKey).not.toBe(old.requestKey)
 					expect(readModelRequest(p, old.requestKey)?.state).toBe('unknown')
@@ -225,7 +316,7 @@ it.each(['same', 'rephrase', 'change_visual'] as const)(
 							resumed++
 							expect(req.onAccepted).toBeUndefined()
 							expect(req.onRefusal).toBeUndefined()
-							assert('bytes' in req.resumeImage)
+							if ('url' in req.resumeImage) throw new Error('Expired download')
 							return { bytes: req.resumeImage.bytes }
 						},
 						async renderImage(req) {
@@ -233,6 +324,21 @@ it.each(['same', 'rephrase', 'change_visual'] as const)(
 							if (images.length === 1) {
 								req.onAccepted('recorded-image')
 								await req.checkpoint?.({ bytes: result.bytes })
+								await req.checkpoint?.(
+									{ url: 'https://offline.invalid/expired' },
+									1,
+								)
+								const sibling = await sharp(result.bytes)
+									.negate()
+									.png()
+									.toBuffer()
+								await req.checkpoint?.({ bytes: sibling }, 2)
+								if (mode === 'same') {
+									p.database.exec(`CREATE TRIGGER full_on_second_candidate BEFORE INSERT ON asset_candidate
+										WHEN EXISTS (SELECT 1 FROM asset_candidate WHERE asset_id=NEW.asset_id)
+										BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+									return { ...result, additionalImages: [sibling] }
+								}
 								throw new Error(
 									'Local conversion was interrupted after the provider response.',
 								)
@@ -296,7 +402,67 @@ it('original-image retry sends a pending candidate back to inspection without a 
 	)
 })
 
-it('a manual redraw does not consume an earlier local checkpoint for the same asset', async () => {
+it.each([false, true])(
+	'W4: resuming a stopped batch works from its saved bytes, without another generation (channel paused: %s)',
+	async (paused) => {
+		let checkpoint = Promise.withResolvers<void>()
+		let sends = 0
+		let resumes = 0
+		await replayScenario(
+			async (h, p) => {
+				const assetId = 'cg-bridge'
+				pending(p, assetId)
+				await scene(p, '@cg cg-bridge\n: 雨落。 #aaaa')
+				await plan(h, p)
+				await h.call('crew.start', { workId })
+				await checkpoint.promise
+				await h.call('crew.stop', { workId })
+				await h.restart()
+				await h.call('crew.resume', { workId })
+				await h.idle()
+				expect(sends).toBe(1)
+				expect(resumes).toBe(1)
+				expect(listAssetCandidates(p, workId, assetId)).toMatchObject([
+					{ state: 'adopted' },
+				])
+			},
+			(p, _, mode) => {
+				checkpoint = Promise.withResolvers<void>()
+				sends = 0
+				resumes = 0
+				const transport = artTransport(p, mode, () => 'draw')
+				return {
+					offlineTurn: assistant,
+					// 接续前另一部作品触发了同一通道的额度暂停，已保存的结果仍能交付。
+					readImagePause: async () =>
+						paused && sends ? '图片额度已用完。' : undefined,
+					imageEngine: {
+						async renderImage(req) {
+							sends++
+							const result = await transport.imageEngine.renderImage(req)
+							await req.checkpoint?.({ bytes: result.bytes })
+							checkpoint.resolve()
+							if (sends === 1)
+								await new Promise<void>((resolve) =>
+									req.signal?.addEventListener('abort', () => resolve(), {
+										once: true,
+									}),
+								)
+							return result
+						},
+						async resumeImage(req) {
+							resumes++
+							assert('bytes' in req.resumeImage)
+							return { bytes: req.resumeImage.bytes }
+						},
+					},
+				}
+			},
+		)
+	},
+)
+
+it('a manual redraw does not consume another session or revision’s checkpoint for the same asset', async () => {
 	const assetId = 'cg-bridge'
 	let images: string[] = []
 	await replayScenario(
@@ -304,30 +470,41 @@ it('a manual redraw does not consume an earlier local checkpoint for the same as
 			const asset = pending(p, assetId)
 			await scene(p, '@cg cg-bridge\n: 雨落。 #aaaa')
 			await plan(h, p)
-			const old = startModelRequest(p, {
-				workId,
-				targetId: assetId,
-				inputRef: {
-					assetId,
-					assetRevision: asset.revision,
-					upstreamResultRefs: [],
-				},
-			})
-			old.accept('older-response')
-			imageDeliveryCheckpoint(
-				p,
-				workId,
-				assetId,
-				asset.revision,
-				old.requestKey,
-			)?.save()
-			old.interrupt('an older process failed after receiving a response')
 			const { session } = await h.call('session.open', {
 				workId,
 				role: 'painter',
 				anchorKind: 'chapter',
 				anchorId: 'ch-1',
 			})
+			const { session: other } = await h.call('session.open', {
+				workId,
+				role: 'producer',
+				anchorKind: 'work',
+				anchorId: workId,
+			})
+			const oldKeys = []
+			for (const [sessionId, assetRevision] of [
+				[other.sessionId, asset.revision],
+				[session.sessionId, asset.revision - 1],
+			] as const) {
+				const old = startModelRequest(p, {
+					workId,
+					sessionId,
+					targetId: assetId,
+					inputRef: { assetId, assetRevision, upstreamResultRefs: [] },
+				})
+				old.accept('older-response')
+				imageDeliveryCheckpoint(
+					p,
+					workId,
+					assetId,
+					assetRevision,
+					old.requestKey,
+				)?.save()
+				old.interrupt('an older process failed after receiving a response')
+				oldKeys.push(old.requestKey)
+			}
+			await h.restart()
 			await h.call('session.send', {
 				workId,
 				sessionId: session.sessionId,
@@ -336,10 +513,11 @@ it('a manual redraw does not consume an earlier local checkpoint for the same as
 			await h.settled()
 			expect(listAssetCandidates(p, workId, assetId)).toHaveLength(1)
 			expect(images).toHaveLength(1)
-			expect(readModelRequest(p, old.requestKey)).toMatchObject({
-				state: 'unknown',
-				resultRef: 'local-image-delivery',
-			})
+			for (const key of oldKeys)
+				expect(readModelRequest(p, key)).toMatchObject({
+					state: 'unknown',
+					resultRef: 'local-image-delivery',
+				})
 		},
 		(p, _b, recording) => {
 			const transport = artTransport(p, recording, () => 'draw')

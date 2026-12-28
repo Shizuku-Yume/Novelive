@@ -46,6 +46,12 @@ import {
 	uploadAssetReference,
 } from '../../../packages/creator/src/domain'
 import { listItems } from '../../../packages/creator/src/domain/items'
+import { publishChapter } from '../../../packages/creator/src/domain/publication'
+import {
+	createBatch,
+	preview,
+	queueTargets,
+} from '../../../packages/creator/src/domain/rework'
 import { resolveImageCapabilities } from '../../../packages/creator/src/models/image/size'
 import {
 	bindDecision,
@@ -851,6 +857,7 @@ describe('Task 48 real-run contract fixes', () => {
 
 		const res = await director.exec('art_direct', {
 			chapterId: CHAPTER_ID,
+			summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 			scenes: [
 				{
 					sceneId: SCENE_ID,
@@ -861,6 +868,18 @@ describe('Task 48 real-run contract fixes', () => {
 							op: 'show',
 							asset: 'jiang_xiaoman/default/neutral',
 							slot: 'center',
+						},
+						{
+							atLineId: '0001',
+							op: 'shadow',
+							target: 'jiang_xiaoman',
+							mode: 'on',
+						},
+						{
+							atLineId: '0002',
+							op: 'shadow',
+							target: 'jiang_xiaoman',
+							mode: 'off',
 						},
 					],
 					newAssets: [
@@ -889,7 +908,12 @@ describe('Task 48 real-run contract fixes', () => {
 		expect(res.isError).toBeFalsy()
 
 		const updated = await readSceneScript(project, ref, SCENE_ID)
-		expect(updated.source).toContain('@show jiang_xiaoman/default/neutral')
+		expect(updated.source).toContain(
+			'@show jiang_xiaoman/default/neutral center\n@shadow jiang_xiaoman on\n: 秋风',
+		)
+		expect(updated.source).toContain(
+			'@shadow jiang_xiaoman off\njiang_xiaoman:',
+		)
 
 		const charAsset = project.store.getAsset(
 			WORK_ID,
@@ -908,18 +932,242 @@ describe('Task 48 real-run contract fixes', () => {
 		// Downstream chapter_paint session resolution must succeed without missing anchor errors
 		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
 		if (!chapter) throw new Error('expected fixture chapter')
-		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
-		expect(tasks).toHaveLength(3)
+		const tasks = await collectPendingChapterAssets(
+			project,
+			WORK_ID,
+			chapter,
+			false,
+		)
+		expect(tasks.map((task) => task.assetId).sort()).toEqual([
+			'cangbo_workshop/day',
+			'jiang_xiaoman/default/neutral',
+		])
 		for (const task of tasks) {
 			const sessions = await findOrCreateAssetSessions(project, WORK_ID, task)
 			expect(sessions.anchor.anchorId).toBeTruthy()
 		}
 	})
 
+	it('改稿后按跨场换装解析简写，别章登记的立绘和姿势底图只派一次', async () => {
+		const project = await createFixtureProject('costume-demand')
+		const ref = { volumeId: VOLUME_ID, workId: WORK_ID, chapterId: CHAPTER_ID }
+		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
+		assert(chapter)
+		const shirt = 'jiang_xiaoman/default/neutral'
+		const coat = 'jiang_xiaoman/coat/neutral'
+		const smile = 'jiang_xiaoman/coat/smile'
+		const pose = 'jiang_xiaoman/coat/raised'
+		const previous = 'jiang_xiaoman/default/raised'
+		for (const [assetId, baseAssetId] of [
+			[shirt],
+			[coat],
+			[smile, coat],
+			[pose, smile],
+			[previous, shirt],
+		]) {
+			project.store.upsertAsset({
+				workId: WORK_ID,
+				assetId,
+				kind: baseAssetId ? 'expression' : 'character',
+				baseAssetId,
+				scopeId: WORK_ID,
+				scopeLevel: 'work',
+				filePath: `assets/${assetId}.webp`,
+				metadata: {
+					planned: true,
+					chapterId: assetId === previous ? CHAPTER_ID : 'ch0002',
+				},
+			})
+		}
+		const dress = (costume: string, entrance = shirt) =>
+			saveSceneScript(project, {
+				ref,
+				sceneId: SCENE_ID,
+				actor: 'creator',
+				source: `scene 作坊\nsource p0001-p0001\n\n@show ${entrance} left\n${costume}: 起风了。 #0001\n@hide jiang_xiaoman`,
+			})
+		await dress('')
+		await saveSceneScript(project, {
+			ref,
+			sceneId: '0002abcd',
+			actor: 'creator',
+			source:
+				'scene 抬起手\nsource p0002-p0002\n\n@face jiang_xiaoman/raised\n: 等等。 #0002',
+		})
+		const tasks = () =>
+			collectPendingChapterAssets(project, WORK_ID, chapter, true)
+		expect((await tasks()).map((task) => task.assetId).sort()).toEqual(
+			[shirt, previous].sort(),
+		)
+		// 发布会把第二场重新登台的简写展开成旧衣服的 show。只改前场也要重新解析。
+		expect((await publishChapter(project, ref, 'production')).changed).toBe(
+			true,
+		)
+		await dress('', coat)
+		expect((await tasks()).map((task) => task.assetId).sort()).toEqual(
+			[coat, smile, pose].sort(),
+		)
+		await dress('@costume jiang_xiaoman/coat\n')
+		const current = await tasks()
+		expect(current.map((task) => task.assetId).sort()).toEqual(
+			[shirt, coat, smile, pose].sort(),
+		)
+		expect(current.every((task) => task.chapterId === CHAPTER_ID)).toBe(true)
+		expect(project.store.getAsset(WORK_ID, pose)?.metadata.chapterId).toBe(
+			'ch0002',
+		)
+	})
+
+	it('撤下分镜后保留已确认重画和独立委托，不把待确认的提议当作委托', async () => {
+		const project = await createFixtureProject('repaint-demand')
+		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
+		assert(chapter)
+		const planned = 'cg-bridge'
+		const manual = 'cg-river'
+		for (const assetId of [planned, manual])
+			project.store.upsertAsset({
+				workId: WORK_ID,
+				assetId,
+				kind: 'cg',
+				scopeId: WORK_ID,
+				scopeLevel: 'work',
+				filePath: `assets/${assetId}.webp`,
+				metadata: { chapterId: CHAPTER_ID, planned: assetId === planned },
+			})
+		const save = (cue: string) =>
+			saveSceneScript(project, {
+				ref: chapter,
+				sceneId: SCENE_ID,
+				actor: 'creator',
+				source: `scene 河畔\nsource p0001-p0002\n\n${cue}: 水声。 #0001`,
+			})
+		await save(`@cg ${planned}\n`)
+		const reason = '保留桥上的风筝'
+		const batch = () =>
+			createBatch(
+				project,
+				preview(project, {
+					workId: WORK_ID,
+					targets: [CHAPTER_ID],
+					actionKind: 'repaint',
+					reason,
+				}),
+			)
+		batch()
+		await save('')
+		const tasks = () =>
+			collectPendingChapterAssets(project, WORK_ID, chapter, true)
+		expect((await tasks()).map((task) => task.assetId)).toEqual([manual])
+		await save(`@cg ${planned}\n`)
+		queueTargets(project, WORK_ID, batch())
+		await save('')
+		const confirmed = await tasks()
+		expect(confirmed.map((task) => task.assetId).sort()).toEqual([
+			planned,
+			manual,
+		])
+		expect(
+			confirmed.find((task) => task.assetId === planned)?.promptSummary,
+		).toContain(reason)
+	})
+
+	it.each([false, true])(
+		'多章重画各自派单，共享图先在别章绘制时保留要求（旧批次：%s）',
+		async (legacy) => {
+			const project = await createFixtureProject('repaint-chapters')
+			const first = project.store.getChapter(WORK_ID, CHAPTER_ID)
+			assert(first)
+			const [second, third] = ['ch0002', 'ch0003'].map((chapterId, index) =>
+				project.store.upsertChapter({
+					...first,
+					chapterId,
+					seq: index + 2,
+					title: `第${index + 2}章`,
+				}),
+			)
+			const source = await project.read(projectFiles.chapter(first))
+			for (const ref of [second, third])
+				await project.write(projectFiles.chapter(ref), {
+					...source,
+					chapterId: ref.chapterId,
+				})
+			const bridge = 'cg-bridge'
+			const river = 'cg-river'
+			const shared = 'cg-sky'
+			for (const assetId of [bridge, river, shared])
+				project.store.upsertAsset({
+					workId: WORK_ID,
+					assetId,
+					kind: 'cg',
+					scopeId: WORK_ID,
+					scopeLevel: 'work',
+					filePath: `assets/${assetId}.webp`,
+					// 新批次按确认时使用它的章节冻结，即使登记归属和实际使用刚好相反。
+					metadata: {
+						planned: true,
+						chapterId: (legacy ? assetId === river : assetId === bridge)
+							? second.chapterId
+							: first.chapterId,
+					},
+				})
+			const save = (ref: typeof second, assetId: string) =>
+				saveSceneScript(project, {
+					ref,
+					sceneId: SCENE_ID,
+					actor: 'creator',
+					source: `scene 河畔\nsource p0001-p0002\n\n@cg ${assetId}\n: 河畔。 #0001\n@cg ${shared}\n: 天色。 #0002`,
+				})
+			await save(first, bridge)
+			await save(second, river)
+			await save(third, shared)
+			const reason = '夜空改成深蓝色'
+			const plan = preview(project, {
+				workId: WORK_ID,
+				targets: [first.chapterId, second.chapterId],
+				actionKind: 'repaint',
+				reason,
+			})
+			expect(plan.usageRef.images).toBe(3)
+			if (legacy)
+				for (const target of plan.frozenTargets) delete target.repaintIds
+			queueTargets(project, WORK_ID, createBatch(project, plan))
+			// 从本章撤下的图仍是本章的确认委托，不能连同另一章的图一起派发。
+			await save(first, shared)
+			for (const [ref, expected] of [
+				[first, [bridge, shared]],
+				[second, [river, shared]],
+				[third, [shared]],
+			] as const) {
+				const tasks = await collectPendingChapterAssets(
+					project,
+					WORK_ID,
+					ref,
+					false,
+				)
+				expect(tasks.map((task) => task.assetId).sort()).toEqual(
+					[...expected].sort(),
+				)
+				expect(
+					tasks.find((task) => task.assetId === shared)?.promptSummary,
+				).toContain(reason)
+			}
+		},
+	)
+
 	it('adopts a location with a planned base despite painter kind and base drift', async () => {
 		const project = await createFixtureProject('location-gate')
 		const day = 'cangbo_workshop/day'
 		const gate = 'cangbo_workshop/gate'
+		const ref = { volumeId: VOLUME_ID, workId: WORK_ID, chapterId: CHAPTER_ID }
+		const save = (background: string) =>
+			saveSceneScript(project, {
+				ref,
+				sceneId: SCENE_ID,
+				source: `scene 作坊\nsource p0001-p0002\n\n@bg ${background}\n: 风起了。 #0001`,
+				actor: 'creator',
+			})
+		const dusk = 'cangbo_workshop/dusk'
+		await save(dusk)
 		const session = project.store.createSession({
 			workId: WORK_ID,
 			role: 'director',
@@ -931,11 +1179,19 @@ describe('Task 48 real-run contract fixes', () => {
 		const director = makeTools(project, 'director', session.sessionId)
 		const planned = await director.exec('art_direct', {
 			chapterId: CHAPTER_ID,
+			summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 			scenes: [
 				{
 					sceneId: SCENE_ID,
 					directives: [],
 					newAssets: [
+						{
+							id: dusk,
+							kind: 'variant',
+							base: day,
+							name: '暮色',
+							description: '作坊暮色',
+						},
 						{
 							id: gate,
 							kind: 'location',
@@ -958,9 +1214,15 @@ describe('Task 48 real-run contract fixes', () => {
 		const plannedDay = project.store.getAsset(WORK_ID, day)
 		expect(plannedDay?.kind).toBe('location')
 		expect(plannedDay?.baseAssetId ?? null).toBeNull()
+		await save(gate)
 		const chapter = project.store.getChapter(WORK_ID, CHAPTER_ID)
 		if (!chapter) throw new Error('expected fixture chapter')
-		const tasks = collectPendingChapterAssets(project, WORK_ID, chapter, false)
+		const tasks = await collectPendingChapterAssets(
+			project,
+			WORK_ID,
+			chapter,
+			false,
+		)
 		expect(tasks.find((t) => t.assetId === gate)).toMatchObject({
 			kind: 'variant',
 			baseAssetId: day,
@@ -1018,6 +1280,16 @@ describe('Task 48 real-run contract fixes', () => {
 			},
 		})
 		expect(batch.startedOrder).toEqual([day, gate])
+		expect(project.store.getAsset(WORK_ID, dusk)?.status).toBe('pending')
+		await save(dusk)
+		const revised = await collectPendingChapterAssets(
+			project,
+			WORK_ID,
+			chapter,
+			false,
+		)
+		expect(revised.map((task) => task.assetId)).toEqual([dusk])
+		expect(project.store.getAsset(WORK_ID, gate)?.status).toBe('drawn')
 		expect(batch.approvedAssetIds).toEqual(expect.arrayContaining([day, gate]))
 		const base = project.store.getAsset(WORK_ID, day)
 		if (!base?.currentContent) throw new Error('expected adopted day')
@@ -1409,6 +1681,7 @@ describe('Task 48 real-run contract fixes', () => {
 		// 2. Valid auto-assigned #xxxx anchor succeeds in art_direct
 		const goodDirect = await director.exec('art_direct', {
 			chapterId: CHAPTER_ID,
+			summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 			scenes: [
 				{
 					sceneId,
@@ -1507,79 +1780,121 @@ describe('71 首章主要角色造型', () => {
 		)
 	})
 
-	it('监修退满次数后，造型仍能带着意见交给创作者选定', async () => {
-		await replayScenario(
-			async (h, p) => {
-				await plan(h, p, { paint: false, inspect: true })
-				await h.call('workflow.update', {
-					workId,
-					scopeKind: 'work',
-					steps: [
-						...noChapterModel,
-						{
-							stepId: 'outline',
-							role: 'archivist',
-							enabled: true,
-							gate: 'auto',
-						},
-						{
-							stepId: 'first_chapter_visual',
-							role: 'painter',
-							enabled: true,
-							gate: 'auto',
-							maxRetries: 1,
-							confirmCharacters: true,
-						},
-					],
-				})
-				await p.write(projectFiles.character({ level: 'series' }, 'bo'), {
-					formatVersion,
-					entries: [bo],
-				})
-				await start(h)
-				const item = await h.item()
-				const view = await h.call('canvas.get', { workId, itemId: item.itemId })
-				const part = view.requiredParts?.find((p) => p.partId === item.partId)
-				expect(part).toMatchObject({ status: 'ready', inspection: 'failed' })
-				expect(part?.candidates).toHaveLength(2)
-				const pick = part?.candidates[0]
-				assert(pick && item.decisionRef)
-				expect(pick.note).toContain('发色偏浅')
-				await h.call(
-					'session.proposal.resolve',
-					bindDecision(item.decisionRef, {
-						assetId: pick.assetId,
-						candidateId: pick.candidateId,
-						styleRef: part?.styleRef,
-					}),
-				)
-				await h.idle()
-				expect(
-					listAssetCandidates(p, workId, pick.assetId).map((c) => c.state),
-				).toEqual(['adopted', 'rejected'])
-			},
-			(p, _, mode) => ({
-				imageEngine: artTransport(p, mode, () => 'draw', undefined, true)
-					.imageEngine,
-				offlineTurn(n, raw) {
-					const check = JSON.stringify(JSON.parse(raw).messages.at(-1)).match(
-						/验收资产「([^」]+)」的候选版本「([^」]+)」/,
+	it.each([false, true])(
+		'造型同次多图：只验收首图，创作者仍能选用同次未验收候选（监修退满：%s）',
+		async (reject) => {
+			await replayScenario(
+				async (h, p) => {
+					await plan(h, p, { paint: false, inspect: true })
+					await h.call('workflow.update', {
+						workId,
+						scopeKind: 'work',
+						steps: [
+							...noChapterModel,
+							{
+								stepId: 'outline',
+								role: 'archivist',
+								enabled: true,
+								gate: 'auto',
+							},
+							{
+								stepId: 'first_chapter_visual',
+								role: 'painter',
+								enabled: true,
+								gate: 'auto',
+								maxRetries: 1,
+								confirmCharacters: true,
+							},
+						],
+					})
+					await p.write(projectFiles.character({ level: 'series' }, 'bo'), {
+						formatVersion,
+						entries: [bo],
+					})
+					await start(h)
+					const item = await h.item()
+					const view = await h.call('canvas.get', {
+						workId,
+						itemId: item.itemId,
+					})
+					const part = view.requiredParts?.find((p) => p.partId === item.partId)
+					const inspection = reject ? 'failed' : 'passed'
+					expect(part).toMatchObject({ status: 'ready', inspection })
+					expect(part?.candidates).toHaveLength(reject ? 4 : 2)
+					const pick = part?.candidates.at(-1)
+					const primary = part?.candidates.at(-2)
+					assert(pick && primary && item.decisionRef)
+					expect(primary.inspection).toBe(inspection)
+					if (reject) expect(primary.note).toContain('发色偏浅')
+					expect(pick.inspection).toBe('pending')
+					expect(pick.note).toBeUndefined()
+					expect(pick.cachePath).toBeTruthy()
+					await h.call(
+						'session.proposal.resolve',
+						bindDecision(item.decisionRef, {
+							assetId: pick.assetId,
+							candidateId: pick.candidateId,
+							styleRef: part?.styleRef,
+						}),
 					)
-					return check
-						? kernelSse('art_inspect', {
-								assetId: check[1],
-								versionId: check[2],
-								verdict: 'reject',
-								scores: { ...PASS_SCORES, anchors: 0.3 },
-								styleItems: PASS_STYLE_ITEMS,
-								failedChecks: ['anchors'],
-								feedback: '发色偏浅，请加深。',
-							})
-						: offlineOutfitTurn(n, raw)
+					await h.idle()
+					const candidates = listAssetCandidates(p, workId, pick.assetId)
+					expect(candidates.filter((c) => c.state === 'adopted')).toMatchObject(
+						[{ candidateId: pick.candidateId, inspectionSummary: null }],
+					)
+					expect(
+						p.database
+							.prepare(
+								"SELECT candidate_id FROM asset_attempt WHERE asset_id=? AND status='adopted'",
+							)
+							.all(pick.assetId),
+					).toEqual([{ candidate_id: primary.candidateId }])
 				},
-			}),
-		)
-	})
+				(p, _, mode) => {
+					const { imageEngine } = artTransport(
+						p,
+						mode,
+						() => 'draw',
+						undefined,
+						true,
+					)
+					return {
+						imageEngine: {
+							...imageEngine,
+							async renderImage(req) {
+								const result = await imageEngine.renderImage(req)
+								return {
+									...result,
+									additionalImages: [
+										await sharp(result.bytes)
+											.negate({ alpha: false })
+											.png()
+											.toBuffer(),
+									],
+								}
+							},
+						},
+						offlineTurn(n, raw) {
+							const check = JSON.stringify(
+								JSON.parse(raw).messages.at(-1),
+							).match(/验收资产「([^」]+)」的候选版本「([^」]+)」/)
+							return reject && check
+								? kernelSse('art_inspect', {
+										assetId: check[1],
+										versionId: check[2],
+										verdict: 'reject',
+										scores: { ...PASS_SCORES, anchors: 0.3 },
+										styleItems: PASS_STYLE_ITEMS,
+										failedChecks: ['anchors'],
+										feedback: '发色偏浅，请加深。',
+									})
+								: offlineOutfitTurn(n, raw)
+						},
+					}
+				},
+			)
+		},
+	)
 
 	it.each([
 		{ scenario: '技术检查退过的图不送监修，自动重画一张', always: false },
@@ -1663,7 +1978,13 @@ describe('71 首章主要角色造型', () => {
 		{ scenario: '全自动仍生产、监修和采用', manual: false, cast: true },
 		{ scenario: '没有首章主要角色，直接继续', manual: true, cast: false },
 		{ scenario: '空设定集无造型任务', manual: true, cast: false, empty: true },
-	])('$scenario', async ({ manual, cast, empty }) => {
+		{
+			scenario: '主要角色只有事件造型，不等立绘确认',
+			manual: true,
+			cast: false,
+			seated: true,
+		},
+	])('$scenario', async ({ manual, cast, empty, seated }) => {
 		let images: string[]
 		await replayScenario(
 			async (h, p) => {
@@ -1696,6 +2017,22 @@ describe('71 首章主要角色造型', () => {
 						],
 					})
 				const scope = { level: 'work', volumeId, workId } as const
+				if (seated)
+					await p.write(projectFiles.character(scope, 'guest'), {
+						formatVersion,
+						entries: [
+							{
+								id: 'guest',
+								name: '来客',
+								major: true,
+								aliases: [],
+								status: 'confirmed',
+								costumes: [
+									{ id: 'wrap', description: '旧毯', eventOnly: true },
+								],
+							},
+						],
+					})
 				for (const person of empty ? [] : firstChapterCast(cast))
 					await p.write(projectFiles.character(scope, person.id), {
 						formatVersion,

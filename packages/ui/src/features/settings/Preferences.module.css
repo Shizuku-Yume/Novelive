@@ -188,6 +188,9 @@
 	gap: var(--space-4);
 	padding-block-end: var(--space-2);
 }
+.providerLink {
+	margin-inline-start: var(--space-2);
+}
 .bindingSource {
 	padding-block-end: var(--space-3);
 }

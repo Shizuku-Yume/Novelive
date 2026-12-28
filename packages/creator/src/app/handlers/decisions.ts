@@ -294,12 +294,13 @@ export async function answerCard(
 		conflict(
 			'没能替创作者点这张卡：可能已经处理过，或者选图没说第几张、退回没写意见。',
 		)
-	await resolve(
+	const { receipt } = await resolve(
 		ctx,
 		project,
 		{ ...command, sourceEntryId: said.entryId },
 		{ recordSource: () => {} },
 	)
+	return receipt
 }
 
 export const decisionsHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =

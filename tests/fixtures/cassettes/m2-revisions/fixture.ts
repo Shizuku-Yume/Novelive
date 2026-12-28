@@ -106,7 +106,7 @@ export async function revisionProject(folder: string, _replay: ReplayOptions) {
 		rewriteScene: async () => {
 			throw new Error('rewriteScene stub not overridden')
 		},
-		redraw: async () => ({ status: 'drawn' as const, path }),
+		redraw: async (_asset, target) => target.save(await project.readFile(path)),
 		redo: async (id) => redone.push(id),
 		imageConcurrency: async () => 1,
 	})

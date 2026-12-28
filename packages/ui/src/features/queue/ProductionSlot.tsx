@@ -22,8 +22,15 @@ export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
 		active || queue?.slotState !== 'idle'
 			? undefined
 			: queue.entries.find(({ state }) => state === 'waiting_confirm')
-	const pending =
-		queue?.entries.filter(({ state }) => state !== 'done').length ?? 0
+	let pending = 0
+	let stopped = 0
+	if (queue) {
+		for (const entry of queue.entries) {
+			if (entry.state === 'done') continue
+			pending++
+			if (entry.state === 'paused') stopped++
+		}
+	}
 	const state = {
 		idle: { label: t('空闲'), icon: Moon },
 		running: { label: t('制作中'), icon: Loader },
@@ -50,11 +57,11 @@ export function ProductionSlot({ onOpen }: { onOpen: () => void }) {
 					{queue && (
 						<span className={styles.detail}>
 							{(active ?? asking)?.title ??
-								(pending
-									? t('队列中有 {{count}} 部作品', {
-											count: pending,
-										})
-									: t('没有排队的作品'))}
+								(!pending
+									? t('没有排队的作品')
+									: pending === stopped
+										? t('{{count}} 部作品已停止', { count: stopped })
+										: t('队列中有 {{count}} 部作品', { count: pending }))}
 						</span>
 					)}
 				</span>

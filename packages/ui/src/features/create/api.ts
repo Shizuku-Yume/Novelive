@@ -79,7 +79,7 @@ export async function settings() {
 	return {
 		projectDir: config.projectDir,
 		defaults,
-		presets: presets.presets.map((p) => p.name),
+		presets: presets.presets,
 		styles,
 	}
 }
@@ -152,7 +152,7 @@ export async function finish(
 	if (result.status !== 'ready') throw result
 	return result.workId
 }
-export async function start(workId: string, title: string) {
+export async function importedWork(workId: string, title: string) {
 	const view = await window.novelive.call('crew.series', { workId }).promise
 	const work = view.volumes
 		.flatMap((v) => v.works)
@@ -164,7 +164,6 @@ export async function start(workId: string, title: string) {
 			title,
 			expectedOutlineRevision: work.outlineRevision,
 		}).promise
-	await window.novelive.call('crew.start', { workId }).promise
 	return {
 		workId,
 		title: title || work.title,

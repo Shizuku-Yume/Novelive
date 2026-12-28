@@ -1,7 +1,9 @@
 import OpenAI from 'openai'
 import type { MaskedConfig } from '../../config'
 import type { CommandError } from '../../contract'
+import { recoveryTime, retryAfterMs } from '../../infra/retry-after'
 import { NO_CHANNEL } from '../no-channel'
+import { ImagePaused, isImageQueueTimeout, quotaMessage } from './refusal'
 
 export type ImageConfig = Omit<
 	MaskedConfig['models']['image'],
@@ -41,40 +43,26 @@ export function safeImageRequestNumber(value: string | null | undefined) {
 export const refusedImageStatus = (status?: number) =>
 	status === 429 || status === 503
 
-export function temporaryImageFailure(error: unknown) {
-	if (error instanceof OpenAI.APIConnectionTimeoutError) return true
-	if (error instanceof OpenAI.APIConnectionError) {
-		const cause = error.cause instanceof Error ? error.cause : undefined
-		const code = cause && 'code' in cause ? cause.code : undefined
-		const nested = cause?.cause
-		const networkCode =
-			code ??
-			(nested instanceof Error && 'code' in nested ? nested.code : undefined)
-		return (
-			networkCode === undefined ||
-			/^(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT))$/.test(
-				String(networkCode),
-			)
-		)
-	}
-	const status = imageHttpStatus(error)
-	return (
-		status !== undefined &&
-		([408, 500, 502, 503, 504, 529].includes(status) ||
-			(status >= 520 && status <= 524))
-	)
-}
-
 export function imageError(
 	error: unknown,
 	capability: ImageCapability,
 	signal?: AbortSignal,
+	words?: string,
 ): CommandError {
 	if (signal?.aborted || error instanceof OpenAI.APIUserAbortError)
 		return { code: 'cancelled', message: '图片测试已取消。' }
+	if (error instanceof ImagePaused)
+		return {
+			code: error.pause.reason === 'quota' ? 'insufficient_balance' : 'network',
+			message: error.message,
+		}
 	if (error instanceof OpenAI.APIError) {
+		if (isImageQueueTimeout(error))
+			return { code: 'network', message: '图片服务排队超时，未受理本次绘制。' }
 		const code = error.code ?? ''
 		const detail = `${code} ${error.message}`
+		const recovery = recoveryTime(retryAfterMs(error.headers))
+		const said = words ? `原话：${words}。` : ''
 		if (
 			/content[_ -]?(?:policy|filter)|moderation|SensitiveContentDetected|RiskDetection|safety|sensitive|审核|敏感/i.test(
 				detail,
@@ -84,6 +72,9 @@ export function imageError(
 				code: 'moderation',
 				message: `${labels[capability]}被内容审核拒绝。`,
 			}
+		// 有的中转站用 403 报余额不足，要先认出来，不能当成没有权限。
+		const quota = quotaMessage(error)
+		if (quota) return { code: 'insufficient_balance', message: quota.message }
 		if (
 			error.status === 401 ||
 			error.status === 403 ||
@@ -94,17 +85,7 @@ export function imageError(
 				message:
 					error.status !== 403
 						? '生图密钥无效，请检查图片模型设置。'
-						: '图片服务拒绝访问，请检查模型调用权限。',
-			}
-		if (
-			error.status === 402 ||
-			/insufficient[_ -]?(?:balance|quota|funds|credits?)|exceeded your current quota|billing[_ -]?hard[_ -]?limit|余额不足|额度不足/i.test(
-				detail,
-			)
-		)
-			return {
-				code: 'insufficient_balance',
-				message: '图片服务拒绝请求：余额或额度不足，请检查供应方账户。',
+						: `图片服务拒绝访问，请检查模型调用权限。${said}`,
 			}
 		if (code === 'invalid_image' || code === 'invalid_image_format')
 			return {
@@ -131,8 +112,14 @@ export function imageError(
 				code: 'not_found',
 				message: '图片接口或模型不存在，请检查地址和模型名。',
 			}
-		if (error.status === 429 || /rate.?limit/i.test(detail))
-			return { code: 'network', message: '图片服务限流，未受理本次绘制。' }
+		if (error.status === 429 || /rate.?limit/i.test(detail)) {
+			return {
+				code: 'network',
+				message: recovery
+					? `图片服务限流，供应商要求等到 ${recovery} 再用。`
+					: '图片服务限流，未受理本次绘制。',
+			}
+		}
 		if (error.status === 503 && NO_CHANNEL.test(detail))
 			return {
 				code: 'network',
@@ -162,12 +149,12 @@ export function imageError(
 		)
 			return {
 				code: 'network',
-				message: '图片服务未返回成功响应。',
+				message: `图片服务出错了。${said}`,
 			}
 		if (error.status === 400)
 			return {
 				code: 'invalid_config',
-				message: '图片请求参数无效，请检查配置。',
+				message: `图片服务不接受这次请求。${said}`,
 			}
 	}
 	return {

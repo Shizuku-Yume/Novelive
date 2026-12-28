@@ -13,6 +13,7 @@ import {
 	adoptFormalAssetCandidate,
 	assetUses,
 	biblePage,
+	candidateGroupPage,
 	candidateNumbers,
 	candidatePage,
 	claimFailure,
@@ -25,8 +26,10 @@ import {
 	relatedPeople,
 	replaceAssetWithLocalUpload,
 	selectedResolution,
+	setCostumeFacing,
 	uploadAssetReference,
 	validateFailure,
+	withAssetWriteLock,
 	workAssetLabel,
 } from '../../domain'
 import { bibleCitations } from '../../domain/source'
@@ -159,7 +162,8 @@ async function formalWrite(
 	async function submit() {
 		if (binding) {
 			const selected = selectedResolution(project, binding)
-			if (selected) return { receipt: receipt(project, binding, selected) }
+			if (selected)
+				return { output: { receipt: receipt(project, binding, selected) } }
 		}
 		if (binding) validateFailure(project, binding)
 		let result: FormalAssetWriteResult
@@ -178,19 +182,22 @@ async function formalWrite(
 			})
 		} catch (error) {
 			if (error instanceof AlreadyChosen && binding)
-				return { receipt: receipt(project, binding) }
+				return { output: { receipt: receipt(project, binding) } }
 			throw error
 		}
-		const written = await finishFormalWrite(
+		const { written, publication } = await finishFormalWrite(
 			ctx,
 			project,
 			result,
 			reason,
 			binding,
 		)
-		return binding
-			? { ...written, receipt: receipt(project, binding) }
-			: written
+		return {
+			output: binding
+				? { ...written, receipt: receipt(project, binding) }
+				: written,
+			publication,
+		}
 	}
 	return binding
 		? project.locks.withLock(
@@ -203,6 +210,7 @@ export async function adoptCandidate(
 	ctx: CrewHandlerContext,
 	project: DomainProject,
 	input: CommandInput<'bibleAssets.adoptCandidate'>,
+	pendingOnly = false,
 ) {
 	const work = project.store.getWork(input.workId)
 	if (!work)
@@ -214,6 +222,7 @@ export async function adoptCandidate(
 			volumeId: work.volumeId,
 			actor: 'user',
 			anyStyle: true,
+			pendingOnly,
 		}),
 	)
 }
@@ -275,9 +284,16 @@ async function finishFormalWrite(
 	})
 	continueMovedPictures(ctx, project, asset.workId)
 	return {
-		asset,
-		currentContent: result.currentContent,
-		staleDependentAssetIds: result.staleDependentAssetIds,
+		written: {
+			asset,
+			currentContent: result.currentContent,
+			staleDependentAssetIds: result.staleDependentAssetIds,
+		},
+		publication: {
+			affected: chapterIds.length,
+			updated: refreshed.updatedChapterCount,
+			missingRefs: refreshed.missingRefs,
+		},
 	}
 }
 
@@ -351,6 +367,22 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 	{
 		capability: 'bibleAssets',
 		register(registry, ctx) {
+			registry.register('bibleAssets.setCostumeFacing', async (input) =>
+				ctx.runWrapped(async () => {
+					const project = await ctx.openProjectForWork(input.workId)
+					const result = await setCostumeFacing(project, input)
+					if (result.changed)
+						ctx.publishWorkEvent(input.workId, {
+							type: 'bible.changed',
+							payload: {
+								workId: input.workId,
+								volumeId: input.volumeId,
+								reason: 'asset',
+							},
+						})
+					return result
+				}),
+			)
 			registry.register('bibleAssets.list', async (input) =>
 				ctx.runWrapped(async () =>
 					listPage(ctx, await ctx.openProjectForWork(input.workId), input),
@@ -384,7 +416,6 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 						throughChapterId,
 					} = input
 					const project = await ctx.openProjectForWork(workId)
-					const db = project.database
 					const asset = assetId
 						? project.store.getAsset(workId, assetId)
 						: undefined
@@ -417,11 +448,13 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 							'当前阅读范围没有该设定。',
 						)
 					const groups = assetId
-						? db
-								.prepare(
-									'SELECT group_id FROM asset_candidate_target WHERE work_id=? AND asset_id=? AND group_id>? ORDER BY group_id LIMIT ?',
-								)
-								.all(workId, assetId, cursor ?? '', limit + 1)
+						? candidateGroupPage(
+								project,
+								workId,
+								assetId,
+								cursor ?? '',
+								limit + 1,
+							)
 						: []
 					const more = groups.length > limit
 					if (more) groups.pop()
@@ -477,20 +510,26 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 							'新素材需要指定素材类型。',
 						)
 					const imageData = Buffer.from(input.dataBase64, 'base64')
-					return formalWrite(ctx, project, input, 'uploaded', (guard) =>
-						replaceAssetWithLocalUpload(project, {
-							...guard,
-							anchorId: input.anchorId,
-							workId: input.workId,
-							volumeId: work.volumeId,
-							assetId: input.assetId,
-							kind,
-							targetRevision: input.targetRevision,
-							imageData,
-							actor: 'user',
-							...(input.note ? { note: input.note } : {}),
-						}),
+					const { output } = await formalWrite(
+						ctx,
+						project,
+						input,
+						'uploaded',
+						(guard) =>
+							replaceAssetWithLocalUpload(project, {
+								...guard,
+								anchorId: input.anchorId,
+								workId: input.workId,
+								volumeId: work.volumeId,
+								assetId: input.assetId,
+								kind,
+								targetRevision: input.targetRevision,
+								imageData,
+								actor: 'user',
+								...(input.note ? { note: input.note } : {}),
+							}),
 					)
+					return output
 				}),
 			)
 
@@ -545,23 +584,33 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 			registry.register('bibleAssets.abandonCandidate', async (input) =>
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(input.workId)
-					return groupDto(
-						ctx,
+					const group = await abandonAssetCandidateTarget(
 						project,
-						await abandonAssetCandidateTarget(
-							project,
-							input.workId,
-							input.groupId,
-							input.assetId,
-						),
+						input.workId,
+						input.groupId,
+						input.assetId,
 					)
+					ctx.publishWorkEvent(input.workId, {
+						type: 'bible.changed',
+						payload: { workId: input.workId, reason: 'asset' },
+					})
+					return groupDto(ctx, project, group)
 				}),
 			)
 
 			registry.register('bibleAssets.rejectCandidate', async (input) =>
 				ctx.runWrapped(async () => {
 					const project = await ctx.openProjectForWork(input.workId)
-					const candidate = rejectCandidateByUser(project, input)
+					const candidate = await withAssetWriteLock(
+						project,
+						input.workId,
+						input.assetId,
+						() => rejectCandidateByUser(project, input),
+					)
+					ctx.publishWorkEvent(input.workId, {
+						type: 'bible.changed',
+						payload: { workId: input.workId, reason: 'asset' },
+					})
 					continueMovedPictures(ctx, project, input.workId)
 					return candidateDto(
 						ctx,
@@ -573,13 +622,14 @@ export const bibleAssetsHandlerModule: CapabilityHandlerModule<CrewHandlerContex
 			)
 
 			registry.register('bibleAssets.adoptCandidate', async (input) =>
-				ctx.runWrapped(async () =>
-					adoptCandidate(
+				ctx.runWrapped(async () => {
+					const { output } = await adoptCandidate(
 						ctx,
 						await ctx.openProjectForWork(input.workId),
 						input,
-					),
-				),
+					)
+					return output
+				}),
 			)
 		},
 	}

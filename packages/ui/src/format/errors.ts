@@ -1,6 +1,7 @@
 import type {
 	CommandError,
 	ConfigErrorReason,
+	CrewItem,
 	ImportErrorCode,
 	IssueKind,
 	PreflightProblemKind,
@@ -9,6 +10,7 @@ import type {
 	UnreadableProjectReason,
 } from '@novelive/creator/contract'
 import {
+	commandError,
 	parseInvalidConfigMessage,
 	stateErrorCodes,
 } from '@novelive/creator/contract'
@@ -27,6 +29,19 @@ export interface HumanizedError {
 	message: string
 	hint?: string
 	detail?: string
+}
+
+export function placeholderIssue(
+	item: Pick<CrewItem, 'issueKind' | 'invalidImage' | 'reason'>,
+): HumanizedError | undefined {
+	if (item.issueKind !== 'placeholder') return
+	return {
+		message: item.invalidImage
+			? t('图片服务未接受这张图，请检查图像内容和格式。')
+			: humanizeError(item.issueKind).message,
+		hint: t('已使用占位，仍可继续游玩。'),
+		detail: item.reason,
+	}
 }
 
 const modelIdleDiagnostics = new Set([
@@ -52,7 +67,7 @@ type Entry = { message: string; hint?: string; countMessage?: string }
 // 新增 kind/code 时此处会类型报错，必须补上本地化文案。
 const table: Record<AnyCode, Entry> = {
 	image_delivery_unknown: {
-		message: msg('未收到图片，服务商可能已经生成。再次发送可能重复计费。'),
+		message: msg('未收到图片，服务商可能已计费。重画可能重复计费。'),
 	},
 	model_list_missing: {
 		message: msg('这个地址没有返回模型列表，请核对接口地址，或手动添加模型。'),
@@ -425,6 +440,24 @@ export function humanizeError(input: unknown): HumanizedError {
 			if (entry) return render(entry, detail, count)
 		}
 		if (typeof record.code === 'string') {
+			if ('refusal' in input && commandError.check(input) && input.refusal) {
+				const { kind, words } = input.refusal
+				const message =
+					kind === 'model'
+						? t('模型服务找不到所选模型（HTTP 400）。')
+						: kind === 'parameter'
+							? t('所选模型不支持这次请求的参数（HTTP 400）。')
+							: t('模型服务拒绝了请求（HTTP 400）。')
+				return {
+					message: words
+						? `${message} ${t('服务返回：{{words}}', { words })}`
+						: message,
+					hint:
+						kind === 'parameter'
+							? t('请检查模型选项，或换用支持该参数的模型。')
+							: t('请在模型设置中核对模型 ID 和接口地址，或换一个模型。'),
+				}
+			}
 			// 结构化 invalid_config/vision_unsupported 的机器串优先于通用码映射：
 			// 它指明角色与具体问题，是创作者能直接行动的文案。机器串本身
 			// 是英文枚举拼接，不再落入 detail（detail 只放真正的技术细节）。

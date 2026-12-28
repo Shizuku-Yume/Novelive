@@ -162,14 +162,13 @@ describe('agent-crew domain layer', () => {
 	})
 
 	describe('clean single-version project.db', () => {
-		it('creates all core tables + auxiliary tables, PRAGMA user_version = 1, and zero legacy tables', async () => {
+		it('creates all core tables + auxiliary tables, current schema version, and zero legacy tables', async () => {
 			const { project } = await createProject('schema')
 
 			const versionRow = project.database
 				.prepare('PRAGMA user_version')
 				.get() as { user_version: number }
 			expect(versionRow.user_version).toBe(DOMAIN_DB_VERSION)
-			expect(DOMAIN_DB_VERSION).toBe(1)
 
 			const tableRows = project.database
 				.prepare(
@@ -484,7 +483,7 @@ describe('agent-crew domain layer', () => {
 				rWriterCh1.ruleId,
 			])
 
-			project.store.toggleRoleRule(rWriterCh1.ruleId, false)
+			project.store.updateRoleRule(rWriterCh1.ruleId, { enabled: false })
 			const enabledAfterToggle = project.store.listRoleRules(WORK_ID, {
 				role: 'writer',
 				chapterId: CHAPTER_ID,
@@ -494,6 +493,47 @@ describe('agent-crew domain layer', () => {
 				rAll.ruleId,
 				rWriterGlobal.ruleId,
 			])
+		})
+
+		it('settles once against dispatch time, never assigning elapsed time to receipt-only rows', async () => {
+			const { project } = await createProject('usage-elapsed')
+			const request = {
+				workId: WORK_ID,
+				role: 'producer' as const,
+				origin: 'chat' as const,
+				model: 'text',
+				connection: 'provider',
+				kind: 'text' as const,
+				requestKey: 'attempt',
+			}
+			const record = (
+				now: number,
+				pending: boolean,
+				cacheWriteTokens?: number,
+			) =>
+				project.store.recordUsage({
+					...request,
+					now,
+					pending,
+					cacheWriteTokens,
+				})
+			expect(record(100, true).elapsedMs).toBeNull()
+			record(110, true)
+			expect(record(150, false, 9)).toMatchObject({
+				elapsedMs: 50,
+				cacheWriteTokens: 9,
+			})
+			expect(record(200, false, 90)).toMatchObject({
+				elapsedMs: 50,
+				cacheWriteTokens: 9,
+			})
+			expect(
+				project.store.recordUsage({
+					...request,
+					requestKey: 'receipt',
+					now: 250,
+				}).elapsedMs,
+			).toBeNull()
 		})
 
 		it('records usage and summarizes by day, model, and role', async () => {
@@ -507,6 +547,7 @@ describe('agent-crew domain layer', () => {
 				model: 'gpt-5',
 				connection: 'openai',
 				inputTokens: 1000,
+				cacheWriteTokens: 230,
 				outputTokens: 400,
 				requestKey: 'r1',
 				kind: 'text',
@@ -539,6 +580,8 @@ describe('agent-crew domain layer', () => {
 				{
 					groupKey: '2026-12-01',
 					inputTokens: 1500,
+					cacheWriteTokens: 230,
+					totalInputTokens: 1730,
 					outputTokens: 600,
 					cacheReadTokens: 0,
 					imageCount: 0,
@@ -547,6 +590,8 @@ describe('agent-crew domain layer', () => {
 				{
 					groupKey: '2026-12-02',
 					inputTokens: 0,
+					cacheWriteTokens: 0,
+					totalInputTokens: 0,
 					outputTokens: 0,
 					cacheReadTokens: 0,
 					imageCount: 2,

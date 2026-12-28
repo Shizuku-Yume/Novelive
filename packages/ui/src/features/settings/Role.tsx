@@ -6,7 +6,7 @@ import {
 	type RoleModelBinding,
 	roleModelDefaults,
 } from '@novelive/creator/contract'
-import { useEffect, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
 	Button,
@@ -45,6 +45,8 @@ type RoleProps = PreferencesProps & {
 	role: CrewRoleId
 	local: boolean
 	onManagePresets?: () => void
+	onProvider: (id: string, binding: ProductionRole) => void
+	returnBinding: RefObject<ProductionRole | null>
 }
 export function Role(props: RoleProps) {
 	const { role, workId, local } = props
@@ -110,6 +112,8 @@ function RoleEditor({
 	steps,
 	onSaved,
 	onManagePresets,
+	onProvider,
+	returnBinding,
 }: RoleProps & {
 	view: View
 	variant?: View
@@ -118,6 +122,15 @@ function RoleEditor({
 }) {
 	const { t } = useTranslation('settings')
 	const [pending, set] = useSettingsDraft('role', workId, role)
+	const primary = useRef<HTMLButtonElement>(null)
+	const variantButton = useRef<HTMLButtonElement>(null)
+	useEffect(() => {
+		if (!returnBinding.current) return
+		const button =
+			returnBinding.current === 'painterVariant' ? variantButton : primary
+		returnBinding.current = null
+		button.current?.focus()
+	}, [returnBinding])
 	const { patch: draft = {}, diff, revision = view.revision } = pending ?? {}
 	const [writerPresets, setWriterPresets] =
 		useState<CommandOutput<'writer.presets.list'>>()
@@ -166,6 +179,17 @@ function RoleEditor({
 						: t('未指定'),
 				})}
 				{local && ' · ' + source[resolved.source]}
+				{provider && (
+					<Button
+						size="sm"
+						variant="ghost"
+						className={s.providerLink}
+						ref={key === 'painterVariant' ? variantButton : primary}
+						onClick={() => onProvider(provider.id, key)}
+					>
+						{t('查看供应商')}
+					</Button>
+				)}
 				{resolved.fallbackReason && (
 					<span className={s.problem}>
 						{' '}

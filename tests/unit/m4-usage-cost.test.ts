@@ -100,13 +100,17 @@ async function fixture(
 }
 
 /** OpenAI-completions SSE reply carrying the given token usage. */
-function sseReply(input: number, output: number) {
+function sseReply(input: number, output: number, written = 0) {
 	const chunks = [
 		{ choices: [{ index: 0, delta: { content: 'OK' } }] },
 		{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
 		{
 			choices: [],
-			usage: { prompt_tokens: input, completion_tokens: output },
+			usage: {
+				prompt_tokens: input,
+				completion_tokens: output,
+				prompt_tokens_details: { cache_write_tokens: written },
+			},
 		},
 	]
 	return new Response(
@@ -121,6 +125,7 @@ async function recordOneTextCall(
 	model: string,
 	input = 11,
 	output = 7,
+	written = 0,
 ) {
 	const store = createConfigStore(profile, createTestCipher(), true)
 	const base = configuration.models.fast
@@ -130,7 +135,7 @@ async function recordOneTextCall(
 		},
 	})
 	const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-		sseReply(input, output),
+		sseReply(input, output, written),
 	)
 	const connection = await store.resolveTextModel('fast')
 	await withUsage(project, workId, 'write', () =>
@@ -138,6 +143,96 @@ async function recordOneTextCall(
 	)
 	return fetch
 }
+
+test('standalone text counts cache writes once and distinguishes explicit zero', async () => {
+	await fixture(async (project, profile) => {
+		await recordOneTextCall(project, profile, 'offline', 17, 2, 6)
+		await recordOneTextCall(project, profile, 'offline', 0, 0)
+		const report = await listUsage(profile, { groupBy: 'origin' })
+		expect(report.groups).toMatchObject([
+			{
+				groupKey: 'editor',
+				requestCount: 2,
+				inputTokens: 11,
+				cacheWriteTokens: 6,
+				totalInputTokens: 17,
+			},
+		])
+		expect(report.totals).not.toHaveProperty('unreportedRequestCount')
+	})
+})
+
+test('standalone replies without usage are not settled as reported zero', async () => {
+	await fixture(async (project, profile) => {
+		const store = createConfigStore(profile, createTestCipher(), true)
+		await store.update({ models: { fast: configuration.models.fast } })
+		const connection = await store.resolveTextModel('fast')
+		const fetch = async () => {
+			const reply = sseReply(0, 0)
+			return new Response(
+				(await reply.text())
+					.split('\n')
+					.filter((line) => !line.includes('"usage"'))
+					.join('\n'),
+				{ headers: reply.headers },
+			)
+		}
+		await withUsage(project, workId, 'write', () =>
+			testTextConnection(connection, { fetch }),
+		)
+		const { records, totals } = await listUsage(profile)
+		expect(records).toMatchObject([
+			{ usage: { unreported: true, cacheWriteTokens: null } },
+		])
+		expect(totals).toMatchObject({ requestCount: 1, unreportedRequestCount: 1 })
+		expect(totals).not.toHaveProperty('missingCacheWriteRequestCount')
+	})
+})
+
+test('style ledger reads legacy and current receipts without assigning a work or duplicating requests', async () => {
+	await fixture(async (_, profile) => {
+		const row = {
+			timestamp: 10,
+			model: 'vision',
+			kind: 'text',
+			tokens: { input: 7, output: 5, cacheRead: 2 },
+		}
+		const current = {
+			...row,
+			timestamp: 11,
+			requestKey: 'style-1',
+			tokens: { ...row.tokens, cacheWrite: 3 },
+		}
+		await writeFile(
+			join(profile, 'usage-style-library.jsonl'),
+			[
+				row,
+				{ ...current, tokens: undefined, pending: true },
+				current,
+				{ ...current, tokens: { ...current.tokens, cacheWrite: 999 } },
+				{ ...current, tokens: undefined, pending: true },
+			]
+				.map((r) => `${JSON.stringify(r)}\n`)
+				.join(''),
+		)
+		const report = await listUsage(profile, { groupBy: 'origin' })
+		expect(report.groups).toMatchObject([
+			{
+				groupKey: 'style',
+				requestCount: 2,
+				totalInputTokens: 21,
+				cacheWriteTokens: 3,
+				missingCacheWriteRequestCount: 1,
+			},
+		])
+		expect(report.records.every((r) => r.usage.link === null)).toBe(true)
+		expect((await listUsage(profile, { workId })).records).toEqual([])
+		expect(
+			(await listUsage(profile, { since: 10, until: 11, model: 'vision' }))
+				.records,
+		).toMatchObject([{ usage: { cacheWriteTokens: null } }])
+	})
+})
 
 test('a catalog model persists only usage counters and connection identity', async () => {
 	await fixture(async (project, profile) => {
@@ -299,10 +394,12 @@ test('usage.list filters rows by work and since', async () => {
 	})
 })
 
-test('usage rows written before the connection column migrate with no identity', async () => {
+test('v1 usage migrates without inventing origin, elapsed time or cache writes', async () => {
 	await fixture(async (project, profile) => {
-		// Simulate a pre-v12 row: the column exists (post-migration) but the
-		// insert path of the era never wrote it.
+		project.database.exec(`ALTER TABLE usage DROP COLUMN cache_write_tokens;
+			ALTER TABLE usage DROP COLUMN origin;
+			ALTER TABLE usage DROP COLUMN elapsed_ms;
+			PRAGMA user_version = 1;`)
 		project.database
 			.prepare(
 				`INSERT INTO usage(request_key,work_id,created_at,role,model,connection,input_tokens,output_tokens,cache_read_tokens,kind,settled)
@@ -311,6 +408,16 @@ test('usage rows written before the connection column migrate with no identity',
 			.run(workId)
 		const [listed] = (await listUsage(profile)).records
 		expect(listed.usage).not.toHaveProperty('costUsd')
+		expect(listed.usage).toMatchObject({ origin: null, cacheWriteTokens: null })
+		expect(
+			project.database.prepare('SELECT elapsed_ms FROM usage').get()
+				?.elapsed_ms,
+		).toBeNull()
+		expect(
+			(await listUsage(profile, { groupBy: 'origin' })).groups,
+		).toMatchObject([
+			{ groupKey: null, totalInputTokens: 5, missingCacheWriteRequestCount: 1 },
+		])
 		expect('connection' in listed.usage).toBe(false)
 		expect('provider' in listed.usage).toBe(false)
 	})
@@ -330,6 +437,9 @@ test('workSpend aggregates requests, tokens and images by role', async () => {
 		expect(report.totals).toEqual({
 			requestCount: 5,
 			inputTokens: 840,
+			totalInputTokens: 840,
+			missingCacheWriteRequestCount: 4,
+			cacheWriteTokens: 0,
 			outputTokens: 640,
 			cacheReadTokens: 0,
 			imageCount: 3,
@@ -344,6 +454,8 @@ test('workSpend aggregates requests, tokens and images by role', async () => {
 		expect(missing.totals).toEqual({
 			requestCount: 0,
 			inputTokens: 0,
+			totalInputTokens: 0,
+			cacheWriteTokens: 0,
 			outputTokens: 0,
 			cacheReadTokens: 0,
 			imageCount: 0,
@@ -363,7 +475,7 @@ test('text dispatch and settlement notify with the same request timestamp', asyn
 	})
 })
 
-test('the creator runtime publishes one debounced usage.recorded event per burst', async () => {
+test('usage.recorded coalesces bursts without waiting for continuous production to stop', async () => {
 	const { createCreatorRuntime } = await import(
 		'../../packages/creator/src/app/host'
 	)
@@ -384,24 +496,16 @@ test('the creator runtime publishes one debounced usage.recorded event per burst
 			onEvent: (frame) => frames.push(frame as never),
 		})
 		try {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 			const before = Date.now()
 			// Three rows in one burst coalesce into exactly one event whose `at`
 			// is the newest row's timestamp.
-			for (let index = 0; index < 3; index++)
+			for (let index = 0; index < 3; index++) {
 				await withUsage(project, workId, 'write', () =>
 					recordImageUsage('burst-model', 1),
 				)
-			await expect
-				.poll(
-					() =>
-						frames.filter(
-							(frame) =>
-								frame.type === 'event' &&
-								frame.envelope?.event.type === 'usage.recorded',
-						).length,
-					{ timeout: 5_000, interval: 100 },
-				)
-				.toBe(1)
+				vi.advanceTimersByTime(750)
+			}
 			const frame = frames.find(
 				(candidate) =>
 					candidate.type === 'event' &&
@@ -413,9 +517,8 @@ test('the creator runtime publishes one debounced usage.recorded event per burst
 				at: number
 			}
 			expect(payload.workId).toBe(workId)
-			expect(payload.at).toBeGreaterThanOrEqual(before)
-			// The quiet window passed; no second event arrives for the burst.
-			await new Promise((resolve) => setTimeout(resolve, 2_400))
+			expect(payload.at).toBe(before + 1500)
+			vi.advanceTimersByTime(2400)
 			expect(
 				frames.filter(
 					(candidate) =>
@@ -424,6 +527,7 @@ test('the creator runtime publishes one debounced usage.recorded event per burst
 				),
 			).toHaveLength(1)
 		} finally {
+			vi.useRealTimers()
 			await runtime.shutdown()
 		}
 	})
@@ -511,6 +615,8 @@ test('even a catalog rate never leaks into production counters', async () => {
 		expect(report.totals).toEqual({
 			requestCount: 1,
 			inputTokens: 0,
+			totalInputTokens: 0,
+			cacheWriteTokens: 0,
 			outputTokens: 0,
 			cacheReadTokens: 0,
 			imageCount: 1,

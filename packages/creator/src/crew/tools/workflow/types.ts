@@ -1,5 +1,6 @@
 import type { WorkSettings } from '@novelive/format/model'
 import type { UiCardField } from '../../../agent-runtime'
+import type { DecisionReceipt } from '../../../contract/decisions'
 import type { CardAnswer } from '../../../domain/decisions'
 import type {
 	CrewRole,
@@ -16,13 +17,12 @@ export interface WorkflowControlHooks {
 	onResume?: (workId: string, reason?: string) => Promise<void> | void
 	/** 流程改过之后，等着的确认卡按新流程重来：不用停了就接着做。 */
 	onPlanChange?: (workId: string) => void
-	onAnswer?: (workId: string, answer: CardAnswer) => Promise<void>
+	onAnswer?: (workId: string, answer: CardAnswer) => Promise<DecisionReceipt>
 	onPriorityChange?: (
 		workId: string,
 		priority: number,
 		reason?: string,
 	) => Promise<void> | void
-	onFinalizeCanvas?: (workId: string, scopeId?: string) => Promise<void> | void
 }
 
 export interface WorkflowToolsContext {
@@ -30,7 +30,6 @@ export interface WorkflowToolsContext {
 		name: string
 		steps: import('../../../contract/settings').WorkflowStepDto[]
 	}[]
-	roleModelId?: string
 	roleSettings?: import('../../../contract/config-schema').ProductionSettings['roleSettings']
 	readRoleSettings?: () => Promise<WorkflowToolsContext['roleSettings']>
 	creationDefaults?: import('../../../contract/settings').CreationDefaults
@@ -98,6 +97,7 @@ export interface UpdateWorkSettingsDetails {
 
 export interface WorkflowControlDetails {
 	action: WorkflowControlArgs['action']
+	progress?: Pick<DecisionReceipt, 'status' | 'summary'>
 	work?: WorkRecord
 	priority?: number
 	reason?: string
@@ -106,7 +106,7 @@ export interface WorkflowControlDetails {
 }
 
 export interface WorkflowDispatchDetails {
-	mode: 'confirm_proposal' | 'executed'
+	mode: 'confirm_proposal' | DecisionReceipt['status']
 	actionKind: WorkflowDispatchArgs['actionKind']
 	targetId: string
 	proposalId: string

@@ -346,7 +346,13 @@ async function importProject(
 				workflowSteps: creation.steps,
 				preset: creation.workflowPreset,
 			})
-			seedPreferences(opened.database, item.workId, options, idea?.visualIdea)
+			seedPreferences(
+				opened.database,
+				item.workId,
+				options,
+				creation.steps,
+				idea?.visualIdea,
+			)
 		}
 		await opened.write(projectFiles.importReport, report)
 		const result = await readImportWizard(opened)

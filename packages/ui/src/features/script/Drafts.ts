@@ -1,8 +1,14 @@
-import type { DraftContent, DraftKey } from '@novelive/creator/contract'
+import type {
+	CommandInput,
+	CommandOutput,
+	DraftContent,
+	DraftKey,
+} from '@novelive/creator/contract'
 import { call, chapterKey, type Position } from '../source'
 import {
 	compile,
 	content,
+	type Editor,
 	encode,
 	lineText,
 	numericRevision,
@@ -10,9 +16,12 @@ import {
 	restored,
 	type Scene,
 } from './document'
+import { firstChange } from './revision'
 
 const writes = new Map<string, Promise<void>>()
 const lastBase = new Map<string, number>()
+// File intents are recovered on project open, not by retrying player sync.
+const pendingArt = new Set<string>()
 export function enqueue(
 	at: Position,
 	action: () => Promise<void>,
@@ -25,6 +34,48 @@ export function enqueue(
 		if (writes.get(id) === next) writes.delete(id)
 	})
 }
+/** 新图只用新编号；试播和采用都不能改掉原编辑器的素材表。 */
+export function withArt(
+	editor: Editor,
+	additions?: Editor['registry'],
+): Editor {
+	if (!additions?.entries.length) return editor
+	return {
+		...editor,
+		registry: {
+			...editor.registry,
+			entries: [...editor.registry.entries, ...additions.entries],
+		},
+	}
+}
+
+/** 采用本身就是一次草稿写入。排在已有暂存之后，重新打开章节也要等它完成。 */
+export function adoptArtDraft(
+	at: Position,
+	input: CommandInput<'direction.adoptArt'>,
+	check: () => void,
+) {
+	const { promise, resolve, reject } =
+		Promise.withResolvers<CommandOutput<'direction.adoptArt'>>()
+	enqueue(
+		at,
+		async () => {
+			check()
+			const result = await call('direction.adoptArt', input)
+			const id = chapterKey(at)
+			lastBase.set(id, input.baseRevision)
+			if (result.pendingMaterialization) pendingArt.add(id)
+			resolve(result)
+		},
+		reject,
+	)
+	return promise
+}
+
+export function flushDraft(at: Position) {
+	return writes.get(chapterKey(at))
+}
+
 export function keyFor(at: Position, revision: number): DraftKey {
 	return {
 		workId: at.workId,
@@ -33,7 +84,7 @@ export function keyFor(at: Position, revision: number): DraftKey {
 		baseRevision: revision,
 	}
 }
-export async function read(at: Position) {
+export async function read(at: Position, beforeApply?: Scene[]) {
 	const id = chapterKey(at)
 	await writes.get(id)
 	let syncPending = false
@@ -65,9 +116,14 @@ export async function read(at: Position) {
 		return {
 			editor,
 			syncPending,
+			pendingMaterialization: pendingArt.has(id),
 			key: draft ? key : keyFor(at, actual),
 			base: original,
 			initial,
+			change:
+				beforeApply && !syncPending
+					? firstChange(beforeApply, base)
+					: undefined,
 		}
 	} catch (reason) {
 		await call('editor.close', { ...at, editorId: editor.editorId })
@@ -81,6 +137,7 @@ export async function readDraft(at: Position) {
 		if (!different(content(base, initial))) return
 		return {
 			scenes: compile(editor, initial),
+			music: editor.music,
 			entries: editor.registry.entries,
 		}
 	} finally {
@@ -182,5 +239,5 @@ export async function prepare(at: Position, doc: Document, scenes: Scene[]) {
 		workId: at.workId,
 		draftId,
 	})
-	return { review: { draftId, impact } }
+	return { review: { draftId, impact, before: current } }
 }

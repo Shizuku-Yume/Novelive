@@ -1,3 +1,4 @@
+import { isAudioAction } from '../audio'
 import { type CompileOptions, compileScript } from '../compile'
 import { portraitsAt } from './portraits'
 
@@ -153,6 +154,42 @@ function anchorAbove(
 
 type CompiledSceneLike = ReturnType<typeof compileEditorScript>[number]
 
+function insertionPatch(
+	nvs: string,
+	base: number,
+	{ scene }: CompiledSceneLike,
+	after: number | null,
+	text: string,
+): ScriptLinePatch {
+	const raw = lines(nvs)
+	let index = ((after ?? scene.source.line) - base) * 2
+	let cues = ''
+	let setup = ''
+	if (after === null) {
+		// Keep opening sounds above the new sentence, but leave all visual
+		// directions attached to the old first beat, even when interleaved.
+		let setupStart: number | undefined
+		for (const line of scene.lines) {
+			if (line.type !== 'action') break
+			const at = (line.line - base) * 2
+			if (!isAudioAction(line)) setupStart ??= index + 1
+			else if (setupStart === undefined) index = at
+			else {
+				setup += raw.slice(setupStart, at - 1).join('')
+				cues += raw[at - 1] + raw[at]
+				setupStart = at + 1
+			}
+		}
+	}
+	const offset = raw.slice(0, index + 1).join('').length
+	const eol = raw[index + 1] ?? raw[index - 1] ?? '\n'
+	return {
+		offset,
+		before: nvs.slice(offset, offset + cues.length + setup.length),
+		after: `${cues}${eol}${text}${setup}`,
+	}
+}
+
 export function editScriptLine(
 	scenes: readonly SceneScript[],
 	sceneId: string,
@@ -187,20 +224,6 @@ export function editScriptLine(
 				'invalid_config',
 				'插入的句子不带句子 ID，保存时自动分配。',
 			)
-		// Position: end of the anchor's raw line (or of the `source` header for
-		// a scene-top insert), so following action lines keep their beat.
-		let position: ReturnType<typeof rawPosition>
-		if (edit.afterLineId === null) {
-			position = rawPosition(scene.nvs, base, compiledScene.scene.source.line)
-		} else {
-			position = rawPosition(
-				scene.nvs,
-				base,
-				beatOf(edit.afterLineId).line.line,
-			)
-		}
-		const rawLines = lines(scene.nvs)
-		const eol = rawLines[position.index + 1] ?? '\n'
 		const isTextual =
 			!trimmed.startsWith('@') ||
 			trimmed.startsWith('@caption') ||
@@ -211,11 +234,13 @@ export function editScriptLine(
 				? allocateLineId(scene.nvs)
 				: undefined
 		const inserted = reinsert ? trimmed : id ? `${trimmed} #${id}` : trimmed
-		const patch: ScriptLinePatch = {
-			offset: position.end,
-			before: '',
-			after: `${eol}${inserted}`,
-		}
+		const patch = insertionPatch(
+			scene.nvs,
+			base,
+			compiledScene,
+			edit.afterLineId === null ? null : beatOf(edit.afterLineId).line.line,
+			inserted,
+		)
 		const nvs = applyScriptLinePatch(scene.nvs, patch)
 		validate(scenes, scene, sceneIndex, nvs, options)
 		return {
@@ -295,57 +320,37 @@ export function editScriptLine(
 		}
 		const first = positions[0]
 		const last = positions[positions.length - 1]
+		let anchor =
+			edit.afterLineId === null ? null : beatOf(edit.afterLineId).line.line
+		// Re-splicing an adjacent block can swap its LF and CRLF separators.
+		const adjacent =
+			anchor === null
+				? compiledScene.scene.lines.find((line) => !isAudioAction(line))
+						?.line === first.line
+				: anchor + 1 === first.line
+		if (adjacent)
+			return {
+				patch: { offset: 0, before: '', after: '' },
+				nvs: scene.nvs,
+				previous: '',
+				next: '',
+				lineId: edit.lineId,
+				beforeAnchor: edit.afterLineId,
+				afterAnchor: edit.afterLineId,
+			}
 		const rawLines = lines(scene.nvs)
 		const trailingEol = rawLines[last.position.index + 1] ?? ''
-		const blockStart = first.position.offset
+		const leadingEol = trailingEol ? '' : rawLines[first.position.index - 1]
+		const blockStart = first.position.offset - leadingEol.length
 		const blockEnd = last.position.end + trailingEol.length
-		const blockText = scene.nvs.slice(blockStart, blockEnd)
+		const blockText = scene.nvs.slice(first.position.offset, last.position.end)
 		const without = scene.nvs.slice(0, blockStart) + scene.nvs.slice(blockEnd)
-		// insertion lands at the start of the line following the anchor (or
-		// right after the `source` header for a scene-top move).
-		const removedScene = { ...scene, nvs: without }
-		const removedScenes = scenes.map((item) =>
-			item === scene ? removedScene : item,
+		if (anchor !== null && anchor > last.line)
+			anchor -= last.line - first.line + 1
+		const rearranged = applyScriptLinePatch(
+			without,
+			insertionPatch(without, base, compiledScene, anchor, blockText),
 		)
-		const removedCompiled = compileEditorScript(removedScenes, options)
-		const removedBase = lineBase(removedScenes, sceneIndex)
-		let anchorPosition: { end: number; index: number }
-		if (edit.afterLineId === null) {
-			const sourceLine = removedCompiled[sceneIndex].scene.source.line
-			anchorPosition = rawPosition(without, removedBase, sourceLine)
-		} else {
-			const beat = removedCompiled[sceneIndex].beats.find(
-				({ line }) => line?.id === edit.afterLineId,
-			)
-			if (!beat?.line)
-				throw new ScriptEditError('not_found', '找不到移动目标位置。')
-			anchorPosition = rawPosition(without, removedBase, beat.line.line)
-		}
-		const removedLines = lines(without)
-		const anchorEol = removedLines[anchorPosition.index + 1]
-		// Insertion point in `without` coordinates: start of the line after
-		// the anchor. When the anchor is the file's last line (no trailing
-		// EOL), the block keeps its own trailing EOL so the anchor gains one
-		// from the splice.
-		const insertionPoint = anchorPosition.end + (anchorEol?.length ?? 0)
-		const blockEol = trailingEol || '\n'
-		let rearranged: string
-		if (anchorEol === undefined && insertionPoint === without.length) {
-			// Anchor lacks a trailing EOL: the block's trailing EOL terminates
-			// the anchor instead, and the block ends the file without one.
-			const stripped = blockText.replace(/\r\n?$|\n$/, '')
-			rearranged = `${without}${blockEol}${stripped}`
-		} else {
-			rearranged =
-				without.slice(0, insertionPoint) +
-				blockText +
-				without.slice(insertionPoint)
-		}
-		// A move that rearranges nothing (the block already sits at the
-		// target position) is a semantic no-op: reporting empty payloads
-		// lets the batch loop skip it instead of rewriting the file with
-		// whitespace churn and a phantom history row.
-		const unchanged = rearranged === scene.nvs
 		// Whole-scene exact patch: move rearranges two spans, so the patch
 		// covers the scene text; inverse undo stays exact.
 		const patch: ScriptLinePatch = {
@@ -358,8 +363,8 @@ export function editScriptLine(
 		return {
 			patch,
 			nvs,
-			previous: unchanged ? '' : first.position.raw.trim(),
-			next: unchanged ? '' : first.position.raw.trim(),
+			previous: first.position.raw.trim(),
+			next: first.position.raw.trim(),
 			lineId: edit.lineId,
 			beforeAnchor: anchorAbove(compiledScene, first.line),
 			afterAnchor: edit.afterLineId,

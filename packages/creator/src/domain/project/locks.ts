@@ -19,6 +19,14 @@ const projectQueues = new Map<string, Map<string, Promise<void>>>()
 
 export const artRegistryResource = 'art-registry'
 
+export function withWorkAssetRegistryLock<T>(
+	project: LockableProject,
+	workId: string,
+	apply: () => Promise<T>,
+): Promise<T> {
+	return withResourceLock(project, `asset-registry:${workId}`, apply)
+}
+
 export function chapterResourceLockKey(
 	workId: string,
 	chapterId: string,

@@ -1,11 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import {
-	type Character,
-	formatVersion,
-	projectFiles,
-} from '@novelive/format/model'
+import { formatVersion, projectFiles } from '@novelive/format/model'
 import {
 	compileEditorScript,
 	parseScript,
@@ -28,6 +22,7 @@ import {
 	withResourceLock,
 	writeAuditedFile,
 } from '../../domain/project'
+import { nameplateRules } from '../../domain/publication'
 import {
 	commitSceneEdits,
 	discardAcceptedMarks,
@@ -42,7 +37,7 @@ import {
 	paragraphCitation,
 } from '../../domain/source'
 import { existing, isFsError } from '../../fs-error'
-import type { Project } from '../../project'
+import { type Project, resolveBible } from '../../project'
 import { settingsRevision } from '../rules'
 
 type Snapshot = CommandOutput<'editor.editLine'>
@@ -285,6 +280,7 @@ export class ProjectEditor {
 					model.seq,
 					model.scripts,
 					scripts,
+					compileEditorScript(scripts, model.options),
 					'edit',
 				)
 				const { snapshot } = await this.loadChapter(chapterId)
@@ -315,7 +311,6 @@ export class ProjectEditor {
 				const scripts = model.scripts.map((item) =>
 					item === scene ? { ...scene, nvs } : item,
 				)
-				compileEditorScript(scripts, model.options)
 				const { chapterId } = input
 				await commitSceneEdits(
 					this.project,
@@ -324,6 +319,7 @@ export class ProjectEditor {
 					model.seq,
 					model.scripts,
 					scripts,
+					compileEditorScript(scripts, model.options),
 					'rewrite',
 				)
 				const { snapshot } = await this.loadChapter(chapterId)
@@ -381,7 +377,7 @@ export class ProjectEditor {
 		const [chapter, body, { assets, characterNames }] = await Promise.all([
 			project.read(projectFiles.chapter(ref)),
 			work.derivedFrom ? existing(readSource) : readSource(),
-			this.resources(),
+			this.resources(chapterId),
 		])
 		const source = body
 			?.toString('utf8')
@@ -478,39 +474,18 @@ export class ProjectEditor {
 		}
 	}
 
-	private async resources() {
+	private async resources(chapterId: string) {
 		const { project, volumeId, workId } = this
-		const { registry } = await resolveInheritedAssetRegistry(project, {
-			level: 'work',
-			volumeId,
-			workId,
-		})
-		const names = new Map<string, string>()
-		const characters: Character[] = []
-		for (const scope of [
-			{ level: 'series' },
-			{ level: 'volume', volumeId },
-			{ level: 'work', volumeId, workId },
-		] as const) {
-			const path = dirname(projectFiles.character(scope, 'character').path)
-			const files = await existing(() =>
-				readdir(join(project.root, path), { withFileTypes: true }),
-			)
-			for (const file of files ?? []) {
-				if (!file.isFile() || !/^[a-z0-9][a-z0-9_-]*\.json$/.test(file.name))
-					continue
-				const { entries } = await project.read(
-					projectFiles.character(scope, file.name.slice(0, -5)),
-				)
-				for (const entry of entries) {
-					names.set(entry.id, entry.name)
-					characters.push(entry)
-				}
-			}
-		}
+		const scope = { level: 'work', volumeId, workId } as const
+		const [{ registry }, bible] = await Promise.all([
+			resolveInheritedAssetRegistry(project, scope),
+			resolveBible(project, scope),
+		])
 		return {
-			assets: withStature(registry.entries, characters),
-			characterNames: Object.fromEntries(names),
+			assets: withStature(registry.entries, bible.character),
+			characterNames: nameplateRules(project, workId, bible).speakerNames(
+				chapterId,
+			),
 		}
 	}
 }

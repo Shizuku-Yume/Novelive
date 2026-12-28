@@ -94,8 +94,15 @@
 	--series-lightness: 0.58;
 }
 
+/* 存读档会先关闭菜单再提示，通知栈在舞台外；两处都从本层重新计算文字和焦点色。 */
+:where(.play-controls-backdrop, body:has(.play-root) [data-toast-stack]) {
+	color: var(--color-on-surface);
+	--focus-ring-color: var(--color-outline);
+}
+
 /* 暗色：黑曜石——近黑底色，带一点冷色反光 */
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+:where(.play-controls-backdrop, body:has(.play-root) [data-toast-stack]) {
 	color-scheme: dark;
 
 	--color-background: #111114;
@@ -323,6 +330,7 @@
 	--chat-width: 392px;
 	--chat-gap: var(--space-3);
 	--script-stage-w: min(100%, calc(48vh * 16 / 9));
+	--sample-stage-w: min(100%, calc(max(48vh, 100vh - 396px) * 16 / 9));
 	--script-discussion-directory-h: 35%;
 	--chat-max-content: 820px;
 
@@ -493,7 +501,7 @@
 :root {
 	--focus-ring-width: 2px;
 	--focus-ring-offset: 2px;
-	--focus-ring-color: var(--accent-border-35);
+	--focus-ring-color: var(--color-outline);
 }
 
 /* 播放器列表上限 */
@@ -571,4 +579,8 @@
 /* 作品主色只取色相，明度固定在暗舞台上可读的区间。 */
 .play-root {
 	--stage-accent: oklch(from var(--work-accent, #8fb4d4) 0.8 min(c, 0.11) h);
+	--stage-accent-ink: light-dark(
+		oklch(from var(--stage-accent) 0.45 c h),
+		var(--stage-accent)
+	);
 }

@@ -1,25 +1,26 @@
+import { hash } from 'node:crypto'
 import { projectFiles } from '@novelive/format/model'
-import { applyReplacements } from '../../config'
 import type { StoryRole } from '../../contract/story'
-import { alike, letterPairs } from '../../crew'
 import type { DomainProject } from '../../domain/project'
 import { DomainProjectError } from '../../domain/project'
 import { preferences } from '../../domain/settings'
 import {
+	checkedStream,
+	checkText,
 	describeStory,
 	hooksPrompt,
-	introduce,
 	listRuns,
-	parseStoryLine,
+	openingCast,
+	performTurn,
 	readRun,
 	readStory,
-	recall,
 	removeRun,
+	type StoryAsk,
 	StoryShelf,
 	type StorySource,
 	saveRun,
-	storyMessages,
-	turnPrompt,
+	sceneCast,
+	sourceLines,
 	viewPrompt,
 	vocabularyOf,
 } from '../../domain/story'
@@ -52,7 +53,7 @@ async function languageOf(
 
 /** 改过剧本的场次要重新写提示和视角。 */
 const versionOf = (scene: StorySource['world']['scenes'][number]) =>
-	`${scene.sceneId}:${scene.lines.length}:${scene.lines.reduce((n, l) => (n * 31 + l.text.length) | 0, 7)}`
+	`${scene.sceneId}:${hash('sha256', JSON.stringify(scene))}`
 
 export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 	capability: 'story',
@@ -117,17 +118,27 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				fetch: ctx.deps.fetch,
 				...request,
 			})
-		const storedHooks = async (shelf: StoryShelf, source: StorySource) => {
-			const stored = new Map(
-				Object.entries(
-					(await shelf.read<Record<string, { hook: string; heat: number }>>(
-						hooksFile,
-					)) ?? {},
-				),
-			)
+		const storyAsk =
+			(
+				opened: Awaited<ReturnType<typeof open>>,
+				streamId: string,
+				signal: AbortSignal,
+			): StoryAsk =>
+			(systemPrompt, messages, onLine) =>
+				ask(opened, streamId, { systemPrompt, messages, onLine, signal })
+		const storedHooks = async (
+			shelf: StoryShelf,
+			source: StorySource,
+			scenes = source.world.scenes,
+		) => {
 			const hooks: Hooks = new Map()
-			for (const scene of source.world.scenes) {
-				const known = stored.get(versionOf(scene))
+			const stored =
+				await shelf.read<Record<string, { hook: string; heat: number }>>(
+					hooksFile,
+				)
+			if (!stored) return hooks
+			for (const scene of scenes) {
+				const known = stored[versionOf(scene)]
 				if (known) hooks.set(scene.sceneId, known)
 			}
 			return hooks
@@ -187,6 +198,8 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					(s) => s.chapterId,
 				)
 				const language = await languageOf(project, ref)
+				const writeHook = storyAsk(opened, `story-hooks:${ref.workId}`, signal)
+				const cast = missing.size ? openingCast(source.world) : []
 				const written = await Promise.allSettled(
 					[...missing.values()].slice(0, hookChapters).map(async (scenes) => {
 						let reply = ''
@@ -195,7 +208,7 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 							messages: [
 								{
 									role: 'user',
-									content: hooksPrompt(source.world, scenes, language),
+									content: hooksPrompt(cast, scenes, language),
 								},
 							],
 							onLine: (line) => {
@@ -203,18 +216,28 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 							},
 							signal,
 						})
-						const known = new Set(scenes.map((s) => s.sceneId))
+						const known = new Map(scenes.map((s) => [s.sceneId, s]))
 						for (const row of JSON.parse(
 							reply.slice(reply.indexOf('['), reply.lastIndexOf(']') + 1),
-						) as { scene: string; hook: string; heat: number }[])
-							if (known.has(row.scene) && row.hook)
-								hooks.set(row.scene, {
-									hook: String(row.hook).replace(/[。.]$/, ''),
-									heat: Math.max(
-										1,
-										Math.min(5, Math.round(Number(row.heat)) || 3),
-									),
-								})
+						) as { scene: string; hook: string; heat: number }[]) {
+							const scene = known.get(row.scene)
+							if (!scene || !row.hook || hooks.has(row.scene)) continue
+							const fix = checkText(
+								{
+									ask: writeHook,
+									cast: sceneCast(scene, cast),
+									heard: [],
+								},
+								row.hook,
+							)
+							hooks.set(row.scene, {
+								hook: fix ? await fix() : row.hook,
+								heat: Math.max(
+									1,
+									Math.min(5, Math.round(Number(row.heat)) || 3),
+								),
+							})
+						}
 					}),
 				)
 				signal?.throwIfAborted()
@@ -231,7 +254,7 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					)
 				// 写好的先留下；哪章没写成，再报出来。
 				const failed = written.find((r) => r.status === 'rejected')
-				if (failed && !hooks.size) throw failed.reason
+				if (failed) throw failed.reason
 				return {
 					hooks: [...hooks].map(([sceneId, hook]) => ({ sceneId, ...hook })),
 				}
@@ -244,43 +267,77 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				ctx.runWrapped(async () => {
 					using opened = await open({ workId, version })
 					const { project, ref, shelf } = opened
-					const { world } = await readStory(project, ref)
+					const source = await readStory(project, ref)
+					const { world } = source
 					const scene = world.scenes.find((s) => s.sceneId === sceneId)
 					if (!scene)
 						throw new DomainProjectError('not_found', '找不到这一场。', sceneId)
-					const key = `${versionOf(scene)}:${identity(role)}`
+					const vocabulary = vocabularyOf(
+						source,
+						role,
+						{ chapterId: scene.chapterId, sceneId },
+						await shelf.extras(),
+					)
+					const key = `view2:${versionOf(scene)}:${identity(role)}`
 					const stored = (await shelf.read<Views>(viewsFile)) ?? {}
 					if (stored[key]) return { lines: stored[key] }
-					const narration = new Set(
-						scene.lines.filter((l) => l.narration).map((l) => l.id),
+					const sourceRows = sourceLines(
+						scene,
+						vocabulary.cast,
+						role.characterId,
 					)
+					const narration = new Map(
+						sourceRows
+							.filter(({ line }) => line.narration)
+							.map((row) => [row.line.id, row]),
+					)
+					const heard = sourceRows.flatMap(({ line }) =>
+						line.narration || line.inner ? [] : [line.text],
+					)
+					const cast = sceneCast(scene, vocabulary.cast, role.characterId)
 					const lines: Record<string, string> = {}
-					if (narration.size)
-						await ask(opened, streamId, {
-							systemPrompt: '你改写视觉小说的叙述视角，只输出要求的行。',
-							messages: [
-								{
-									role: 'user',
-									content: viewPrompt(
-										world,
-										scene,
-										role,
-										await languageOf(project, ref),
-									),
-								},
-							],
-							onLine(line) {
+					const writeView = storyAsk(opened, streamId, signal)
+					if (narration.size) {
+						const prompt = viewPrompt(
+							sourceRows,
+							role,
+							await languageOf(project, ref),
+						)
+						await checkedStream<string>(
+							(push) =>
+								writeView(
+									'你改写视觉小说的叙述视角，只输出要求的行。',
+									[{ role: 'user', content: prompt }],
+									push,
+								),
+							(line) => {
 								const [, lineId, text] =
 									/^\s*([0-9a-f]{4})[|｜](?:旁白[|｜])?(.+)$/.exec(line) ?? []
-								if (!lineId || !narration.has(lineId)) return
-								lines[lineId] = text.trim()
-								ctx.publishWorkEvent(workId, {
-									type: 'story.view',
-									payload: { streamId, lineId, text: lines[lineId] },
-								})
+								const row = narration.get(lineId)
+								if (!row || lines[lineId] || !text.trim()) return
+								const publish = (value: string) => {
+									lines[lineId] = value
+									ctx.publishWorkEvent(workId, {
+										type: 'story.view',
+										payload: { streamId, lineId, text: value },
+									})
+								}
+								const fix = checkText(
+									{
+										ask: writeView,
+										cast: cast.map((c) => ({
+											...c,
+											alias: row.labels?.get(c.id) ?? c.alias,
+										})),
+										heard: heard.slice(0, row.heard),
+									},
+									text,
+								)
+								if (fix) return async () => publish(await fix())
+								publish(text)
 							},
-							signal,
-						})
+						)
+					}
 					await shelf.write(
 						viewsFile,
 						{ ...(await shelf.read<Views>(viewsFile)), [key]: lines },
@@ -303,6 +360,8 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					beats,
 					now,
 					opening,
+					prefix,
+					action,
 				},
 				signal,
 			) =>
@@ -312,87 +371,60 @@ export const storyHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					const source = await readStory(project, ref)
 					const extras = await shelf.extras()
 					const vocabulary = vocabularyOf(source, role, anchor, extras)
-					if (role.about) introduce(vocabulary, { me: true, text: role.about })
-					recall(vocabulary, now.called)
-					for (const beat of beats) introduce(vocabulary, beat)
-					const messages = storyMessages(role, beats, now, opening)
 					const writer = await writerSettingsOf(ctx.deps, project, workId)
+					const scene = source.world.scenes.find(
+						(s) =>
+							s.chapterId === chapterId &&
+							(chapterId !== anchor.chapterId || s.sceneId === anchor.sceneId),
+					)
+					const settled = now.events?.some(
+						(e) =>
+							e.chapterId === chapterId &&
+							['resolved', 'ending'].includes(e.kind),
+					)
+					const pressure =
+						scene && !settled
+							? (await storedHooks(shelf, source, [scene])).get(scene.sceneId)
+									?.hook
+							: undefined
+					const incoming =
+						scene && !settled
+							? [
+									...new Set([
+										...scene.opening.sprites.map((id) => id.split('/')[0]),
+										...scene.lines
+											.slice(0, 6)
+											.flatMap((l) =>
+												l.speaker && !l.inner && !l.narration
+													? [l.speaker]
+													: [],
+											),
+									]),
+								]
+							: []
 					let steps = 0
-					let closed = false
-					let reply = ''
-					const said: ReturnType<typeof letterPairs>[] = []
-					// 续写时：正文已经够了就只收记录行，不够才接着收正文。
-					let resumed: 'records' | 'more' | undefined
-					const request = {
-						systemPrompt: turnPrompt({
-							world: source.world,
-							earlier: source.earlier,
-							hooks: await storedHooks(shelf, source),
-							vocabulary,
-							cgs: new Map(
-								source.assets
-									.filter((a) => a.kind === 'cg')
-									.map((a) => [a.id, a.description.slice(0, 70)]),
-							),
-							role,
-							anchor,
-							chapterId,
-							recent: messages
-								.slice(-5)
-								.map((m) => m.content)
-								.join('\n'),
-							language: await languageOf(project, ref),
-							style: writer.style,
-							places: extras.places,
-						}),
-						onLine(line: string) {
-							if (resumed === 'records' && !line.trim().startsWith('#')) return
-							reply += `${line}\n`
-							for (const step of parseStoryLine(line, vocabulary)) {
-								if (step.type === 'say') {
-									step.text =
-										applyReplacements(step.text, writer.replacements) ||
-										step.text
-									const pairs = letterPairs(step.text)
-									// 模型续写时常从头复述，说过的不再说。
-									if (
-										resumed &&
-										pairs.size > 3 &&
-										said.some((old) => alike(old, pairs))
-									)
-										continue
-									said.push(pairs)
-								}
-								steps++
-								if (step.type === 'say') introduce(vocabulary, step)
-								closed ||= step.type === 'choices' || step.type === 'ending'
-								ctx.publishWorkEvent(workId, {
-									type: 'story.step',
-									payload: { streamId, step },
-								})
-							}
+					await performTurn({
+						role,
+						vocabulary,
+						beats,
+						now,
+						opening,
+						prefix,
+						pressure,
+						action,
+						incoming,
+						style: writer.style,
+						language: await languageOf(project, ref),
+						ask: storyAsk(opened, streamId, signal),
+						emit(step) {
+							signal?.throwIfAborted()
+							steps++
+							ctx.publishWorkEvent(workId, {
+								type: 'story.step',
+								payload: { streamId, step },
+							})
 						},
-						signal,
-					}
-					await ask(opened, streamId, { ...request, messages })
-					// 有时只写一两句就停：接着写完，别让玩家对着空场。
-					if (!closed && reply.trim()) {
-						resumed = said.length > 4 ? 'records' : 'more'
-						await ask(opened, streamId, {
-							...request,
-							messages: [
-								...messages,
-								{ role: 'assistant', content: reply },
-								{
-									role: 'user',
-									content:
-										resumed === 'records'
-											? '（剧情写到这里就好。只补写最后几行 # 记录，#在 和 #可以 一定要有。）'
-											: '（还没写完。不要重复上面的，接着往下写：把我刚才的话回应了，再写最后几行 # 记录，#可以 一定要有。）',
-								},
-							],
-						})
-					}
+					})
 					return { steps }
 				}),
 		)

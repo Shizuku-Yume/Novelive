@@ -5,6 +5,7 @@ import { LayerPicker } from '../PlayActions'
 import { ChaptersScreen } from './ChaptersScreen'
 import type { PlayerControlsProps } from './control-types'
 import './controls.css'
+import '../reading-themes.css'
 import { DialogueActions } from './Dialogue'
 import { EndOverlays } from './EndOverlays'
 import { MenuScreen } from './MenuScreen'
@@ -66,12 +67,37 @@ export function PlayerControls(props: PlayerControlsProps) {
 		ended = false,
 		reread = false,
 		nextChapter,
-		onReplayChapter,
+		complete,
+		onReplay,
 		onCloseProducer,
 	} = props
 	const state = usePlayerControlState(props)
 	const { screen, setScreen, hidden, settings, auto, chapterThumbs, panel } =
 		state
+	if (screen === 'title') {
+		return (
+			<section
+				ref={panel}
+				className="play-reading-preview"
+				data-reading-theme={state.readingTheme}
+				role="dialog"
+				aria-modal="true"
+				aria-label={workTitle}
+				onKeyDown={(event) => {
+					if (event.key === 'Tab') event.preventDefault()
+				}}
+			>
+				<Button
+					variant="unstyled"
+					className="play-reading-title"
+					aria-label={t('返回游玩设置')}
+					onClick={() => setScreen('settings')}
+				>
+					<strong>{workTitle}</strong>
+				</Button>
+			</section>
+		)
+	}
 	const title =
 		screen === 'menu'
 			? t('播放菜单')
@@ -96,6 +122,8 @@ export function PlayerControls(props: PlayerControlsProps) {
 			)}
 			{!hidden && (
 				<EndOverlays
+					approval={project?.approval}
+					onDraftEnd={props.onDraftEnd}
 					waiting={waiting}
 					awaitingClick={awaitingClick}
 					nextChapter={nextChapter}
@@ -107,11 +135,17 @@ export function PlayerControls(props: PlayerControlsProps) {
 					onResume={onResume}
 					exit={exit}
 					onLibrary={onLibrary}
-					onReplayChapter={onReplayChapter}
+					complete={complete}
+					storyLink={props.storyLink}
+					onReplay={() => {
+						if (complete) state.stopPlayback()
+						onReplay()
+					}}
 				/>
 			)}
 			{!hidden && !screen && controller && (
 				<QuickBar
+					complete={complete}
 					onCloseProducer={onCloseProducer}
 					state={state}
 					exit={exit}

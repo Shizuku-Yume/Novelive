@@ -125,6 +125,7 @@ export function retryableTail(
 		)
 	const newer = project.database
 		.prepare(`SELECT 1 FROM session_entry WHERE session_id=? AND actor='user' AND kind='message'
+		AND NOT (origin IS 'pipeline' AND json_extract(content_json,'$.ruleDecisionId') IS NOT NULL)
 		AND seq>(SELECT seq FROM session_entry WHERE entry_id=?) AND (task_id IS NULL OR task_id<>?) LIMIT 1`)
 		.get(input.sessionId, execution.tailEntryId, execution.taskId)
 	if (newer)

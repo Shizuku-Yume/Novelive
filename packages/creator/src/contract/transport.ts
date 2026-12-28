@@ -37,6 +37,12 @@ export const commandErrorSchema = obj({
 	code: oneOf(commandErrorCodes),
 	message: str(),
 	preflight: opt(preflightIssueSchema),
+	refusal: opt(
+		obj({
+			kind: oneOf(['model', 'parameter', 'request'] as const),
+			words: opt(str()),
+		}),
+	),
 })
 
 export const eventsListCommand = {

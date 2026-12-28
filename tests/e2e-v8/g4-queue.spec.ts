@@ -203,12 +203,18 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 				).toBeVisible()
 				await page.getByTestId('open-studio').click()
 				await expect(page.getByTestId('studio-unknown')).toContainText(
-					'1 张图没拿到结果',
+					'未收到 1 张图，服务商可能已计费',
 				)
 				await expect(page.getByTestId('production-control')).toHaveText(
 					'继续制作',
 				)
-				await button('打开制作队列').click()
+				await page
+					.getByTestId('studio-unknown')
+					.getByRole('button', { name: '去制作队列' })
+					.click()
+				await expect(unknown).toContainText(
+					'未收到图片，服务商可能已计费。重画可能重复计费。',
+				)
 				await shot('g4-unknown')
 				expect(server.requests).toHaveLength(count)
 				const held = await entry()
@@ -223,6 +229,9 @@ test('G4 4、5、11 / R608、609 / S31 / C08：队列操控与执行投影同源
 				const images = () =>
 					server.requests.filter((r) => r.roleHint === 'image')
 				const beforeRetry = images().length
+				await unknown.getByRole('button', { name: '允许重画这张' }).click()
+				await expect(unknown).toHaveCount(0)
+				expect(images()).toHaveLength(beforeRetry)
 				server.holdNextImages(true)
 				await first.getByRole('button', { name: '继续制作' }).click()
 				await server.waitForHeldImage(50000)

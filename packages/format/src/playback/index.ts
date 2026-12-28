@@ -7,6 +7,18 @@ import type {
 	TextLine,
 } from '../script'
 
+import { nameplate } from '../script/speakers'
+
+export {
+	cameraProjection,
+	direct,
+	emptyStage,
+	type StageView,
+	slotX,
+	stageCover,
+	stageView,
+} from './stage'
+
 export interface SentenceRef {
 	chapterId: string
 	sceneId: string
@@ -41,12 +53,13 @@ function playbackCue(
 	if (!line) return { kind: 'stage' }
 	if (line.id === undefined) throw new Error('编译后的台词或等待缺少 ID')
 	if (line.type === 'wait') return { kind: 'wait', lineId: line.id }
-	const { kind, speaker, alias, content } = line
-	const displayName =
-		alias ??
-		(speaker !== undefined && Object.hasOwn(speakerNames, speaker)
+	const { kind, speaker, content } = line
+	const displayName = nameplate(
+		line,
+		speaker !== undefined && Object.hasOwn(speakerNames, speaker)
 			? speakerNames[speaker]
-			: speaker)
+			: (line.voiceSource?.fallback ?? speaker),
+	)
 	return {
 		kind: 'text',
 		position: { chapterId, sceneId, sentenceId: line.id },
@@ -81,6 +94,7 @@ export type StageSlot = NonNullable<CompiledAction['assets'][number]['slot']>
 
 export interface SpriteState {
 	assetId: AssetId
+	shadow?: true
 	position: StageSlot
 	transform: {
 		x: number

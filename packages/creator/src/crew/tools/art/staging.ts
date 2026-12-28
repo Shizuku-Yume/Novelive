@@ -33,6 +33,7 @@ export function stagingDoubts(
 	heard?: ReadonlySet<string>,
 	/** 每句台词出现时说话人在不在台上。 */
 	present?: ReadonlyMap<ScriptLine, boolean>,
+	verifiedCast = false,
 ): { doubt: Doubt; id: string; at?: string }[] {
 	const spoken = new Map<string, number>()
 	for (const id of speakersOf(scene)) spoken.set(id, (spoken.get(id) ?? 0) + 1)
@@ -69,7 +70,7 @@ export function stagingDoubts(
 				? { doubt: 'flat' as const, id }
 				: [],
 		),
-		...[...away].flatMap(([id, lines]) =>
+		...(verifiedCast ? [] : [...away]).flatMap(([id, lines]) =>
 			lines.length >= 3
 				? {
 						doubt: 'away' as const,
@@ -78,7 +79,7 @@ export function stagingDoubts(
 					}
 				: [],
 		),
-		...offStage.flatMap(([id, count]) =>
+		...(verifiedCast ? [] : offStage).flatMap(([id, count]) =>
 			count >= 4 ? { doubt: 'unseen' as const, id } : [],
 		),
 		...[...onStage].flatMap((id) => {
@@ -141,6 +142,7 @@ export const stagingAdvice = (
 export async function chapterStagingReview(
 	project: DomainProject,
 	ref: ChapterRef,
+	verifiedCast = false,
 ) {
 	const scope = {
 		level: 'work',
@@ -178,6 +180,7 @@ export async function chapterStagingReview(
 				castAfter(scenes.slice(0, i + 1), assets),
 				heard,
 				present,
+				verifiedCast,
 			).map((d) => ({ ...d, title: scene.title })),
 	)
 	found.push(...reverted)

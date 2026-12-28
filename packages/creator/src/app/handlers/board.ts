@@ -6,6 +6,7 @@ import {
 } from '../../domain'
 import { chaptersPage, stepRows } from '../../domain/board'
 import { latestCheck } from '../../domain/settings'
+import { bookUsage, pictureForecast } from '../../domain/usage'
 import { CREW_TOOL_DISPLAY_OPTIONS } from './dto'
 import type { CapabilityHandlerModule, CrewHandlerContext } from './types'
 
@@ -69,6 +70,16 @@ export function readProjectedSteps(
 export const boardHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 	capability: 'board',
 	register(registry, ctx) {
+		registry.register('crew.bookUsage', ({ workId }) =>
+			ctx.runWrapped(async () =>
+				bookUsage(await ctx.openProjectForWork(workId), workId),
+			),
+		)
+		registry.register('crew.pictureForecast', ({ workId }) =>
+			ctx.runWrapped(async () =>
+				pictureForecast(await ctx.openProjectForWork(workId), workId),
+			),
+		)
 		registry.register('crew.chapters', async (input) =>
 			ctx.runWrapped(async () => {
 				const project = await ctx.openProjectForWork(input.workId)

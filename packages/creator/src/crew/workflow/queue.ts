@@ -44,6 +44,9 @@ export interface WorkRunOutcome {
 	detail?: string
 	pendingReviewItemId?: string
 	disposition?: 'awaiting_assets' | 'not_dispatched' | 'superseded'
+	/** 只有这一章没做完，不妨碍做别的章。 */
+	chapterOnly?: boolean
+	imagePause?: boolean
 }
 export type WorkRunnerFn = (
 	workId: string,
@@ -87,7 +90,8 @@ export class ProductionSlotQueue {
 			s.order === null &&
 			!s.productionRequested &&
 			!s.manualStop &&
-			!s.resumeRequired
+			!s.resumeRequired &&
+			!pendingRequests(p, workId).some(({ ref }) => ref.requestKind === 'image')
 		)
 			return
 		this.works.add(workId)
@@ -245,11 +249,12 @@ export class ProductionSlotQueue {
 	async resume(workId: string, chapterId?: string, signal?: AbortSignal) {
 		signal?.throwIfAborted()
 		const p = this.project(workId)
-		// 点继续就是同意把没拿到结果的请求重发一次。
+		// 文字回复可随制作继续；结果不明的付费绘图必须逐张确认。
 		for (const { row, owner, retryable, ref } of pendingRequests(p, workId))
 			if (
 				retryable &&
 				row.state === 'unknown' &&
+				ref.requestKind !== 'image' &&
 				(owner || ref.requestKind !== 'text')
 			)
 				await requestExplicitRetry(p, {
@@ -284,7 +289,8 @@ export class ProductionSlotQueue {
 		if (
 			!remaining.runnable.length &&
 			!remaining.activeTaskIds.length &&
-			!remaining.blockingItemIds.length
+			!remaining.blockingItemIds.length &&
+			!pendingRequests(p, workId).some(({ ref }) => ref.requestKind === 'image')
 		)
 			requestTask(p, productionDemand(workId, chapterId))
 		this.projectStatus(workId)
@@ -451,6 +457,15 @@ export class ProductionSlotQueue {
 				) {
 					store.interrupt(task.executionId, 'needs_attention')
 					indexInterruptions(project, workId)
+					// 单图仍要等原请求获准才能接续，不要把排在后面的制作也停下。
+					if (
+						task.kind === 'asset' &&
+						pendingRequests(project, workId).some(
+							({ ref, row }) =>
+								ref.requestKind === 'image' && row.targetId === task.targetId,
+						)
+					)
+						return
 					db.prepare(
 						"UPDATE work SET status='needs_attention',resume_required=1,queue_reason=? WHERE work_id=?",
 					).run(result.detail ?? null, workId)

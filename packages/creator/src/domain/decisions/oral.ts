@@ -49,6 +49,7 @@ export function oralDecision(
 	if (
 		!ref ||
 		!proposal ||
+		proposal.actionKind === 'rules.write' ||
 		proposal.sessionId !== sessionId ||
 		!isDeepStrictEqual(bound, ref) ||
 		(selectedCandidateId &&

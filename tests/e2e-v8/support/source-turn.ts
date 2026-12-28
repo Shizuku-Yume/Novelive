@@ -4,12 +4,14 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { buffer } from 'node:stream/consumers'
 import { expect, type Page } from '@playwright/test'
+import sharp from 'sharp'
 import { configureCrew } from './studio'
 
 export async function holdTurn(page: Page, upstream: string) {
 	const release = Promise.withResolvers<void>()
 	const requests: string[] = []
 	const errors: unknown[] = []
+	let doubleNextImage = false
 	const proxy = createServer(async (req, res) => {
 		try {
 			const body = await buffer(req)
@@ -30,7 +32,20 @@ export async function holdTurn(page: Page, upstream: string) {
 				'content-type':
 					response.headers.get('content-type') ?? 'application/json',
 			})
-			res.end(Buffer.from(await response.arrayBuffer()))
+			if (doubleNextImage && req.url?.includes('/images/') && response.ok) {
+				doubleNextImage = false
+				const result = (await response.json()) as {
+					data: { b64_json: string }[]
+				}
+				const other = await sharp(
+					Buffer.from(result.data[0].b64_json, 'base64'),
+				)
+					.negate({ alpha: false })
+					.png()
+					.toBuffer()
+				result.data.push({ b64_json: other.toString('base64') })
+				res.end(JSON.stringify(result))
+			} else res.end(Buffer.from(await response.arrayBuffer()))
 		} catch (cause) {
 			errors.push(cause)
 			res.destroy()
@@ -43,6 +58,9 @@ export async function holdTurn(page: Page, upstream: string) {
 	await configureCrew(page, 'http://127.0.0.1:' + address.port)
 	return {
 		requests,
+		returnTwoImages() {
+			doubleNextImage = true
+		},
 		wait: () => expect.poll(() => requests.length).toBeGreaterThan(0),
 		release: () => release.resolve(),
 		async close() {

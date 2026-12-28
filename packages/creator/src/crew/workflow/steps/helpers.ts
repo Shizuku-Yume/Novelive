@@ -13,6 +13,7 @@ import type {
 	MessageFocus,
 	SessionRecord,
 } from '../../../domain/project'
+import { readVisiblePlan } from '../../../domain/screening'
 import { readChapterScripts } from '../../../domain/script'
 import {
 	effectiveWork,
@@ -20,6 +21,12 @@ import {
 	rolePreference,
 } from '../../../domain/settings'
 import { SourceIndex, sourceImportId } from '../../../domain/source'
+import {
+	chapterPictureDemand,
+	effectivePictureIds,
+	needsPainting,
+	picturePrompt,
+} from '../../../domain/usage'
 import { renderRolePrompt } from '../../roles'
 import type { AssetPoolTask } from '../asset-pool'
 import {
@@ -140,12 +147,7 @@ export function assetRecordToPoolTask(
 	const meta = asset.metadata
 	const metaChapterId =
 		typeof meta.chapterId === 'string' ? meta.chapterId : fallbackChapterId
-	const promptSummary =
-		typeof meta.promptSummary === 'string'
-			? meta.promptSummary
-			: typeof meta.description === 'string'
-				? meta.description
-				: undefined
+	const promptSummary = picturePrompt(asset)
 	const characterId =
 		typeof meta.characterId === 'string'
 			? meta.characterId
@@ -190,9 +192,8 @@ function drawableAssets(project: DomainProject, workId: string) {
 			.map((row) => String(row.target_id)),
 	)
 	return (asset: AssetRecord) =>
-		asset.status === 'pending' ||
-		asset.status === 'stale' ||
-		(asset.status === 'needs_attention' && !awaitingRevision.has(asset.assetId))
+		needsPainting(asset) &&
+		(asset.status !== 'needs_attention' || !awaitingRevision.has(asset.assetId))
 }
 
 export function collectPendingInitialVisualTasks(
@@ -211,62 +212,32 @@ export function collectPendingInitialVisualTasks(
 	)
 }
 
-/** 这张图还没照着重画的那次要求。 */
-function repaintRequest(project: DomainProject, asset: AssetRecord) {
-	const row = project.database
-		.prepare(
-			`SELECT json_extract(b.preview,'$.reason') reason FROM rework_batch b, json_each(b.preview,'$.repaintIds') r
-			WHERE b.work_id=? AND r.value=? AND NOT EXISTS (
-				SELECT 1 FROM asset_candidate c WHERE c.work_id=b.work_id AND c.asset_id=r.value
-				AND c.state='adopted' AND c.created_at>b.created_at
-			) ORDER BY b.created_at DESC LIMIT 1`,
-		)
-		.get(asset.workId, asset.assetId)
-	return row && String(row.reason)
-}
-
-export function collectPendingChapterAssets(
+export async function collectPendingChapterAssets(
 	project: DomainProject,
 	workId: string,
 	chapter: ChapterRecord,
 	skipInspection: boolean,
-): AssetPoolTask[] {
+): Promise<AssetPoolTask[]> {
 	const assets = project.store.listAssets(workId)
 	const drawable = drawableAssets(project, workId)
+	if (!assets.some(drawable)) return []
 	const byId = new Map(assets.map((asset) => [asset.assetId, asset]))
-	const selected = new Map<string, AssetRecord>()
-
-	const includeWithBase = (asset: AssetRecord) => {
-		if (selected.has(asset.assetId)) return
-		selected.set(asset.assetId, asset)
-		if (asset.baseAssetId) {
-			const base = byId.get(asset.baseAssetId)
-			if (base && drawable(base)) {
-				includeWithBase(base)
-			}
-		}
-	}
-
-	// 前面章节登记、本章也用到的图，过期后同样要画。
-	const used = new Set(
-		project.database
-			.prepare(
-				'SELECT asset_id FROM chapter_asset_ref WHERE work_id=? AND chapter_id=?',
-			)
-			.all(workId, chapter.chapterId)
-			.map((row) => String(row.asset_id)),
+	const chapters = [chapter.chapterId]
+	const { used } = await effectivePictureIds(
+		project,
+		workId,
+		chapters,
+		byId,
+		true,
 	)
-	for (const asset of assets) {
-		if (!drawable(asset)) continue
-		const metaChapterId = asset.metadata.chapterId
-		if (
-			metaChapterId === chapter.chapterId ||
-			metaChapterId === undefined ||
-			used.has(asset.assetId)
-		) {
-			includeWithBase(asset)
-		}
-	}
+	const { selected, reasons } = chapterPictureDemand(
+		project,
+		workId,
+		new Set(chapters),
+		byId,
+		used,
+		drawable,
+	)
 
 	return availableImageTasks(
 		project,
@@ -277,18 +248,11 @@ export function collectPendingChapterAssets(
 				chapter.chapterId,
 				skipInspection,
 			)
-			const request = repaintRequest(project, asset)
-			return request
-				? {
-						...task,
-						promptSummary: [
-							task.promptSummary,
-							`创作者这次重画的要求（和前面冲突时以此为准）：${request}`,
-						]
-							.filter(Boolean)
-							.join('\n'),
-					}
-				: task
+			// 尝试记录应冻结本次使用的章节版本，不改变最初登记的归属。
+			task.chapterId = chapter.chapterId
+			const request = reasons.get(asset.assetId)
+			if (request) task.promptSummary = picturePrompt(asset, request)
+			return task
 		}),
 	)
 }
@@ -318,7 +282,7 @@ export async function computeWorkflowStepHash(
 	const rules = project.store
 		.listRoleRules(workId, {
 			role,
-			chapterId,
+			chapterId: chapterId ?? null,
 			enabledOnly: true,
 		})
 		.map((r) => ({
@@ -357,15 +321,13 @@ export async function computeWorkflowStepHash(
 					maxRetries: stepSpec.maxRetries,
 					maxReviewRounds: stepSpec.maxReviewRounds,
 					batchingMode: stepSpec.batchingMode,
-					options: stepSpec.options ?? null,
+					// 换模型只影响后面的活，做完的不作废。
+					options: stepSpec.options
+						? { ...stepSpec.options, modelBinding: undefined }
+						: null,
 				}
 			: null,
 		rolePreference: roleSettings,
-		modelBinding:
-			stepSpec?.options?.modelBinding ??
-			prefs.memberModelOverrides?.[role] ??
-			baseCtx?.roleModelId ??
-			null,
 		workSettings: effective
 			? {
 					language: effective.language,
@@ -465,6 +427,18 @@ export async function computeWorkflowStepHash(
 					),
 				}))
 				baseParts.dialogueHash = hashUtf8(JSON.stringify(nonActionContent))
+				// 交接变化需要重新编排；导演自己的回执不能使同轮续交失效。
+				const { changes, narration } = readVisiblePlan(
+					project,
+					workId,
+					chapterId,
+					scripts.scenes.map(({ sceneId, source }) => ({
+						sceneId,
+						nvs: source,
+					})),
+				)
+				if (changes.length) baseParts.visibleChanges = changes
+				if (narration.length) baseParts.narration = narration
 			} catch {
 				baseParts.dialogueHash = null
 			}

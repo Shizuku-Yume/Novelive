@@ -5,6 +5,7 @@
 	"exports": {
 		"./contract": "./src/contract/index.ts",
 		"./host-runtime/cache": "./src/host-runtime/cache.ts",
+		"./host-runtime/music": "./src/infra/music/index.ts",
 		"./share/installed": "./src/share/installed.ts",
 		"./share/project": "./src/share/project.ts"
 	},

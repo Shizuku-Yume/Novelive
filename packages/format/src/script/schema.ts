@@ -62,6 +62,7 @@ const textSchema = obj({
 	kind: oneOf(['dialogue', 'inner', 'narration', 'caption']),
 	speaker: opt(str()),
 	alias: opt(str()),
+	voiceSource: opt(obj({ source: str(), fallback: opt(str()) })),
 	id: opt(lineId),
 	content: arr(inlineSchema),
 	click: bool(),

@@ -3,7 +3,7 @@ import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { runCoreAgent } from '../../agent-runtime'
 import type { DomainProject } from '../../domain'
-import { usageConnections } from '../../infra/usage'
+
 import type { BoundTextModel } from '../../models'
 import { scopedUsage } from '../../usage'
 
@@ -62,7 +62,13 @@ export async function tell({
 	fetch,
 	signal,
 }: StoryRequest) {
-	const usage = scopedUsage(project.database, workId, randomUUID(), 'chat')
+	const usage = scopedUsage(
+		project.database,
+		workId,
+		randomUUID(),
+		'chat',
+		'story',
+	)
 	let handed = 0
 	const hand = (text: string, done: boolean) => {
 		const lines = text.split('\n')
@@ -83,17 +89,7 @@ export async function tell({
 			if (event.type === 'message_update' && event.message.role === 'assistant')
 				hand(textOf(event.message), false)
 		},
-		onRequestUsage: (used) =>
-			usage.begin(
-				'chat',
-				model.id,
-				'text',
-				usageConnections.has(model) ? model : undefined,
-			)({
-				inputTokens: used.input,
-				outputTokens: used.output,
-				cacheReadTokens: used.cacheRead,
-			}),
+		beginUsage: (key) => usage.begin('chat', model.id, 'text', model, key),
 	})
 	if (lastAssistantMessage) hand(textOf(lastAssistantMessage), true)
 }

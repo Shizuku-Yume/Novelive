@@ -1,24 +1,22 @@
 /* 外层定位壳与内层入场动画严格分离 */
 .tipShell {
 	position: fixed;
+	width: max-content;
+	max-width: min(var(--pane-w-420), calc(100% - var(--space-5)));
 	z-index: 200;
-	transform: translate(-50%, -100%);
+	transform: translateX(-50%);
 	pointer-events: none;
-}
-
-.tipShell[data-below="true"] {
-	transform: translate(-50%, 0);
 }
 
 .tipBubble {
 	display: block;
-	max-width: calc(100% - var(--space-5));
+	overflow-wrap: anywhere;
 	padding: var(--space-px-5) var(--space-px-10);
 	border-radius: var(--radius-inset);
 	background: var(--color-primary);
 	box-shadow: var(--shadow-pop);
 	color: var(--color-on-primary);
 	font-size: var(--text-13);
-	white-space: nowrap;
+	white-space: pre-line;
 	animation: fade-up var(--dur-fast) var(--ease-out);
 }

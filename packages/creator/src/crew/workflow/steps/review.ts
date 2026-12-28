@@ -301,6 +301,7 @@ const reviewTools = [
 	'script_read_chapter',
 	'script_read_context',
 	'script_search',
+	'craft_read',
 	'rules_list',
 ] as const
 
@@ -319,6 +320,8 @@ function reviewPrompt(
 	].filter(Boolean)
 	return [
 		`请审校章节「${chapter.title}」（${chapter.chapterId}）。原文、设定、上一章末尾和现稿都附在下面，不用重读；对照后核对${checks.join('、')}，一次列全问题。`,
+		'同次 review_submit 用 visibleChanges 交接原文和现稿明确发生的画面变化（每场通常 0–4 项，可空）。每项填 sceneId、lineId、change；叙述中确实进场的人用 entrants 列全角色 ID，同句同人只填一次。写清画外和暂不揭示身份的语境。这不是问题单，不要为此改稿。',
+		'旁白正在介绍或描写谁，用 narration 按 sceneId、lineId 逐句列 subjects 角色编号，代词、改称沿用本人；其中原文要求此刻不能入画者列入 unseen。这不是登场。仅提名、回忆、假设、转述和画外声音不算。没有明确对象就不填。',
 		'能改到句子的问题都在 review_submit 的对应条目里附上 fix，程序会直接写入，不再退给编剧；只有要重新编写的问题才不附。' +
 			(staged
 				? '本章已经排过演出：演出或画面要返工时，先提交下游提案（文字也要编剧改的再加退回单），review_submit 放在最后；提交后本轮结束。'

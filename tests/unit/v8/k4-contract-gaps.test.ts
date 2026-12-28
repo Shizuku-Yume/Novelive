@@ -315,11 +315,15 @@ it('双卷工程中 editor.imageRevision / editor.regenerateImage / editor.selec
 		replay: {
 			mode: 'record',
 			directory: cassetteDir,
-			fetch: async () =>
+			fetch: async (url, init) =>
 				new Response(
 					JSON.stringify({
 						created: 1_700_000_000,
-						data: [{ b64_json: pngBytes.toString('base64') }],
+						data: (await new Request(url, init).text()).includes('harbor')
+							? [Buffer.from('broken'), webpBytes, pngBytes].map((bytes) => ({
+									b64_json: bytes.toString('base64'),
+								}))
+							: [{ b64_json: pngBytes.toString('base64') }],
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } },
 				),
@@ -511,7 +515,7 @@ it('双卷工程中 editor.imageRevision / editor.regenerateImage / editor.selec
 			}),
 		).rejects.toMatchObject({ code: 'not_found' })
 
-		// Multi-candidate regenerateImage + selectImage on volume-scope background
+		// Both background requests return two good images and an unreadable one.
 		const bgBefore = await call('editor.imageRevision', {
 			workId: workB,
 			assetId: volBgId,
@@ -525,14 +529,14 @@ it('双卷工程中 editor.imageRevision / editor.regenerateImage / editor.selec
 		})
 		expect(regenBg.status).toBe('candidates')
 		if (regenBg.status !== 'candidates') throw new Error('expected candidates')
-		expect(regenBg.candidates).toHaveLength(2)
+		expect(regenBg.candidates).toHaveLength(4)
 		const pending = await call('editor.pendingResults', { workId: workB })
 		expect(pending.results).toHaveLength(1)
 		const selected = await call('editor.selectImage', {
 			workId: workB,
 			assetId: volBgId,
 			expectedRevision: bgBefore.revision,
-			candidateId: regenBg.candidates[0].id,
+			candidateId: regenBg.candidates[1].id,
 		})
 		expect(selected.revision).not.toBe(bgBefore.revision)
 		expect(project.store.getAsset(workB, volBgId)?.revision).toBe(2)
@@ -540,6 +544,8 @@ it('双卷工程中 editor.imageRevision / editor.regenerateImage / editor.selec
 			(await call('editor.pendingResults', { workId: workB })).results,
 		).toEqual([])
 		const updatedBytes = await project.readFile(volBgPath)
+		const { channels } = await sharp(updatedBytes).stats()
+		expect(channels[2].mean).toBeGreaterThan(channels[0].mean)
 		expect(createHash('sha256').update(updatedBytes).digest('hex')).toBe(
 			project.store.getAsset(workB, volBgId)?.currentContent?.contentId,
 		)

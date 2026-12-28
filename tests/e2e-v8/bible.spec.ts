@@ -1,14 +1,12 @@
 import { ok } from 'node:assert/strict'
-import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { expect, type Locator, type Page, test } from '@playwright/test'
-import { kernelSse, textSse } from '../fixtures/kernel-sse'
+import { expect, type Locator, test } from '@playwright/test'
+import { withArchivist } from './support/archivist'
 import { picture } from './support/pictures'
 import { callCreator, publishV8Chapter } from './support/project'
 import { waitFontsAndImages } from './support/shoot'
-import { configureCrew, onStudio } from './support/studio'
+import { onStudio } from './support/studio'
 
 async function fits(viewport: Locator) {
 	await expect
@@ -29,74 +27,6 @@ async function fillsTile(button: Locator) {
 	await expect(img).toBeVisible()
 	expect(await img.boundingBox()).toEqual(frame)
 	await expect(img).toHaveCSS('object-fit', 'contain')
-}
-async function withArchivist(
-	page: Page,
-	workId: string,
-	importId: string,
-	run: (
-		write: (
-			collection: string,
-			entry: { id: string } & Record<string, unknown>,
-		) => Promise<void>,
-	) => Promise<void>,
-) {
-	const replies: Response[] = []
-	const server = createServer(async (req, res) => {
-		req.resume()
-		const next = replies.shift()
-		if (!next) {
-			res.writeHead(500).end()
-			return
-		}
-		res
-			.writeHead(200, { 'Content-Type': 'text/event-stream' })
-			.end(await next.text())
-	})
-	try {
-		server.listen(0, '127.0.0.1')
-		await once(server, 'listening')
-		const address = server.address()
-		if (!address || typeof address === 'string')
-			throw new Error('No local reference endpoint')
-		await configureCrew(page, 'http://127.0.0.1:' + address.port)
-		const { session } = await callCreator(page, 'session.open', {
-			workId,
-			role: 'archivist',
-			anchorKind: 'import',
-			anchorId: importId,
-			origin: 'user',
-		})
-		const write = async (
-			collection: string,
-			entry: { id: string } & Record<string, unknown>,
-		) => {
-			const text = '已核对：' + entry.id
-			replies.push(
-				kernelSse('bible_write', { collection, entry }),
-				textSse(text),
-			)
-			await callCreator(page, 'session.send', {
-				workId,
-				sessionId: session.sessionId,
-				text: '核对设定：' + entry.id,
-			})
-			await expect
-				.poll(
-					async () =>
-						(
-							await callCreator(page, 'session.get', {
-								workId,
-								sessionId: session.sessionId,
-							})
-						).entries.at(-1)?.text,
-				)
-				.toBe(text)
-		}
-		await run(write)
-	} finally {
-		await server[Symbol.asyncDispose]()
-	}
 }
 
 test('R611–613 · 设定集、素材与出处', async () => {
@@ -219,6 +149,30 @@ test('R611–613 · 设定集、素材与出处', async () => {
 				await expect(
 					page.getByTestId('bible').locator('[data-pane-width="300"]'),
 				).toBeVisible({ visible: width >= 1600 })
+			})
+			const facing = pane.getByRole('tablist', { name: /画面朝向/ }).first()
+			const right = facing.getByRole('tab', { name: '朝右' })
+			const asymmetry = pane
+				.getByRole('tablist', { name: /非对称细节/ })
+				.first()
+			const no = asymmetry.getByRole('tab', { name: '无' })
+			await facing.getByRole('tab', { name: '未知' }).press('End')
+			await asymmetry.getByRole('tab', { name: '未判断' }).press('End')
+			await expect(right).toHaveAttribute('aria-selected', 'true')
+			await expect(no).toHaveAttribute('aria-selected', 'true')
+			await tab('档案')
+			await tab('造型与表情')
+			await expect(right).toHaveAttribute('aria-selected', 'true')
+			await expect(no).toHaveAttribute('aria-selected', 'true')
+			const registered = await callCreator(page, 'bibleAssets.list', { workId })
+			expect(
+				registered.bible.character.find((c) => c.id === 'alice')
+					?.costumeFacings,
+			).toContainEqual({
+				assetId,
+				contentId: before.asset?.currentContent?.contentId,
+				direction: 'right',
+				asymmetric: false,
 			})
 			const hero = pane.getByTestId('bible-picture').first()
 			const replace = hero.getByRole('button', { name: '换成我的图' })

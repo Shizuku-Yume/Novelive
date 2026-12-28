@@ -27,14 +27,21 @@ import { sceneRefs } from '../../domain/publication'
 import {
 	DomainScriptError,
 	type DownstreamConflict,
+	type ReadChapterScriptsScene,
 	readChapterScripts,
 	saveSceneScript,
 	scriptChange,
 	validateSceneScript,
 } from '../../domain/script'
+import {
+	advanceSelection,
+	type ManualTurn,
+	type TurnAuthority,
+} from '../../domain/sessions'
 import { takePage } from './page'
 import {
 	type EditableScene,
+	type EditSceneOperation,
 	editChapterLines,
 	hasText,
 	lineEditFields,
@@ -47,6 +54,7 @@ const assetRefs = (source: string) =>
 	)
 
 export interface ScriptToolsContext {
+	manualTurn?: ManualTurn
 	project: DomainProject
 	workId: string
 	volumeId: string
@@ -244,6 +252,59 @@ function errorCard(
 				}
 			: {}),
 	}
+}
+
+// 通用改稿会自动寻找别场的句子、合并空场、替换舞台指令。选段不走这些分支。
+function replaceSelectedLines(
+	scope: Extract<TurnAuthority, { authority: 'selected_lines' }>,
+	params: {
+		chapterId: string
+		sceneId: string
+		mode: string
+		script?: string
+		edits?: EditSceneOperation[]
+	},
+	revision: number | undefined,
+	scene: ReadChapterScriptsScene | undefined,
+) {
+	if (scope.revision !== revision)
+		throw new Error('选段所在章节已经改动，请重新选句。')
+	if (
+		params.chapterId !== scope.chapterId ||
+		params.sceneId !== scope.sceneId ||
+		params.mode !== 'replace_lines' ||
+		params.script !== undefined ||
+		!params.edits?.length ||
+		!scene ||
+		scene.parsed.length !== 1
+	)
+		throw new Error('这次只能按句修改选段，不能改别处或整场替换。')
+	const raw = scene.source.split(/(\r\n?|\n)/)
+	const allowed = new Set(scope.lineIds)
+	const lines = scene.parsed[0].lines
+	for (const edit of params.edits) {
+		const id = edit.lineId.trim().replace(/^#/, '').toLowerCase()
+		const line = lines.find((l) => l.type === 'text' && l.id === id)
+		if (
+			!allowed.delete(id) ||
+			line?.type !== 'text' ||
+			edit.insertBefore ||
+			edit.insertAfter ||
+			edit.remove ||
+			!edit.newLine?.trim() ||
+			/[\r\n]/.test(edit.newLine)
+		)
+			throw new Error('只能替换选中的句子，每句写一行，不能插入或删除。')
+		const text = edit.newLine
+			.trim()
+			.replace(/\s+#([0-9a-f]{4})$/, (suffix, mark) =>
+				mark === id ? '' : suffix,
+			)
+		if (/\s+#[0-9a-f]{4}$/.test(text))
+			throw new Error('不能更换选中句子的编号。')
+		raw[(line.line - 1) * 2] = `${text} #${id}`
+	}
+	return raw.join('')
 }
 
 export function createScriptTools(ctx: ScriptToolsContext) {
@@ -674,13 +735,18 @@ export function createScriptTools(ctx: ScriptToolsContext) {
 				}
 
 				let nextSource: string
+				const scope = ctx.manualTurn?.current
+				const selection =
+					scope?.authority === 'selected_lines' ? scope : undefined
+				if (selection && params.chapterId !== selection.chapterId)
+					throw new Error('这次只能修改选段所在的章节。')
 				const current = await readChapterScripts(ctx.project, ref)
 				let chapterScene = current.scenes.find(
 					(s) => s.sceneId === params.sceneId,
 				)
 				// 删空的场并进了相邻的场时，写的是相邻那一场。
 				let into: EditableScene | undefined
-				if (params.mode === 'replace_scene' && params.script) {
+				if (!selection && params.mode === 'replace_scene' && params.script) {
 					// 句子编号在一章里是唯一的：从别的场照抄来的句子不再写一遍。
 					const taken = new Map(
 						current.scenes
@@ -701,14 +767,21 @@ export function createScriptTools(ctx: ScriptToolsContext) {
 						? { ...params, script }
 						: { ...params, mode: 'remove_scene' }
 				}
-				if (params.mode === 'remove_scene')
+				if (!selection && params.mode === 'remove_scene')
 					params = {
 						...params,
 						edits: [...lineIds(chapterScene?.source ?? '').keys()].map(
 							(lineId) => ({ lineId, remove: true }),
 						),
 					}
-				if (params.mode !== 'replace_scene') {
+				if (selection) {
+					nextSource = replaceSelectedLines(
+						selection,
+						params,
+						chapterRecord?.revision,
+						chapterScene,
+					)
+				} else if (params.mode !== 'replace_scene') {
 					if (!params.edits || params.edits.length === 0) {
 						const msg =
 							params.mode === 'remove_scene'
@@ -809,6 +882,40 @@ export function createScriptTools(ctx: ScriptToolsContext) {
 					})
 				}
 
+				if (selection && chapterScene) {
+					const before = chapterScene.parsed[0].lines
+					const after = validation.scenes[0].lines
+					if (
+						validation.scenes.length !== 1 ||
+						before.length !== after.length ||
+						before.some((line, index) => {
+							if (
+								line.type !== 'text' ||
+								!line.id ||
+								!selection.lineIds.includes(line.id)
+							)
+								return false
+							const updated = after[index]
+							return (
+								updated.type !== 'text' ||
+								updated.id !== line.id ||
+								updated.kind !== line.kind ||
+								updated.speaker !== line.speaker ||
+								updated.alias !== line.alias ||
+								updated.voiceSource?.source !== line.voiceSource?.source ||
+								updated.voiceSource?.fallback !== line.voiceSource?.fallback ||
+								updated.click !== line.click ||
+								!updated.content.some(
+									(part) => part.type === 'text' && part.text.trim(),
+								)
+							)
+						})
+					)
+						throw new Error(
+							'只能修改选段正文，不能改变说话人、行类型或演出指令。',
+						)
+				}
+
 				if (!into && nextSource === chapterScene?.source) {
 					const msg = '这几句现稿本来就是这样，没有改动。'
 					return errorResult(msg, {
@@ -876,9 +983,13 @@ export function createScriptTools(ctx: ScriptToolsContext) {
 					actor: ctx.role,
 					expectedRevision: chapterRecord?.revision,
 					customMarks,
-					assignLineIds: true,
+					assignLineIds: !selection,
 					signal,
 					onRecord(saved, sceneIndex) {
+						if (scope !== ctx.manualTurn?.current)
+							throw new Error('委托范围已经改变，请按新范围重新提交。')
+						if (selection)
+							advanceSelection(ctx.project, selection, saved.revision)
 						if (sceneIndex >= 0) sceneLabel = `场景 ${sceneIndex + 1}`
 						const hasConflict =
 							saved.downstreamConflict.requiresProducerDecision
@@ -922,6 +1033,7 @@ export function createScriptTools(ctx: ScriptToolsContext) {
 					},
 				})
 				if (!proposalId) throw new Error('剧本改动未写入会话。')
+				if (selection) selection.revision = saveResult.revision
 				let after = into?.sceneId ?? params.sceneId
 				let revision = saveResult.revision
 				for (const source of extra) {

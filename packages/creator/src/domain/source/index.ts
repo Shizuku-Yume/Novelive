@@ -3,6 +3,7 @@ export {
 	captureCitation,
 	chapterCitation,
 	hasSource,
+	locatedParagraphs,
 	paragraphCitation,
 	readSourcePage,
 	resolveCitation,
@@ -14,6 +15,7 @@ export {
 	remap,
 	remapChapters,
 	SourceError,
+	type SourceImage,
 	type SourcePlacement,
 	type SourceVolume,
 	sourceImportId,
@@ -26,7 +28,7 @@ export {
 	omittedOriginalChapters,
 	projectOmittedSections,
 } from './omitted'
-export { SourceIndex } from './store'
+export { decodeSearchCursor, SourceIndex } from './store'
 export type {
 	IndexedParagraph,
 	SourceIndexParagraph,

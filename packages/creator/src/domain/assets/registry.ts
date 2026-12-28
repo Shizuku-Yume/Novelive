@@ -13,6 +13,7 @@ import {
 	type AssetKind,
 	type DomainProject,
 	isFsError,
+	withWorkAssetRegistryLock,
 } from '../project'
 
 export type AssetRegistryReader = {
@@ -80,20 +81,6 @@ export function withStature<T extends AssetRegistry['entries'][number]>(
 				: undefined
 		return stature === undefined ? entry : { ...entry, stature }
 	})
-}
-
-/** 名牌跟着当前设定走；没有建设定的路人沿用发布时的名字。 */
-export function withNames(
-	published: Readonly<Record<string, string>>,
-	characters: readonly Character[],
-): Record<string, string> {
-	const current = new Map(characters.map((c) => [c.id, c.name]))
-	return Object.fromEntries(
-		Object.entries(published).map(([id, name]) => [
-			id,
-			current.get(id) ?? name,
-		]),
-	)
 }
 
 export async function resolveInheritedAssetRegistry(
@@ -177,14 +164,6 @@ export async function resolveWorkAsset(
 		assetRow,
 		targetRevision: assetRow?.revision ?? 0,
 	}
-}
-
-export function withWorkAssetRegistryLock<T>(
-	project: DomainProject,
-	workId: string,
-	apply: () => Promise<T>,
-): Promise<T> {
-	return project.locks.withLock(`asset-registry:${workId}`, apply)
 }
 
 export async function upsertWorkAssetRegistryEntry(

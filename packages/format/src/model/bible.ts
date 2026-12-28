@@ -11,7 +11,7 @@ import {
 	str,
 	union,
 } from '@earendil-works/pi-schema'
-import { entityId, open, paragraphId, version } from './metadata'
+import { assetId, entityId, open, paragraphId, version } from './metadata'
 
 const entry = {
 	id: entityId,
@@ -50,6 +50,15 @@ const styleReference = obj(
 	open,
 )
 const named = { name: str(), originalName: opt(str()) }
+
+/** Screen direction of the verified base drawing, not the character's anatomical left. */
+export const costumeFacingSchema = obj({
+	assetId,
+	contentId: str({ minLength: 1 }),
+	direction: oneOf(['unknown', 'left', 'front', 'right']),
+	/** Absence means the drawing has not been judged for asymmetric details. */
+	asymmetric: opt(bool()),
+})
 
 const characterFields = {
 	...entry,
@@ -90,6 +99,8 @@ const characterFields = {
 			open,
 		),
 	),
+	// A drawn costume need not have a planned costume entry, especially in old works.
+	costumeFacings: opt(arr(costumeFacingSchema)),
 	costumes: opt(
 		arr(
 			obj(
@@ -98,6 +109,8 @@ const characterFields = {
 					name: opt(str()),
 					description: str(),
 					fromChapter: opt(entityId),
+					/** 只在特定事件中出现，不画常态立绘。 */
+					eventOnly: opt(bool()),
 				},
 				open,
 			),

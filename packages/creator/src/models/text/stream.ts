@@ -15,6 +15,8 @@ import {
 import {
 	beginContextUsage,
 	SpendBudgetError,
+	TextReceipt,
+	textCounters,
 	type UsageReceipt,
 } from '../../infra/usage'
 import { createReplayFetch } from '../../replay/index.js'
@@ -208,6 +210,7 @@ export function createTextStream(
 			}
 			let result: AssistantMessage
 			let receipt: UsageReceipt | undefined
+			let evidence: TextReceipt | undefined
 			const cacheRetention =
 				options?.cacheRetention === 'long' && !supportsLongCacheRetention(model)
 					? 'short'
@@ -249,6 +252,7 @@ export function createTextStream(
 								firstTokenMs: null,
 							}
 						receipt = beginContextUsage(model.id, 'text', model)
+						if (receipt) evidence = new TextReceipt()
 						const response = await fetch(input, init).catch((error) => {
 							if (httpAttempt) httpAttempt.transportFailedAt = performance.now()
 							if (error instanceof SpendBudgetError) spendError = error
@@ -281,6 +285,7 @@ export function createTextStream(
 						await options?.onResponse?.(response, currentModel)
 					},
 					async onProviderStreamEvent(event, currentModel) {
+						evidence?.observe(event)
 						resetWatchdog()
 						const codes = errorFields(event)
 						if (codes) fields = codes
@@ -321,11 +326,8 @@ export function createTextStream(
 				finishAttempt(spendError.code)
 				return fail(spendError.code, spendError.message, undefined, spendError)
 			}
-			receipt?.({
-				inputTokens: result.usage.input,
-				outputTokens: result.usage.output,
-				cacheReadTokens: result.usage.cacheRead,
-			})
+			const reported = evidence?.reported(result.usage)
+			if (reported) receipt?.(textCounters(reported))
 			usage = usage ? sumUsage(usage, result.usage) : result.usage
 			const empty =
 				(result.stopReason === 'stop' || result.stopReason === 'length') &&

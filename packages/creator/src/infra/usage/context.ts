@@ -1,24 +1,30 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { ProductionUsage } from '../../contract/usage'
+import type { ProductionUsage, UsageOrigin } from '../../contract/usage'
 
 export type UsagePhase = ProductionUsage['phase']
 export type UsageReceipt = (
 	counts: Partial<
 		Pick<
 			ProductionUsage,
-			'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'imageCount'
+			| 'inputTokens'
+			| 'outputTokens'
+			| 'cacheReadTokens'
+			| 'cacheWriteTokens'
+			| 'imageCount'
 		>
 	>,
 ) => void
 
 /** Request-local recording; the caller supplies the owner and persistence. */
 export interface UsageScope {
+	origin: UsageOrigin
 	phase: UsagePhase
 	begin(
 		phase: UsagePhase,
 		model: string,
 		kind: ProductionUsage['kind'],
 		source?: object,
+		requestKey?: string,
 	): UsageReceipt
 	recordImage(
 		phase: UsagePhase,

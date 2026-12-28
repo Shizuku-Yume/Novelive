@@ -13,10 +13,14 @@ export interface PlayerSettings {
 	dialogueOpacity: number
 	dialogueStyle: string
 	skipRead: boolean
+	characterLighting: boolean
+	muted: boolean
+	ambienceEnabled: boolean
+	musicEnabled: boolean
 	fullscreen: boolean
 }
 
-/** 播放器内部默认值（毫秒/字与自动播放倍率），宿主经 CSS 自定义属性覆盖。 */
+/** 宿主在首帧前通过舞台的样式与数据属性覆盖。 */
 export const playerPlaybackDefaults = {
 	/*
 	 * 70 ms/字（约 14 字/秒）。30 ms 时中文旁白一行不到半秒就铺完，实测
@@ -25,4 +29,7 @@ export const playerPlaybackDefaults = {
 	 */
 	textMillisecondsPerCharacter: 70,
 	autoPlaySpeedMultiplier: 1,
+	muted: false,
+	ambienceEnabled: false,
+	musicEnabled: true,
 } as const

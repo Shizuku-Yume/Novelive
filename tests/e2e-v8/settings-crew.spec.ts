@@ -16,6 +16,12 @@ test('69 · 空书库直接读写全局职务，不借用作品', async () => {
 		await page.getByTestId('nav-role-writer').click()
 		const form = page.getByTestId('settings-content')
 		const tool = form.getByRole('switch', { name: '检索原文', exact: true })
+		const craft = form.getByRole('switch', {
+			name: '查阅创作方法',
+			exact: true,
+		})
+		await expect(craft).toBeChecked()
+		await craft.click()
 		await expect(tool).toBeChecked()
 		await tool.click()
 		await page
@@ -66,6 +72,11 @@ test('69 · 空书库直接读写全局职务，不借用作品', async () => {
 		await expect(form.getByText('已修改', { exact: true })).toHaveCount(0)
 		await expect(tool).not.toBeChecked()
 		expect(await works()).toEqual([])
+		await expect(craft).not.toBeChecked()
+		expect(
+			(await current()).tools.find((t) => t.name === 'craft_read')?.enabled,
+		).toBe(false)
+		await craft.scrollIntoViewIfNeeded()
 		await shot('settings-empty-role')
 	})
 })
@@ -350,6 +361,30 @@ test('C06–07,13,28–32 / B03–04 / R605–606 / S16–19,23 · 制作组、�
 				(await rules()).find((r) => r.role === 'all')?.scopeChapterId,
 			).toBeNull()
 			await shot('work-settings-rules')
+			const writerRule = form
+				.getByTestId('work-rule')
+				.filter({ hasText: '首章保留提灯意象' })
+			const initial = (await rules()).find((r) => r.role === 'writer')
+			if (!initial) throw new Error('未找到刚保存的编剧规则。')
+			await writerRule.getByRole('button', { name: '编辑规则' }).click()
+			await expect(text('规则内容')).toHaveValue(initial.text)
+			await expect(text('规则内容')).toBeFocused()
+			await text('规则内容').fill('提灯只在渡口出现')
+			await shot('edit-chapter-rule')
+			await button('保存规则').click()
+			await expect
+				.poll(rules)
+				.toContainEqual({ ...initial, text: '提灯只在渡口出现' })
+			await form
+				.getByTestId('work-rule')
+				.filter({ hasText: '提灯只在渡口出现' })
+				.getByLabel('启用规则')
+				.click()
+			await expect.poll(rules).toContainEqual({
+				...initial,
+				text: '提灯只在渡口出现',
+				enabled: false,
+			})
 			await button('删除规则').first().click()
 			await dialog.getByRole('button', { name: '确认' }).click()
 			await expect.poll(rules).toHaveLength(1)

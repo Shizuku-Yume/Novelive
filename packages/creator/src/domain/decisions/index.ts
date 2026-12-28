@@ -27,7 +27,7 @@ export { reviewContent, writeDecision } from './write'
 
 import type { Decision, QueueEffect } from './types'
 
-export type { Decision, QueueEffect } from './types'
+export type { Decision, QueueEffect, RuleChange } from './types'
 
 function findDecision(
 	project: DomainProject,

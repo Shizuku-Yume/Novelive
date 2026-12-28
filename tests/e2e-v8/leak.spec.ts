@@ -181,12 +181,14 @@ test('W1 四语 · 真生图失败与缺模型卡，不泄漏内部原因对象'
 		async (page, { workId, secondWorkId }) => {
 			page.setDefaultTimeout(12000)
 			const audit = renderAudit(page, test.info())
-			const failed = await publishV8Chapter(page, workId)
+			const failed = await publishV8Chapter(page, workId, { failCG: true })
 			const open = () =>
 				callCreator(page, 'crew.items', { workId, status: 'open' })
 			expect((await open()).items).toContainEqual(
 				expect.objectContaining({
 					sourceKind: 'asset_failure',
+					issueKind: 'placeholder',
+					invalidImage: true,
 					target: expect.objectContaining({ id: failed.failedAssetId }),
 				}),
 			)
@@ -210,6 +212,17 @@ test('W1 四语 · 真生图失败与缺模型卡，不泄漏内部原因对象'
 				await expect(page.getByTestId('shell-current-work')).toContainText(
 					'雾港夜色',
 				)
+				const copy = readLocale(locale, 'format')
+				const rejection = copy['图片服务未接受这张图，请检查图像内容和格式。']
+				const needs = studio.getByTestId('needs')
+				await expect(needs).toContainText(rejection)
+				await expect(needs).toContainText(copy['已使用占位，仍可继续游玩。'])
+				await expect(studio).toContainText(
+					readLocale(locale, 'studio')['{{count}} 项待处理'].replace(
+						'{{count}}',
+						'1',
+					),
+				)
 				await visit(page, '/assets')
 				const error = page.getByTestId('asset-error')
 				await expect(
@@ -218,6 +231,14 @@ test('W1 四语 · 真生图失败与缺模型卡，不泄漏内部原因对象'
 					}),
 				).toBeVisible()
 				await audit.take(locale, 'asset-error', error)
+				await expect(error.getByTestId('resolution')).toContainText(rejection)
+				const details = namedButton(error, readLocale(locale, 'kit').详细信息)
+				await expect(details).toHaveAttribute('aria-expanded', 'false')
+				await expect(error.getByTestId('resolution')).not.toContainText(
+					'HTTP 400',
+				)
+				await details.click()
+				await expect(error.getByText(/HTTP 400/).first()).toBeInViewport()
 			}
 			await audit.finish(['preflight', 'asset-error'], renderedLocales)
 		},

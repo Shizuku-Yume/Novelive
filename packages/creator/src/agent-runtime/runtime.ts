@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
 	Agent,
 	type AgentMessage,
+	type AgentTool,
 	type FinishTurn,
 	type StreamFn,
 	type ThinkingLevel,
@@ -48,6 +49,12 @@ import {
 } from './errors'
 import { createRoleContextTransform } from './hooks'
 import {
+	type LiveSessionEntry,
+	LiveSessionRegistry,
+	type ModelSwapTarget,
+	type RunRoleSessionResult,
+} from './live'
+import {
 	type CrewTool,
 	presentCrewToolCall,
 	presentRuntimeErrorCard,
@@ -63,6 +70,7 @@ import {
 	loadSessionMessages,
 	persistAgentMessage,
 	persistUiCard,
+	pipelineInputs,
 	type RecoveredSessionInfo,
 	recoverInterruptedSession,
 	recoverInterruptedSessions,
@@ -80,12 +88,6 @@ import {
 } from './stream-bus'
 
 import { recoverTextStream } from './text-recovery'
-
-export interface ModelSwapTarget {
-	model: BoundTextModel
-	apiKey?: string
-	thinkingLevel?: ThinkingLevel
-}
 
 interface SessionCheckpoint {
 	status: 'idle' | 'done' | 'error'
@@ -108,6 +110,8 @@ export interface RunRoleSessionOptions {
 	sessionId: string
 	executionId?: string
 	resumeExecutionId?: string
+	/** 中断前已交齐，接续执行只需结算，不再请求模型。 */
+	completeOnResume?: boolean
 	onStarted?: () => void
 	inputRef?: InputRef
 	model: BoundTextModel
@@ -143,124 +147,6 @@ export interface RunRoleSessionOptions {
 	finishTurn?: FinishTurn
 	inputHash?: string
 	signal?: AbortSignal
-}
-
-export interface RunRoleSessionResult {
-	session: SessionRecord
-	messages: AgentMessage[]
-	lastAssistantMessage?: AssistantMessage
-	usage: Usage
-	reused: boolean
-	stallNudges: number
-}
-
-export interface LiveSessionEntry {
-	sessionId: string
-	workId: string
-	role: CrewRole
-	agent: Agent
-	abortController: AbortController
-	pendingModelSwap?: ModelSwapTarget
-	/** 放弃正在等的这次模型请求，马上重发。 */
-	resend?: () => void
-	runPromise?: Promise<RunRoleSessionResult>
-}
-
-export class LiveSessionRegistry {
-	private readonly entries = new Map<string, LiveSessionEntry>()
-	private readonly generations = new Map<string, number>()
-
-	nextGeneration(sessionId: string): number {
-		const generation = (this.generations.get(sessionId) ?? 0) + 1
-		this.generations.set(sessionId, generation)
-		return generation
-	}
-
-	isCurrent(sessionId: string, generation: number): boolean {
-		return this.generations.get(sessionId) === generation
-	}
-
-	register(sessionId: string, entry: LiveSessionEntry): void {
-		this.entries.set(sessionId, entry)
-	}
-
-	unregister(sessionId: string, agent?: Agent): void {
-		const entry = this.entries.get(sessionId)
-		if (entry && (agent === undefined || entry.agent === agent)) {
-			this.entries.delete(sessionId)
-		}
-	}
-
-	get(sessionId: string): LiveSessionEntry | undefined {
-		return this.entries.get(sessionId)
-	}
-
-	isRunning(sessionId: string): boolean {
-		return this.entries.has(sessionId)
-	}
-
-	listActive(workId?: string): LiveSessionEntry[] {
-		const list = Array.from(this.entries.values())
-		return workId === undefined
-			? list
-			: list.filter((entry) => entry.workId === workId)
-	}
-
-	queueModelSwap(sessionId: string, target: ModelSwapTarget): void {
-		const entry = this.entries.get(sessionId)
-		if (entry) {
-			entry.pendingModelSwap = target
-		}
-	}
-
-	consumeModelSwap(sessionId: string): ModelSwapTarget | undefined {
-		const entry = this.entries.get(sessionId)
-		if (!entry?.pendingModelSwap) return undefined
-		const swap = entry.pendingModelSwap
-		entry.pendingModelSwap = undefined
-		return swap
-	}
-
-	steer(sessionId: string, message: AgentMessage): boolean {
-		const entry = this.entries.get(sessionId)
-		if (!entry) return false
-		assertParentSession(sessionId)
-		entry.agent.steer(message)
-		return true
-	}
-
-	followUp(sessionId: string, message: AgentMessage): boolean {
-		const entry = this.entries.get(sessionId)
-		if (!entry) return false
-		assertParentSession(sessionId)
-		entry.agent.followUp(message)
-		return true
-	}
-
-	resend(sessionId: string): boolean {
-		const resend = this.entries.get(sessionId)?.resend
-		resend?.()
-		return !!resend
-	}
-
-	abort(sessionId: string): boolean {
-		const entry = this.entries.get(sessionId)
-		if (!entry) return false
-		entry.abortController.abort()
-		entry.agent.abort()
-		return true
-	}
-
-	abortWork(workId: string): string[] {
-		const abortedIds: string[] = []
-		for (const entry of this.entries.values()) {
-			if (entry.workId !== workId) continue
-			entry.abortController.abort()
-			entry.agent.abort()
-			abortedIds.push(entry.sessionId)
-		}
-		return abortedIds
-	}
 }
 
 function createEmptyUsage(): Usage {
@@ -357,28 +243,72 @@ export class RoleSessionRuntime {
 	}
 
 	publishWorkRoleSummary(workId: string): void {
-		const sessions = this.project.store.listSessions(workId)
-		const pendingProposals = this.project.store.listProposals(workId, {
-			status: 'pending',
-		})
+		this.streamBus.publishRoleSummary(workId, this.readRoleSummaries(workId))
+	}
+
+	readRoleSummaries(workId: string) {
+		const db = this.project.database
 		const liveActive = this.registry.listActive(workId)
-
-		const sessionById = new Map<string, SessionRecord>()
-		for (const session of sessions) {
-			sessionById.set(session.sessionId, session)
-		}
-
-		const pendingCountByRole = new Map<CrewRole, number>()
-		for (const proposal of pendingProposals) {
-			const ownerSession = sessionById.get(proposal.sessionId)
-			if (!ownerSession) continue
-			pendingCountByRole.set(
-				ownerSession.role,
-				(pendingCountByRole.get(ownerSession.role) ?? 0) + 1,
-			)
-		}
-
 		const roles = createEmptyRoleSummaries()
+		const pending = db
+			.prepare(`SELECT s.role, count(*) n FROM proposal p JOIN session s USING(session_id)
+				WHERE p.work_id=? AND p.status='pending' AND s.session_id NOT GLOB 'child:*'
+				GROUP BY s.role`)
+			.all(workId)
+		for (const row of pending)
+			roles[row.role as CrewRole].pendingConfirmCount = Number(row.n)
+
+		// 每次试写都会新建会话。只有同章、同一份输入的后续交付才解决旧错误；
+		// 选场、原文、预设等差异已经包含在编剧的 semanticKey 中。
+		const rows = db
+			.prepare(`SELECT role,status,session_id AS sessionId,anchor_id AS anchorId,updated_at AS updatedAt,
+				CASE WHEN status='error' AND role='writer' AND origin='user' AND anchor_kind='chapter'
+					AND anchor_id GLOB 'preview:*:*' AND steered=0
+					AND json_extract(progress_json,'$.phase') IN ('preparing','writing')
+					AND NOT EXISTS (SELECT 1 FROM session_entry e WHERE e.entry_id=s.last_entry_id
+						AND e.task_id IS NOT json_extract(s.progress_json,'$.taskId'))
+					AND NOT EXISTS (SELECT 1 FROM crew_item i WHERE i.work_id=s.work_id
+						AND i.status IN ('open','in_progress') AND i.session_id=s.session_id)
+					THEN json_extract(progress_json,'$.semanticKey') END AS previewKey
+				FROM session s WHERE work_id=? AND session_id NOT GLOB 'child:*'
+					AND status NOT IN ('idle','done')
+				ORDER BY updated_at DESC,rowid DESC`)
+			.all(workId) as {
+			role: CrewRole
+			status: SessionRecord['status']
+			sessionId: string
+			anchorId: string
+			updatedAt: number
+			previewKey: string | null
+		}[]
+		const scope = (anchor: string, key: string) =>
+			anchor.slice(0, anchor.lastIndexOf(':') + 1) + key
+		// 追问会改变会话的尾条、状态和更新时间，但不会改变原试写的交付时刻。
+		let sessions = rows
+		if (rows.some((row) => row.previewKey)) {
+			const delivered = new Map<string, number>()
+			const previews = db
+				.prepare(`SELECT s.anchor_id, json_extract(s.progress_json,'$.semanticKey') AS input,
+					max(t.finished_at) AS finished FROM session s JOIN task_execution t
+					ON t.session_id=s.session_id AND t.task_id=json_extract(s.progress_json,'$.taskId')
+					WHERE s.work_id=? AND s.role='writer' AND s.origin='user' AND s.anchor_kind='chapter'
+					AND s.anchor_id GLOB 'preview:*:*' AND s.session_id NOT GLOB 'child:*'
+					AND json_extract(s.progress_json,'$.phase')='preview' AND t.status='delivered'
+					GROUP BY s.session_id`)
+				.all(workId)
+			for (const preview of previews) {
+				const key = scope(String(preview.anchor_id), String(preview.input))
+				delivered.set(
+					key,
+					Math.max(delivered.get(key) ?? 0, Number(preview.finished)),
+				)
+			}
+			sessions = rows.filter((row) => {
+				if (!row.previewKey) return true
+				const finished = delivered.get(scope(row.anchorId, row.previewKey))
+				return finished === undefined || finished <= row.updatedAt
+			})
+		}
 		for (const role of CREW_ROLES) {
 			const roleSessions = sessions.filter((s) => s.role === role)
 			const liveForRole = liveActive.filter(
@@ -388,11 +318,9 @@ export class RoleSessionRuntime {
 			const waitingDb = roleSessions.filter(
 				(s) => s.status === 'waiting_confirm',
 			)
-			const errorDb = roleSessions.filter((s) => s.status === 'error')
-			const interruptedDb = roleSessions.filter(
-				(s) => s.status === 'interrupted',
-			)
-			const pendingConfirmCount = pendingCountByRole.get(role) ?? 0
+			const error = roleSessions.find((s) => s.status === 'error')
+			const interrupted = roleSessions.find((s) => s.status === 'interrupted')
+			const { pendingConfirmCount } = roles[role]
 
 			let status: RoleSummaryStatus = 'idle'
 			let activeSessionId: string | null = null
@@ -400,19 +328,18 @@ export class RoleSessionRuntime {
 
 			if (liveForRole.length > 0 || runningDb.length > 0) {
 				status = 'running'
-				activeSessionId =
-					liveForRole[0]?.sessionId ?? runningDb.at(-1)?.sessionId ?? null
+				activeSessionId = liveForRole[0]?.sessionId ?? runningDb[0].sessionId
 				activeCount = Math.max(liveForRole.length, runningDb.length)
 			} else if (pendingConfirmCount > 0 || waitingDb.length > 0) {
 				status = 'waiting_confirm'
-				activeSessionId = waitingDb.at(-1)?.sessionId ?? null
+				activeSessionId = waitingDb[0]?.sessionId ?? null
 				activeCount = waitingDb.length
-			} else if (errorDb.length > 0) {
+			} else if (error) {
 				status = 'error'
-				activeSessionId = errorDb.at(-1)?.sessionId ?? null
-			} else if (interruptedDb.length > 0) {
+				activeSessionId = error.sessionId
+			} else if (interrupted) {
 				status = 'interrupted'
-				activeSessionId = interruptedDb.at(-1)?.sessionId ?? null
+				activeSessionId = interrupted.sessionId
 			}
 
 			const snapshot: RoleSummarySnapshot = {
@@ -425,7 +352,7 @@ export class RoleSessionRuntime {
 			roles[role] = snapshot
 		}
 
-		this.streamBus.publishRoleSummary(workId, roles)
+		return roles
 	}
 
 	async runSession(
@@ -538,11 +465,29 @@ export class RoleSessionRuntime {
 				: undefined
 		const historyMessages =
 			options.initialMessages ?? transcript?.messages ?? []
+		// 同锚点的单图委托共用会话。中断的助手消息已被移除，不能让未获回复的
+		// 旧派单和新派单连在一起。只改本次送模历史，保留创作者插话和接续输入。
+		if (
+			paintOwner &&
+			!resumeId &&
+			options.prompt !== undefined &&
+			transcript &&
+			options.tools.some((tool) => tool.name === 'art_paint')
+		) {
+			for (let i = historyMessages.length - 1; i >= 0; i--) {
+				if (
+					pipelineInputs.has(historyMessages[i]) &&
+					historyMessages[i + 1]?.role !== 'assistant'
+				)
+					historyMessages.splice(i, 1)
+			}
+		}
 		const pendingInput = options.pendingInput ?? transcript?.pending ?? []
 		const replayFirst = options.replayFirst ?? transcript?.replayFirst
 		let deferPending = replayFirst !== undefined
 		if (
 			previous &&
+			!options.completeOnResume &&
 			options.prompt === undefined &&
 			((options.initialMessages === undefined &&
 				previous.interruptReason === 'aborted' &&
@@ -604,9 +549,10 @@ export class RoleSessionRuntime {
 		this.publishWorkRoleSummary(existingSession.workId)
 
 		const toolMap = new Map<string, CrewTool>()
+		let parallelPaint: AgentTool | undefined
 		const mapTool = (tool: CrewTool) => {
 			toolMap.set(tool.name, tool)
-			return toPiAgentTool(
+			const mapped = toPiAgentTool(
 				tool,
 				tool.name === 'crew_delegate' && !isChildSession(options.sessionId)
 					? childRunner(
@@ -629,6 +575,9 @@ export class RoleSessionRuntime {
 						)
 					: undefined,
 			)
+			if (tool.name === 'art_paint' && mapped.executionMode === 'parallel')
+				parallelPaint = mapped
+			return mapped
 		}
 
 		let activeApiKey = options.apiKey
@@ -661,7 +610,6 @@ export class RoleSessionRuntime {
 		let lastAssistantMessage: AssistantMessage | undefined
 		const usages: Usage[] = []
 		const toolArgsByCallId = new Map<string, unknown>()
-		const completedToolCalls = new Set<string>()
 
 		const send = createCoreStreamFn({
 			streamFn: options.streamFn,
@@ -702,7 +650,6 @@ export class RoleSessionRuntime {
 				fetch: options.fetch,
 				custom: !!options.streamFn,
 				keepSystemDepth: !!options.injectMessages,
-				keepToolResult: (id) => completedToolCalls.has(id),
 				contextWindow: () =>
 					options.contextWindowTokens ?? activeModel.contextWindow,
 				start: () => {
@@ -754,7 +701,9 @@ export class RoleSessionRuntime {
 			workId: existingSession.workId,
 			role: existingSession.role,
 			sessionId: options.sessionId,
-			chapterId: options.chapterId,
+			get chapterId() {
+				return options.chapterId
+			},
 			contextWindowTokens: () =>
 				options.contextWindowTokens ?? activeModel.contextWindow ?? 128_000,
 			summarizeOlderMessages: options.summarizeOlderMessages,
@@ -765,7 +714,7 @@ export class RoleSessionRuntime {
 			for (const { mode, message } of pendingInput) {
 				if (message === replayFirst) continue
 				if (mode === 'after_turn') agent.followUp(message)
-				else agent.steer(message)
+				else this.registry.steer(options.sessionId, message)
 			}
 		}
 		let paintEnded = false
@@ -805,6 +754,7 @@ export class RoleSessionRuntime {
 					if (first.role === 'system')
 						context.messages[0] = { ...first, content: role.systemPrompt }
 					toolMap.clear()
+					parallelPaint = undefined
 					context.tools = role.tools.map(mapTool)
 				}
 				if (!swap) return role ? { context } : undefined
@@ -822,6 +772,24 @@ export class RoleSessionRuntime {
 					thinkingLevel:
 						swap.thinkingLevel ?? swap.model.thinkingLevel ?? 'off',
 				}
+			},
+			beforeToolCall: async ({ toolCall, args }) => {
+				if (!liveEntry.latestSteer) return
+				const action =
+					args && typeof args === 'object' && 'action' in args
+						? args.action
+						: undefined
+				if (
+					toolCall.name === 'art_paint' ||
+					toolCall.name === 'workflow_dispatch' ||
+					(toolCall.name === 'workflow_control' &&
+						action !== 'pause' &&
+						action !== 'stop_after')
+				)
+					return {
+						block: true,
+						reason: '尚未执行。创作者刚刚补充了要求，请先阅读再决定是否继续。',
+					}
 			},
 			afterToolCall: async (context) => {
 				if (abortController.signal.aborted) return { terminate: true }
@@ -925,8 +893,30 @@ export class RoleSessionRuntime {
 			}
 
 			if (event.type === 'message_end') {
+				if (event.message === liveEntry.latestSteer) {
+					liveEntry.latestSteer = undefined
+					liveEntry.imageTurn = undefined
+				}
 				if (event.message.role === 'assistant') {
 					lastAssistantMessage = event.message
+					// Pi runs read-only batches in parallel and serializes any batch with a
+					// writer. Manual draws share the pool only when nothing else observes it.
+					if (parallelPaint)
+						parallelPaint.executionMode = event.message.content.some(
+							(part) => part.type === 'toolCall' && part.name !== 'art_paint',
+						)
+							? 'sequential'
+							: 'parallel'
+					for (const part of event.message.content) {
+						if (part.type !== 'toolCall') continue
+						if (part.name === 'art_paint' && !liveEntry.latestSteer)
+							liveEntry.imageTurn ??= new AbortController()
+						const tool = toolMap.get(part.name)
+						if (tool?.prepareArguments)
+							part.arguments = tool.prepareArguments(
+								part.arguments,
+							) as typeof part.arguments
+					}
 					if (event.message.stopReason === 'length') {
 						modelFailure = new AgentRuntimeError(
 							classifyLengthLimit(
@@ -1032,7 +1022,6 @@ export class RoleSessionRuntime {
 			}
 
 			if (event.type === 'tool_execution_end') {
-				completedToolCalls.add(event.toolCallId)
 				const args = toolArgsByCallId.get(event.toolCallId)
 				toolArgsByCallId.delete(event.toolCallId)
 				const crewTool = toolMap.get(event.toolName)
@@ -1130,7 +1119,7 @@ export class RoleSessionRuntime {
 					)
 					signal.throwIfAborted()
 					await agent.prompt(message)
-				} else {
+				} else if (!options.completeOnResume || agent.hasQueuedMessages()) {
 					await agent.continue()
 				}
 			}
@@ -1266,13 +1255,15 @@ export class RoleSessionRuntime {
 
 		const liveEntry: LiveSessionEntry = {
 			sessionId: options.sessionId,
+			executionId: execution.executionId,
+			taskId: execution.taskId,
 			workId: existingSession.workId,
 			role: existingSession.role,
 			agent,
 			abortController,
 		}
 		this.registry.register(options.sessionId, liveEntry)
-		if (replayFirst) agent.steer(replayFirst)
+		if (replayFirst) this.registry.steer(options.sessionId, replayFirst)
 		else enqueuePending()
 		options.onStarted?.()
 		const runPromise = executeRun().catch((error: unknown) => {
@@ -1357,12 +1348,15 @@ export class RoleSessionRuntime {
 		signal?.throwIfAborted()
 		this.project.store.markSessionSteered(sessionId, true)
 		const { message, focus } = buildUserMessageFromInput(input)
+		const owner = this.registry.get(sessionId)
 		const entry = await persistAgentMessage(
 			this.project,
 			sessionId,
 			message,
 			{
 				actor: 'user',
+				executionId: owner?.executionId,
+				taskId: owner?.taskId,
 				effectiveAt: 'next_turn',
 				focus,
 				...(typeof input === 'object' && input.displaySummary !== undefined
@@ -1411,12 +1405,15 @@ export class RoleSessionRuntime {
 			})
 		}
 		const { message, focus } = buildUserMessageFromInput(input)
+		const owner = this.registry.get(sessionId)
 		const entry = await persistAgentMessage(
 			this.project,
 			sessionId,
 			message,
 			{
 				actor: 'user',
+				executionId: owner?.executionId,
+				taskId: owner?.taskId,
 				effectiveAt: 'after_turn',
 				focus,
 				...(typeof input === 'object' && input.displaySummary !== undefined

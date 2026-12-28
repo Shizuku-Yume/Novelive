@@ -11,10 +11,16 @@ import {
 	FolderOpen,
 	History,
 	Pencil,
-	Plus,
 	Trash2,
 } from 'lucide-react'
-import { type KeyboardEvent, useEffect, useMemo, useState } from 'react'
+import {
+	type KeyboardEvent,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatChapterLabel } from '../../../format/chapter'
 import {
@@ -38,6 +44,12 @@ import {
 
 const t = scoped('player')
 const slotsPerPage = 6
+
+function slotCaption(slot: SaveSlot) {
+	return slot.kind === 'quick'
+		? t('快速存档')
+		: t('存档 {{index}}', { index: slot.slot })
+}
 
 export interface ProgressControlsProps {
 	workId: string
@@ -94,6 +106,7 @@ export function ProgressPanel({
 	const [thumbnails, setThumbnails] = useState<Record<string, string>>({})
 	const [failure, setFailure] = useState<HumanizedError>()
 	const [page, setPage] = useState(0)
+	const currentPage = useRef<HTMLButtonElement>(null)
 	const highest = progress.saves.reduce(
 		(last, { slot }) =>
 			slot.kind === 'manual' ? Math.max(last, slot.slot) : last,
@@ -110,8 +123,27 @@ export function ProgressPanel({
 		(_, index) => Math.max(0, Math.min(page - 2, numbered - 5)) + index,
 	)
 	// PLY-3：存档删除与重命名。删除要确认（不可撤销）；重命名就地编辑。
-	const [deleteTarget, setDeleteTarget] = useState<SaveSlot | null>(null)
+	const [deleteTarget, setDeleteTarget] = useState<{
+		slot: SaveSlot
+		trigger: HTMLButtonElement
+	} | null>(null)
 	const [deleting, setDeleting] = useState(false)
+	const deletePrompt = useRef<HTMLDivElement>(null)
+	useLayoutEffect(() => {
+		const prompt = deletePrompt.current
+		if (!prompt || !deleteTarget || deleting) return
+		// ConfirmBar 的首个操作是取消，避免按回车误删。
+		prompt.querySelector('button')?.focus({ preventScroll: true })
+		prompt.scrollIntoView({ block: 'nearest' })
+		const onEscape = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== 'Escape') return
+			event.preventDefault()
+			setDeleteTarget(null)
+			deleteTarget.trigger.focus()
+		}
+		window.addEventListener('keydown', onEscape)
+		return () => window.removeEventListener('keydown', onEscape)
+	}, [deleteTarget, deleting])
 	const [editing, setEditing] = useState<string | null>(null)
 	const [editLabel, setEditLabel] = useState('')
 	const occurrences = new Map<string, number>()
@@ -131,7 +163,7 @@ export function ProgressPanel({
 		if (last?.chapterId === chapterId) last.rows.push({ ...entry, index })
 		else historyGroups.push({ chapterId, rows: [{ ...entry, index }] })
 	})
-	const chapterLabelFor = (chapterId: string) => {
+	const chapterLabelFor = (chapterId: string, compact = false) => {
 		const order = chapters.findIndex(
 			(chapter) => chapter.chapterId === chapterId,
 		)
@@ -139,7 +171,7 @@ export function ProgressPanel({
 			? t('未知章节')
 			: formatChapterLabel({
 					index: order + 1,
-					title: chapters[order].title,
+					title: compact ? undefined : chapters[order].title,
 				})
 	}
 	useEffect(() => {
@@ -246,21 +278,16 @@ export function ProgressPanel({
 			</>
 		)
 	}
-	const slotMeta = (entry: SaveEntry) => {
-		const chapter = chapterLabelFor(entry.snapshot.position.chapterId)
-		const line = entry.snapshot.stage.text.content
-			.map((part) => (part.type === 'text' ? part.text : ''))
-			.join('')
-		return line ? `${chapter} · ${line}` : chapter
-	}
 	// PLY-3：删除与重命名的实际动作，错误按统一人话呈现。
 	async function confirmDelete() {
 		if (!deleteTarget || !onDelete) return
 		setDeleting(true)
 		setFailure(undefined)
 		try {
-			await onDelete(deleteTarget)
+			await onDelete(deleteTarget.slot)
 			setDeleteTarget(null)
+			// 只读模式下空位不可聚焦，当前页码在两种模式下都保留。
+			currentPage.current?.focus()
 		} catch (error) {
 			const humanized = humanizeError(error)
 			setFailure({
@@ -304,7 +331,7 @@ export function ProgressPanel({
 			if (event.key === 'Delete' && onDelete) {
 				event.preventDefault()
 				event.stopPropagation()
-				setDeleteTarget(slot)
+				setDeleteTarget({ slot, trigger: event.currentTarget })
 			}
 		}
 	}
@@ -317,9 +344,7 @@ export function ProgressPanel({
 		const readLabel = quick
 			? t('快速读档')
 			: t('读取存档 {{index}}', { index: slot.slot })
-		const caption = quick
-			? t('快速存档')
-			: t('存档 {{index}}', { index: slot.slot })
+		const caption = slotCaption(slot)
 		if (!entry)
 			return (
 				<Button
@@ -330,25 +355,17 @@ export function ProgressPanel({
 					aria-label={view === 'save' ? saveLabel : readLabel}
 					onClick={() => onSlot(slot)}
 				>
-					{view === 'save' && (
-						<Plus size={22} strokeWidth={1.8} aria-hidden="true" />
-					)}
-					{quick ? (
-						view === 'save' ? (
-							caption
-						) : (
-							t('暂无快速存档')
-						)
-					) : (
-						<>
-							<strong>{caption}</strong>
-							<span>{view === 'save' ? t('新存档') : t('空存档位')}</span>
-						</>
-					)}
+					{quick && view === 'load' ? t('暂无快速存档') : caption}
 				</Button>
 			)
-		const meta = slotMeta(entry)
-		const label = entry.label || (quick ? caption : meta)
+		const { chapterId } = entry.snapshot.position
+		const chapter = chapterLabelFor(chapterId)
+		const line = entry.snapshot.stage.text.content
+			.map((part) => (part.type === 'text' ? part.text : ''))
+			.join('')
+			.trim()
+		const label = entry.label || line || chapter
+		const position = chapterLabelFor(chapterId, true)
 		return (
 			<article
 				key={name}
@@ -358,7 +375,11 @@ export function ProgressPanel({
 					variant="unstyled"
 					className="play-save-thumb"
 					aria-label={readLabel}
-					title={`${caption} · ${meta}`}
+					title={
+						line
+							? `${caption} · ${chapter} · ${line}`
+							: `${caption} · ${chapter}`
+					}
 					onClick={() => onSlot(slot, false)}
 					onKeyDown={slotKeyDown(slot, entry)}
 				>
@@ -391,15 +412,20 @@ export function ProgressPanel({
 						onBlur={() => void submitRename(slot)}
 					/>
 				) : (
-					<b className="play-save-title" title={label}>
-						{!quick && caption + ' · '}
-						{label}
-					</b>
+					<div className="play-save-description">
+						<b className="play-save-title" title={label}>
+							{label}
+						</b>
+						<div className="play-save-meta" title={chapter}>
+							<span>{quick ? position : `${caption} · ${position}`}</span>
+							<time dateTime={entry.savedAt}>
+								{formatSaveTime(entry.savedAt)}
+							</time>
+						</div>
+					</div>
 				)}
-				<time dateTime={entry.savedAt}>{formatSaveTime(entry.savedAt)}</time>
 				<div className="play-save-actions">
 					<Button
-						icon={FolderOpen}
 						size="sm"
 						onClick={() => onSlot(slot, false)}
 						onKeyDown={slotKeyDown(slot, entry)}
@@ -413,9 +439,10 @@ export function ProgressPanel({
 					)}
 					{onRename && (
 						<IconButton
+							className="play-save-manage"
+							size="sm"
 							icon={Pencil}
 							label={t('重命名存档')}
-							tabIndex={-1}
 							onClick={() => {
 								setEditing(name)
 								setEditLabel(entry.label ?? '')
@@ -424,10 +451,13 @@ export function ProgressPanel({
 					)}
 					{onDelete && (
 						<IconButton
+							className="play-save-manage"
+							size="sm"
 							icon={Trash2}
 							label={t('删除存档')}
-							tabIndex={-1}
-							onClick={() => setDeleteTarget(slot)}
+							onClick={(event) =>
+								setDeleteTarget({ slot, trigger: event.currentTarget })
+							}
 						/>
 					)}
 				</div>
@@ -435,6 +465,9 @@ export function ProgressPanel({
 		)
 	}
 
+	const deleteMessage = deleteTarget
+		? t('删除「{{name}}」？', { name: slotCaption(deleteTarget.slot) })
+		: undefined
 	const quickEntry = progress.saves.find((entry) => entry.slot.kind === 'quick')
 	const manual = Array.from({ length: slotsPerPage }, (_, offset) => {
 		const slot = { kind: 'manual', slot: start + offset + 1 } as const
@@ -446,12 +479,10 @@ export function ProgressPanel({
 	return (
 		<div className="play-saves">
 			{failure && <ErrorNotice error={failure} />}
-			{page === 0 && (
-				<div className="play-quick-save">
-					<h3>{t('快速存档')}</h3>
-					{card({ kind: 'quick' }, quickEntry)}
-				</div>
-			)}
+			<div className="play-quick-save">
+				<h3>{t('快速存档')}</h3>
+				{card({ kind: 'quick' }, quickEntry)}
+			</div>
 			<h3>{t('手动存档')}</h3>
 			<div className="play-save-grid">
 				{manual.map(({ slot, entry }) => card(slot, entry))}
@@ -472,6 +503,7 @@ export function ProgressPanel({
 						variant="unstyled"
 						type="button"
 						key={value}
+						ref={value === page ? currentPage : undefined}
 						className="play-action play-save-page play-focus-skip"
 						aria-current={value === page ? 'page' : undefined}
 						onClick={() => setPage(value)}
@@ -498,18 +530,23 @@ export function ProgressPanel({
 					actions={legacySaves}
 				/>
 			)}
-			{deleteTarget !== null && (
-				<ConfirmBar
-					testId="delete-slot"
-					message={t('删除这个存档？')}
-					detail={t('删除后无法恢复。')}
-					confirmLabel={t('删除')}
-					cancelLabel={t('取消')}
-					danger
-					busy={deleting}
-					onConfirm={() => void confirmDelete()}
-					onCancel={() => setDeleteTarget(null)}
-				/>
+			{deleteTarget && (
+				<div ref={deletePrompt} role="alertdialog" aria-label={deleteMessage}>
+					<ConfirmBar
+						testId="delete-slot"
+						message={deleteMessage}
+						detail={t('删除后无法恢复。')}
+						confirmLabel={t('删除')}
+						cancelLabel={t('取消')}
+						danger
+						busy={deleting}
+						onConfirm={() => void confirmDelete()}
+						onCancel={() => {
+							setDeleteTarget(null)
+							deleteTarget.trigger.focus()
+						}}
+					/>
+				</div>
 			)}
 		</div>
 	)

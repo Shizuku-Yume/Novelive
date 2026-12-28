@@ -1,5 +1,7 @@
 import {
 	AgentRuntimeError,
+	classifyRuntimeError,
+	isAbortError,
 	type RecoveredSessionInfo,
 	type RoleSessionRuntime,
 	sanitizeUserFacingError,
@@ -7,13 +9,6 @@ import {
 import type { DomainProject, SessionRecord } from '../../domain/project'
 import type { ProductionSlotQueue, WorkRunOutcome } from './queue'
 import type { SchedulerEvent } from './steps/types'
-
-export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-	return Boolean(
-		signal?.aborted ||
-			(error instanceof AgentRuntimeError && error.code === 'aborted'),
-	)
-}
 
 export function createAbortedRuntimeError(): AgentRuntimeError {
 	return new AgentRuntimeError({
@@ -85,9 +80,10 @@ export function handleWorkRunFailure(input: {
 	if (isAbortError(error, signal)) {
 		return { status: 'paused', detail: '制作流程已中止。' }
 	}
+	console.error('Work run failed', { workId, error })
 	const detail = sanitizeUserFacingError(
 		error,
-		'制作流程执行过程中发生异常，请核对作品状态后重试。',
+		classifyRuntimeError(error).message,
 	)
 	if (project.store.getWork(workId)) {
 		project.store.updateWorkStatus(workId, 'needs_attention')

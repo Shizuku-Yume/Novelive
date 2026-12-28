@@ -400,7 +400,11 @@ function VisualPart({
 	const candidate =
 		draft.content?.visual?.candidateId ??
 		(!revisit && options.length ? options[0].candidateId : undefined)
-	const note = part?.candidates.find((c) => c.candidateId === candidate)?.note
+	const selectedCandidate = part?.candidates.find(
+		(c) => c.candidateId === candidate,
+	)
+	const note = selectedCandidate?.note
+	const inspection = selectedCandidate?.inspection ?? part?.inspection
 	const description =
 		visualDraft?.notes ??
 		(style
@@ -952,18 +956,18 @@ function VisualPart({
 												<div className={s.head}>
 													<StatusWord
 														tone={
-															part?.inspection === 'passed'
+															inspection === 'passed'
 																? 'success'
-																: part?.inspection === 'failed'
+																: inspection === 'failed'
 																	? 'danger'
 																	: 'neutral'
 														}
 													>
-														{part?.inspection === 'passed'
+														{inspection === 'passed'
 															? t('已通过')
-															: part?.inspection === 'failed'
+															: inspection === 'failed'
 																? t('未通过')
-																: part?.inspection === 'skipped'
+																: inspection === 'skipped'
 																	? t('已跳过')
 																	: t('待确认')}
 													</StatusWord>

@@ -10,6 +10,7 @@ export {
 	editChapterScripts,
 	readableLine,
 	scriptChange,
+	spokenLine,
 } from './editor'
 export { applyHunks } from './hunks'
 export {
@@ -30,10 +31,12 @@ export {
 	syncMarkProposalAfterResolve,
 	writeMarkSuggestions,
 } from './marks'
+export { checkNameplates } from './nameplates'
 export { prepareScript } from './prepare'
 export {
 	DomainScriptError,
 	type DomainScriptErrorCode,
+	prepareSceneReplacement,
 	type ReadChapterScriptsResult,
 	type ReadChapterScriptsScene,
 	type ReadSceneScriptResult,

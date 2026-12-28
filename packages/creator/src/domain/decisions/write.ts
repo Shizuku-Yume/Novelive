@@ -21,13 +21,15 @@ import { finishItem } from '../items'
 import { outlineEntries, prepareOutline } from '../outline'
 import {
 	commitDomainWrite,
+	contentRevision,
 	type DomainProject,
 	type ProposalRecord,
 	validateDomainDocument,
 } from '../project'
 import { approveBatch } from '../rework'
 import { discardAcceptedMarks, discardMark, type ProposedMark } from '../script'
-import type { Decision, QueueEffect } from './types'
+import { savePictureForecast } from '../usage'
+import type { Decision, QueueEffect, RuleChange } from './types'
 import { conflict, payloadFor, proposalFor } from './validate'
 
 type Prepared = Awaited<ReturnType<typeof prepareOutline>>
@@ -85,6 +87,25 @@ function recordOrdinary(
 	effect: QueueEffect,
 ) {
 	const { workId, targetId, actionKind } = p
+	if (actionKind === 'rules.write') {
+		const { after, before } = payloadFor(p) as RuleChange
+		if (!after) project.store.deleteRoleRule(targetId)
+		else if (before) project.store.updateRoleRule(targetId, after)
+		else
+			project.store.addRoleRule({
+				...after,
+				ruleId: targetId,
+				workId,
+				scopeChapterId: after.scopeChapterId ?? undefined,
+				sourceSessionId: p.sessionId,
+			})
+		writes.push({
+			kind: 'rule',
+			id: targetId,
+			revision: contentRevision(after),
+		})
+		return
+	}
 	const demands = approveBatch(project, p)
 	if (demands) {
 		effect.demand = demands[0]
@@ -382,6 +403,26 @@ export async function writeDecision(
 		selection && 'baseRevisions' in selection
 			? (options.prepared ?? (await prepareOutline(project, workId, selection)))
 			: undefined
+	// 回看修订没有门禁，不能把修订时的用量当作首次确认时的读数。
+	const confirmOutline =
+		ref.gateId && decision === 'approve' && ref.decisionKind === 'outline'
+	const skeleton = confirmOutline
+		? await project.readOptional(
+				projectFiles.skeleton(
+					(project.store.getWork(workId) ?? conflict()).volumeId,
+				),
+			)
+		: undefined
+	const plan = outline?.plans.get(workId)
+	if (skeleton && plan) {
+		// 只沿用整批调整后仍保有相同原段的章。改名、重排和前章拆分不改变本章的动作数。
+		const unchanged = new Set(plan.before.map((c) => c.chapterId))
+		for (const { old, structural } of plan.effects)
+			if (structural) unchanged.delete(old.chapterId)
+		skeleton.chapters = skeleton.chapters.filter((c) =>
+			unchanged.has(c.chapterId),
+		)
+	}
 	const adopt = selection && 'candidateId' in selection ? selection : undefined
 	const markFiles = new Map<string, string | null>()
 	if (decision === 'approve' && p.actionKind === 'propose_marks') {
@@ -421,6 +462,8 @@ export async function writeDecision(
 		else if (decision === 'approve' && !outline)
 			recordOrdinary(project, row, p, writes, effect)
 		if (outline) adjustOutline(project, writes)
+		if (confirmOutline)
+			savePictureForecast(project, workId, 'outline', skeleton)
 		if (decision !== 'approve') {
 			if (p.actionKind === 'propose_marks') {
 				const payload = payloadFor(p)

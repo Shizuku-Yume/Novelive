@@ -114,7 +114,7 @@ export function Reader({
 	const [hits, setHits] = useState<Hit[]>([])
 	const [selected, setSelected] = useState<Selected>()
 	const [error, setError] = useState<string>()
-	const [query, setQuery] = useState('')
+	const [{ query, delay }, setInput] = useState({ query: '', delay: 0 })
 	const [search, setSearch] =
 		useState<CommandOutput<'bibleAssets.sourcePage'>>()
 	const [refs, setRefs] = useState<Reference[]>()
@@ -183,8 +183,10 @@ export function Reader({
 	}, [atWorkId, atChapterId, fail])
 	useEffect(() => {
 		if (!rows) return
-		const target = body.current?.querySelector('mark') ?? body.current
+		const mark = body.current?.querySelector<HTMLElement>('mark')
+		const target = mark ?? body.current
 		target?.scrollIntoView({ block: hits.length ? 'center' : 'start' })
+		mark?.focus({ preventScroll: true })
 	}, [rows, hits])
 	useEffect(() => {
 		const clear = (event: Event) => {
@@ -210,8 +212,13 @@ export function Reader({
 			window.removeEventListener('scroll', clear, true)
 		}
 	}, [])
-	useEffect(() => {
+	function changeQuery(value: string) {
+		request.current++
 		setSearch(undefined)
+		// Search a pasted phrase immediately; coalesce individual keystrokes.
+		setInput({ query: value, delay: value.length > query.length + 1 ? 0 : 120 })
+	}
+	useEffect(() => {
 		if (!query.trim()) return
 		let live = true
 		const timer = setTimeout(
@@ -229,13 +236,13 @@ export function Reader({
 						if (live) fail(reason)
 					},
 				),
-			180,
+			delay,
 		)
 		return () => {
 			live = false
 			clearTimeout(timer)
 		}
-	}, [workId, query, fail])
+	}, [workId, query, delay, fail])
 	const rawVolumes = series ? directory(series) : []
 	const volumes = rawVolumes.map((vol) => ({
 		...vol,
@@ -291,7 +298,7 @@ export function Reader({
 		} else {
 			setHits(highlights)
 			setAt({ workId: first.workId, chapterId: first.chapterId })
-			setQuery('')
+			changeQuery('')
 			setLookup(false)
 		}
 		setSelected(undefined)
@@ -356,7 +363,7 @@ export function Reader({
 							size="header"
 							ariaLabel={t('搜索全系列原文')}
 							value={query}
-							onChange={setQuery}
+							onChange={changeQuery}
 							placeholder={t('搜索全系列原文')}
 						/>
 					)}
@@ -366,7 +373,7 @@ export function Reader({
 						icon={BookOpenText}
 						disabled={!at}
 						onClick={() => {
-							setQuery('')
+							changeQuery('')
 							void evidence().catch(fail)
 						}}
 					>
@@ -417,8 +424,7 @@ export function Reader({
 						onSelectChapter={(id) => {
 							const c = chapters.find((row) => row.chapterId === id)
 							if (c) {
-								request.current++
-								setQuery('')
+								changeQuery('')
 								setLookup(false)
 								setHits((prev) => (prev.length ? [] : prev))
 								setAt((prev) =>
@@ -440,7 +446,7 @@ export function Reader({
 									<IconButton
 										icon={X}
 										label={t('结束搜索')}
-										onClick={() => setQuery('')}
+										onClick={() => changeQuery('')}
 									/>
 								</div>
 								{!search ? (
@@ -578,7 +584,7 @@ export function Reader({
 														{hit ? (
 															<>
 																{row.text.slice(0, hit.startOffset)}
-																<mark>
+																<mark tabIndex={-1}>
 																	{row.text.slice(
 																		hit.startOffset,
 																		hit.endOffset,

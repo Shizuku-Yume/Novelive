@@ -7,7 +7,7 @@ import {
 	Play,
 	Share2,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { type Ref, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { actionLabel } from '../../format/action'
@@ -103,7 +103,9 @@ function useBookStatus(
 				return {
 					label: t('需要处理'),
 					tone: 'danger',
-					action: display(entry.reason),
+					action: entry.issueKind
+						? humanizeError(entry.issueKind).message
+						: display(entry.reason),
 				}
 			case 'queued':
 				return { label: t('排队中'), tone: 'neutral', action: t('排队中') }
@@ -136,6 +138,7 @@ export function BookCard({
 	part,
 	entry,
 	open,
+	disclosureRef,
 	selected,
 	unread,
 	multi,
@@ -149,6 +152,7 @@ export function BookCard({
 	part?: number
 	entry?: Entry
 	open: boolean
+	disclosureRef?: Ref<HTMLButtonElement>
 	selected: boolean
 	unread: boolean
 	multi: boolean
@@ -267,22 +271,29 @@ export function BookCard({
 						<p className={s.actionLine}>
 							{status.action && status.action !== status.label
 								? status.action
-								: t('{{count}} 章可游玩', { count: doneCount })}
+								: work.imported && doneCount < book.chapters
+									? t('{{count}} / {{total}} 章可游玩', {
+											count: doneCount,
+											total: book.chapters,
+										})
+									: t('{{count}} 章可游玩', { count: doneCount })}
 						</p>
-						<div className={s.progressRow}>
-							<ProgressMeter
-								size="sm"
-								value={doneCount}
-								max={book.chapters}
-								className={s.meter}
-							/>
-							<span className={`${s.progressLabel} tabular-nums`}>
-								{t('已发布 {{count}} / {{total}} 章', {
-									count: doneCount,
-									total: book.chapters,
-								})}
-							</span>
-						</div>
+						{!work.imported && (
+							<div className={s.progressRow}>
+								<ProgressMeter
+									size="sm"
+									value={doneCount}
+									max={book.chapters}
+									className={s.meter}
+								/>
+								<span className={`${s.progressLabel} tabular-nums`}>
+									{t('已发布 {{count}} / {{total}} 章', {
+										count: doneCount,
+										total: book.chapters,
+									})}
+								</span>
+							</div>
+						)}
 					</div>
 				</Button>
 				<div className={s.bookActions}>
@@ -302,6 +313,7 @@ export function BookCard({
 					) : (
 						<Button
 							variant="unstyled"
+							ref={disclosureRef}
 							className={s.disclosure}
 							size="sm"
 							icon={open ? ChevronUp : ChevronDown}
@@ -333,7 +345,7 @@ export function BookCard({
 					)}
 					{!multi && doneCount > 0 && (
 						<Button
-							variant="ghost"
+							variant={work.imported ? 'secondary' : 'ghost'}
 							size="sm"
 							icon={Play}
 							onClick={() => play()}
@@ -364,7 +376,9 @@ export function BookCard({
 					)}
 					{data && (
 						<>
-							<p className={s.excerpt}>{data.excerpt || t('暂无简介')}</p>
+							{(data.excerpt || !work.imported) && (
+								<p className={s.excerpt}>{data.excerpt || t('暂无简介')}</p>
+							)}
 							{data.progressCorrupt ? (
 								<p role="status">
 									{t('存档已损坏。进入播放器后可备份并重建。')}
@@ -386,49 +400,53 @@ export function BookCard({
 							)}
 						</>
 					)}
-					<div className={s.tools}>
-						{!('version' in book) && book.project && (
-							<>
-								{part === undefined && (
-									<Button
-										icon={Library}
-										size="sm"
-										onClick={() =>
-											navigate(
-												`/series?work=${encodeURIComponent(book.workId)}`,
-											)
-										}
-									>
-										{t('系列总览', { ns: 'series' })}
+					{!('version' in book) && (
+						<div className={s.tools}>
+							{book.project && (
+								<>
+									{part === undefined && (
+										<Button
+											icon={Library}
+											size="sm"
+											onClick={() =>
+												navigate(
+													`/series?work=${encodeURIComponent(book.workId)}`,
+												)
+											}
+										>
+											{t('系列总览', { ns: 'series' })}
+										</Button>
+									)}
+									<Button icon={Share2} size="sm" onClick={share}>
+										{t('导出与分享')}
 									</Button>
-								)}
-								<Button icon={Share2} size="sm" onClick={share}>
-									{t('导出与分享')}
-								</Button>
-								<Button
-									icon={FolderOpen}
-									size="sm"
-									onClick={async () => {
-										try {
-											show((await reveal(book.project?.directory ?? '')) ?? '')
-										} catch {
-											toast(t('无法打开文件夹'))
-										}
-									}}
-								>
-									{t('在文件夹中显示')}
-								</Button>
-							</>
-						)}
-						<Button size="sm" variant="ghost" onClick={() => manage(false)}>
-							{'version' in book ? t('卸载') : t('从书库移除')}
-						</Button>
-						{!('version' in book) && book.project && (
-							<Button size="sm" variant="danger" onClick={() => manage(true)}>
-								{t('永久删除工程')}
+									<Button
+										icon={FolderOpen}
+										size="sm"
+										onClick={async () => {
+											try {
+												show(
+													(await reveal(book.project?.directory ?? '')) ?? '',
+												)
+											} catch {
+												toast(t('无法打开文件夹'))
+											}
+										}}
+									>
+										{t('在文件夹中显示')}
+									</Button>
+								</>
+							)}
+							<Button size="sm" variant="ghost" onClick={() => manage(false)}>
+								{t('从书库移除')}
 							</Button>
-						)}
-					</div>
+							{book.project && (
+								<Button size="sm" variant="danger" onClick={() => manage(true)}>
+									{t('永久删除工程')}
+								</Button>
+							)}
+						</div>
+					)}
 					{directory && <p className={s.location}>{directory}</p>}
 					{data && data.chapters.length > 0 && (
 						<ScrollArea
@@ -465,6 +483,13 @@ export function BookCard({
 								/>
 							))}
 						</ScrollArea>
+					)}
+					{work.imported && (
+						<div className={s.tools}>
+							<Button size="sm" variant="ghost" onClick={() => manage(false)}>
+								{t('卸载')}
+							</Button>
+						</div>
 					)}
 				</div>
 			)}

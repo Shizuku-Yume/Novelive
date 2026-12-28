@@ -17,7 +17,7 @@ test('W3 S03/S04 · 真实设定集出现位置、固定图格和正常/异常�
 			const audit = renderAudit(page, info)
 			await audit.take('zh-CN', 'preflight', page.getByTestId('preflight'))
 			const { candidateAssetId: assetId, failedAssetId } =
-				await publishV8Chapter(page, workId, { artwork: true })
+				await publishV8Chapter(page, workId, { artwork: true, failCG: true })
 			const { rows } = await callCreator(page, 'crew.chapters', { workId })
 			const { uses } = await callCreator(page, 'bibleAssets.get', {
 				workId,
@@ -430,6 +430,7 @@ for (const mode of ['normal', 'reduced'] as const) {
 						// 让离线 W4 真正走到首章试读闸门；确认后发布第二章，检查两次进度而非等一个满格。
 						await publishV8Chapter(page, workId, {
 							artwork: true,
+							failCG: true,
 							onPlaytest: async () => {
 								await progress(50)
 								await expect(card).toContainText('待确认')

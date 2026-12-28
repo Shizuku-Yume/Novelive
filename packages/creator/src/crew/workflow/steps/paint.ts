@@ -1,4 +1,4 @@
-import { sanitizeUserFacingError } from '../../../agent-runtime'
+import { isAbortError, sanitizeUserFacingError } from '../../../agent-runtime'
 import {
 	assetInputChanged,
 	attemptForTask,
@@ -10,20 +10,26 @@ import {
 	primaryStyle,
 	workAssetLabel,
 } from '../../../domain/assets'
+import type { ResolvedBible } from '../../../domain/bible'
 import {
 	ExecutionStore,
 	hasPendingDemand,
 	type ProductionDemand,
+	pendingSessionImage,
 	unverifiedImageRequests,
 } from '../../../domain/execution'
 import { adaptationChapters } from '../../../domain/outline'
-import { DomainProjectError } from '../../../domain/project'
+import { type ChapterRecord, DomainProjectError } from '../../../domain/project'
 import {
 	currentPublicationId,
 	publishChapter,
-	referencedChapters,
 } from '../../../domain/publication'
 import { defaultSessionTitle } from '../../../domain/session-title'
+import {
+	chaptersUsingPicture,
+	resumablePicture,
+	usageStep,
+} from '../../../domain/usage'
 import type {
 	AssetPoolBatchResult,
 	AssetPoolInspectInput,
@@ -39,8 +45,13 @@ import {
 	isStepEnabled,
 } from '../plan'
 import type { WorkRunOutcome } from '../queue'
-import { isAbortError } from '../recovery'
-import { assetBrief, distinctLook, mainVisualBrief } from './brief'
+import { createAbortedRuntimeError } from '../recovery'
+import {
+	assetBrief,
+	distinctLook,
+	type ExpressionPreparation,
+	mainVisualBrief,
+} from './brief'
 import {
 	assetRecordToPoolTask,
 	availableImageTasks,
@@ -68,17 +79,42 @@ function paintReason(details: Record<string, unknown>) {
 	)
 }
 
-const paintTools = ['art_paint', 'assets_read', 'bible_read'] as const
+function pausedDetails(details: Record<string, unknown>) {
+	return details.imagePause === 'quota' || details.imagePause === 'rate_limit'
+}
+
+function pausedImage(detail: string): WorkRunOutcome {
+	return {
+		status: 'needs_attention',
+		detail,
+		imagePause: true,
+		chapterOnly: true,
+	}
+}
+
+export function batchPause(batch: AssetPoolBatchResult) {
+	const blocked = batch.orderedResults.find((result) => result.imagePause)
+	if (blocked)
+		return pausedImage(blocked.lastFeedback ?? '出图已暂停，请稍后继续。')
+}
+
+const paintTools = [
+	'art_paint',
+	'assets_read',
+	'bible_read',
+	'craft_read',
+] as const
 
 export async function defaultPaintAsset(
 	ctx: StepExecutionContext,
 	workId: string,
 	volumeId: string,
 	input: AssetPoolPaintInput,
+	expressionBibles?: Map<string, Promise<ResolvedBible>>,
 ): Promise<AssetPoolPaintOutcome> {
 	const { project, runtime } = ctx
 	if (input.signal?.aborted) {
-		return { ok: false, errorMessage: '资产绘制已取消。' }
+		throw createAbortedRuntimeError()
 	}
 
 	const isVariant =
@@ -88,28 +124,26 @@ export async function defaultPaintAsset(
 		input.task.kind === 'location_variant'
 
 	const versions = listAssetCandidates(project, workId, input.task.assetId)
+	let preparation: ExpressionPreparation | undefined
 	// 绘制已经落盘、监修尚未完成时，恢复同一候选，不重复发图像请求。
 	if (input.attempt === 1 && !input.fresh) {
 		const asset = project.store.getAsset(workId, input.task.assetId)
 		const style = primaryStyle(project, workId)?.currentContent
-		const base =
-			input.task.baseAssetId &&
-			project.store.getAsset(workId, input.task.baseAssetId)?.currentContent
+		const baseAsset = input.task.baseAssetId
+			? project.store.getAsset(workId, input.task.baseAssetId)
+			: undefined
+		const base = baseAsset?.currentContent
 		// 只认流程为同一画面要求画的那张；对话里另画的由创作者定，点了重试的就真的重画。
-		const asked = project.database.prepare(
-			"SELECT 1 FROM asset_attempt WHERE work_id=? AND candidate_id=? AND json_extract(input_ref,'$.description')=?",
-		)
-		const candidate = versions.find(
-			(c) =>
-				c.state === 'pending' &&
-				(input.task.metadata?.initialVisual === true ||
-					(!input.task.requestedAttemptId &&
-						asked.get(workId, c.candidateId, input.task.promptSummary ?? '') &&
-						(!base || c.baseRef?.contentId === base.contentId))) &&
-				c.targetRevision === asset?.revision &&
-				c.styleRef?.contentId === style?.contentId &&
-				!c.inspectionSummary,
-		)
+		const candidate =
+			asset &&
+			resumablePicture(
+				project,
+				asset,
+				versions,
+				style?.contentId,
+				base?.contentId,
+				input.task,
+			)
 		if (candidate)
 			return {
 				ok: true,
@@ -117,6 +151,22 @@ export async function defaultPaintAsset(
 				filePath: candidate.filePath,
 				promptSummary: candidate.promptSummary ?? input.task.promptSummary,
 			}
+		if (
+			expressionBibles &&
+			baseAsset &&
+			!input.retryFeedback &&
+			!input.task.requestedAttemptId
+		)
+			preparation = {
+				reads: expressionBibles,
+				base: baseAsset,
+				styleId: style?.contentId,
+			}
+	}
+	// 返工批次直接调用画师，不经过素材池。
+	if (input.fresh) {
+		const pause = await ctx.options.readImagePause?.()
+		if (pause) return { ok: false, imagePause: true, errorMessage: pause }
 	}
 	const existingVersionsBefore = new Set(versions.map((c) => c.candidateId))
 	const executions = new ExecutionStore(project)
@@ -145,7 +195,7 @@ export async function defaultPaintAsset(
 			? `上次验收/校验反馈（请务必针对性修正）：${input.retryFeedback}`
 			: undefined,
 		'画风与设定附在下面，参考图由工具自动带上。直接调用 art_paint 画这一张。',
-		await assetBrief(project, { workId, volumeId }, input.task),
+		await assetBrief(project, { workId, volumeId }, input.task, preparation),
 		(input.task.kind === 'character' || input.task.kind === 'character_base') &&
 			(await distinctLook(project, { workId, volumeId }, input.task.assetId)),
 	].filter(Boolean)
@@ -170,7 +220,7 @@ export async function defaultPaintAsset(
 		})
 
 		if (input.signal?.aborted) {
-			return { ok: false, errorMessage: '资产绘制已取消。' }
+			throw createAbortedRuntimeError()
 		}
 
 		// Inspect newly created session entries for art_paint tool results
@@ -226,6 +276,7 @@ export async function defaultPaintAsset(
 				return {
 					ok: false,
 					retryExhausted: true,
+					imagePause: pausedDetails(details),
 					invalidImage: details.invalidImage === true,
 					errorMessage: paintReason(details),
 				}
@@ -260,14 +311,12 @@ export async function defaultPaintAsset(
 			workId,
 			input.task.assetId,
 		)
-		const createdVersion = [...latestVersions]
-			.reverse()
-			.find(
-				(v) =>
-					v.state === 'pending' &&
-					v.sessionId === input.painterSession.sessionId &&
-					!existingVersionsBefore.has(v.candidateId),
-			)
+		const createdVersion = latestVersions.find(
+			(v) =>
+				v.state === 'pending' &&
+				v.sessionId === input.painterSession.sessionId &&
+				!existingVersionsBefore.has(v.candidateId),
+		)
 		if (createdVersion) {
 			return {
 				ok: true,
@@ -293,7 +342,7 @@ export async function defaultPaintAsset(
 		}
 	} catch (error) {
 		if (isAbortError(error, input.signal)) {
-			return { ok: false, errorMessage: '资产绘制已取消。' }
+			throw createAbortedRuntimeError()
 		}
 		if (turnNeedsReconciliation()) {
 			return {
@@ -323,10 +372,22 @@ export async function executeAssetBatch(
 		signal?: AbortSignal
 	},
 ): Promise<AssetPoolBatchResult> {
+	// 自定义收集器与单图也使用相同的目标校验。
+	const tasks = availableImageTasks(ctx.project, input.workId, input.tasks)
+	const expressionBibles =
+		tasks.length > 1 && !ctx.options.paintAsset
+			? new Map<string, Promise<ResolvedBible>>()
+			: undefined
 	const paintAsset =
 		ctx.options.paintAsset ??
 		((paintInput: AssetPoolPaintInput) =>
-			defaultPaintAsset(ctx, input.workId, input.volumeId, paintInput))
+			defaultPaintAsset(
+				ctx,
+				input.workId,
+				input.volumeId,
+				paintInput,
+				expressionBibles,
+			))
 
 	const inspectAsset = !input.inspectEnabled
 		? undefined
@@ -334,9 +395,8 @@ export async function executeAssetBatch(
 			((inspectInput: AssetPoolInspectInput) =>
 				defaultInspectAsset(ctx, input.workId, input.volumeId, inspectInput)))
 
-	// 自定义收集器与单图也使用相同的目标校验。
-	const tasks = availableImageTasks(ctx.project, input.workId, input.tasks)
 	return ctx.assetPool.runBatch(tasks, {
+		readImagePause: ctx.options.readImagePause,
 		project: ctx.project,
 		workId: input.workId,
 		volumeId: input.volumeId,
@@ -355,8 +415,68 @@ export async function executeAssetBatch(
 		maxRetries: input.maxRetries,
 		signal: input.signal,
 		paintAsset,
-		inspectAsset,
+		// 逐张验收与绘制并发，不能等到整章绘制结束才切换用量归属。
+		inspectAsset:
+			inspectAsset &&
+			((request) =>
+				usageStep.run({ stepId: 'chapter_inspect', customLabel: null }, () =>
+					inspectAsset(request),
+				)),
 	})
+}
+
+async function publishAfterPainting(
+	ctx: StepExecutionContext,
+	chapter: ChapterRecord,
+	revision: number,
+	signal?: AbortSignal,
+) {
+	const result = await publishChapter(
+		ctx.project,
+		chapter,
+		'asset',
+		revision,
+		signal,
+	)
+	if (result.changed)
+		ctx.emit({
+			type: 'chapter_published',
+			workId: chapter.workId,
+			chapterId: chapter.chapterId,
+			seq: chapter.seq,
+			publication: result.publication,
+		})
+	return result
+}
+
+// 后面的章画好了共用素材，只更新仍对应当前稿的占位发布。未发稿、改稿和待确认的章走自己的流程。
+async function refreshSharedPictures(
+	ctx: StepExecutionContext,
+	chapter: ChapterRecord,
+	approved: string[],
+	signal?: AbortSignal,
+) {
+	if (!approved.length) return
+	const { project } = ctx
+	const { workId, chapterId } = chapter
+	const targets = project.database
+		.prepare(`SELECT DISTINCT c.chapter_id, c.revision FROM chapter_asset_ref r
+			JOIN chapter c USING(work_id,chapter_id)
+			JOIN chapter_publication p ON p.publication_id=c.publication_id
+			WHERE r.work_id=? AND r.chapter_id<>? AND r.asset_id IN (SELECT value FROM json_each(?))
+			AND c.published=1 AND c.participates_in_adaptation=1 AND c.status IN ('published','needs_attention')
+			AND p.chapter_revision=c.revision AND r.chapter_revision=c.revision
+			AND r.asset_id IN (SELECT value FROM json_each(p.placeholder_ids))
+			AND NOT EXISTS (SELECT 1 FROM crew_item i WHERE i.work_id=c.work_id
+				AND i.chapter_id=c.chapter_id AND i.source_kind='review_recovery' AND i.status IN ('open','in_progress'))
+			AND NOT EXISTS (SELECT 1 FROM workflow_gate g WHERE g.work_id=c.work_id
+				AND g.scope_id=c.chapter_id AND g.status='waiting')`)
+		.all(workId, chapterId, JSON.stringify(approved))
+	for (const target of targets) {
+		const previous = project.store.getChapter(workId, String(target.chapter_id))
+		if (previous)
+			await publishAfterPainting(ctx, previous, Number(target.revision), signal)
+	}
 }
 
 // 每次领单只运行一个目标；不从章序重启制作，也不重试结果不明的调用。
@@ -375,11 +495,11 @@ export async function runSingleAsset(
 	const { assetId, input } = a
 	const asset = project.store.getAsset(workId, assetId)
 	const resume =
-		a.status === 'interrupted' &&
+		['interrupted', 'painting', 'inspecting'].includes(a.status) &&
 		project.database
 			.prepare(`SELECT 1 FROM task_execution e
  WHERE e.execution_id=? AND e.work_id=? AND e.task_id=? AND e.resumes_execution_id=? AND e.status='running'
- AND (? IS NULL OR EXISTS(SELECT 1 FROM model_request WHERE request_key=? AND (state='rejected' OR retry_approved_at IS NOT NULL OR result_ref='local-image-delivery')))`)
+ AND (? IS NULL OR EXISTS(SELECT 1 FROM model_request WHERE request_key=? AND (state='rejected' OR retry_approved_at IS NOT NULL OR result_ref='local-image-delivery' OR (state='delivered' AND EXISTS(SELECT 1 FROM asset_candidate WHERE candidate_id=? AND state='pending')))))`)
 			.get(
 				demand.executionId,
 				workId,
@@ -387,6 +507,7 @@ export async function runSingleAsset(
 				a.executionId,
 				a.requestKey,
 				a.requestKey,
+				a.candidateId,
 			)
 	if (!asset || !attemptIsCurrent(project, a) || a.status === 'superseded') {
 		return {
@@ -438,8 +559,8 @@ export async function runSingleAsset(
 	}
 	let gate: WorkRunOutcome | undefined
 	let missingRequired = false
-	for (const chapterId of referencedChapters(
-		project.database,
+	for (const chapterId of await chaptersUsingPicture(
+		project,
 		workId,
 		assetId,
 	)) {
@@ -450,24 +571,9 @@ export async function runSingleAsset(
 			chapterId === input.chapterId
 				? Number(input.inputChapterRevision)
 				: chapter.revision
-		const result = await publishChapter(
-			project,
-			chapter,
-			'asset',
-			revision,
-			signal,
-		)
+		const result = await publishAfterPainting(ctx, chapter, revision, signal)
 		if (result.publication.missingRefs.length) missingRequired = true
-		if (result.changed) {
-			gate = reviewPublication(chapterId) ?? gate
-			ctx.emit({
-				type: 'chapter_published',
-				workId,
-				chapterId,
-				seq: chapter.seq,
-				publication: result.publication,
-			})
-		}
+		if (result.changed) gate = reviewPublication(chapterId) ?? gate
 	}
 	if (gate) return gate
 	// 单图只交付本目标。门禁、尚未发布的章和其余制作需求独立于这张图。
@@ -561,6 +667,24 @@ export async function runStyleVisualPaint(
 			painterInputHash: painterHash,
 		}
 	}
+	if (
+		ctx.options.readImagePause &&
+		!pendingSessionImage(
+			ctx.project,
+			workId,
+			painterSession.sessionId,
+			style?.assetId ?? 'main_visual',
+			style?.revision ?? 0,
+		)
+	) {
+		const pause = await ctx.options.readImagePause()
+		if (pause)
+			return {
+				painterSessionId: painterSession.sessionId,
+				painterInputHash: painterHash,
+				haltOutcome: pausedImage(pause),
+			}
+	}
 	const sinceSeq = getLatestEntrySeq(ctx.project, painterSession.sessionId)
 	ctx.emit({
 		type: 'step_started',
@@ -603,16 +727,6 @@ export async function runStyleVisualPaint(
 		signal,
 	})
 	signal?.throwIfAborted()
-	if (painterResult.session.status !== 'error')
-		emitStepResult(
-			ctx,
-			workId,
-			'first_chapter_visual',
-			'painter',
-			painterSession.sessionId,
-			undefined,
-			painterResult.reused,
-		)
 	if (signal?.aborted) {
 		return {
 			painterSessionId: painterSession.sessionId,
@@ -646,6 +760,17 @@ export async function runStyleVisualPaint(
 			const details = rawMsg.details
 			if (details.assetId !== styleId) continue
 			if (rawMsg.isError !== true && details.checkPassed === true) break
+			if (pausedDetails(details)) {
+				// 失败的画师回合不是主视觉交付，下次必须能从原要求再次绘制。
+				ctx.project.store.setSessionInputHash(painterSession.sessionId, null)
+				return {
+					painterSessionId: painterSession.sessionId,
+					painterInputHash: painterHash,
+					haltOutcome: pausedImage(
+						paintReason(details) ?? '出图已暂停，请稍后继续。',
+					),
+				}
+			}
 			const uncertain = details.requestUncertain === true
 			const exhausted =
 				details.retryExhausted === true || details.localDeliveryPending === true
@@ -667,9 +792,19 @@ export async function runStyleVisualPaint(
 		}
 	}
 
+	if (painterResult.session.status !== 'error')
+		emitStepResult(
+			ctx,
+			workId,
+			'first_chapter_visual',
+			'painter',
+			painterSession.sessionId,
+			undefined,
+			painterResult.reused,
+		)
 	if (unverifiedImageRequests(ctx.project, workId).has(styleId)) {
 		requestUncertain = true
-		errorMessage ??= '主视觉没有拿到结果，继续制作会重新画。'
+		errorMessage ??= '主视觉还没收到结果，请单独核对，重试可能再次收费。'
 	}
 
 	return {
@@ -700,6 +835,16 @@ export const paintStepExecutor: StepExecutor = {
 			return { ran: false }
 		}
 
+		const pauseChapter = (haltOutcome: WorkRunOutcome) => {
+			ctx.project.store.updateChapterStatus(
+				workId,
+				chapter.chapterId,
+				'needs_attention',
+			)
+			return { haltOutcome, needsAttention: true, ran: true }
+		}
+		if (ctx.initialImagePause)
+			return pauseChapter(pausedImage(ctx.initialImagePause))
 		let chapterNeedsAttention = false
 		let chapterPlan = evaluateChapterPlan(ctx.project, workId, chapter)
 		if (!isStepEnabled(chapterPlan, 'chapter_paint')) {
@@ -707,7 +852,7 @@ export const paintStepExecutor: StepExecutor = {
 		}
 
 		const inspectEnabled = isStepEnabled(chapterPlan, 'chapter_inspect')
-		const tasks = ctx.options.collectChapterAssets
+		const collected = ctx.options.collectChapterAssets
 			? await ctx.options.collectChapterAssets({
 					project: ctx.project,
 					workId,
@@ -715,7 +860,7 @@ export const paintStepExecutor: StepExecutor = {
 					chapter,
 					plan: chapterPlan,
 				})
-			: collectPendingChapterAssets(
+			: await collectPendingChapterAssets(
 					ctx.project,
 					workId,
 					chapter,
@@ -723,6 +868,10 @@ export const paintStepExecutor: StepExecutor = {
 				)
 		signal?.throwIfAborted()
 
+		const { repaintIds } = ctx
+		const tasks = repaintIds
+			? collected.filter((task) => repaintIds.has(task.assetId))
+			: collected
 		if (tasks.length > 0) {
 			if (chapter.status !== 'published') {
 				ctx.project.store.updateChapterStatus(
@@ -759,6 +908,16 @@ export const paintStepExecutor: StepExecutor = {
 				}
 			}
 
+			if (!repaintIds)
+				await refreshSharedPictures(
+					ctx,
+					chapter,
+					batch.approvedAssetIds,
+					signal,
+				)
+			const pause = batchPause(batch)
+			if (pause) return pauseChapter(pause)
+
 			if (batch.unsupportedAssetIds.length > 0) {
 				const detail = `章节「${chapter.title}」存在当前出图模型不支持的资产：${batch.unsupportedAssetIds.map((id) => workAssetLabel(ctx.project, workId, id)).join('、')}。`
 				ctx.project.store.updateChapterStatus(
@@ -793,6 +952,7 @@ export const paintStepExecutor: StepExecutor = {
 						haltOutcome: {
 							status: 'needs_attention',
 							detail,
+							chapterOnly: failurePolicy !== 'stop_and_wait',
 							...(alreadyBlocked
 								? { disposition: 'awaiting_assets' as const }
 								: {}),

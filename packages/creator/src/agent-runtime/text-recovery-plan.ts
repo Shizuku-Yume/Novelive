@@ -3,9 +3,11 @@ import {
 	normalizeContext,
 	type TranscriptContext,
 } from '@earendil-works/pi-ai'
+import { liveStart, previousReceipts } from './context-reads'
 import type { AgentRuntimeError, RuntimeErrorCode } from './errors'
 import { anchorUsage, stubOldToolResults } from './hooks'
 import { looksLikeScriptText } from './presentation'
+import { historySummaries } from './session-store'
 
 const transient = new Set<RuntimeErrorCode>([
 	'model_stream_idle',
@@ -13,6 +15,8 @@ const transient = new Set<RuntimeErrorCode>([
 	'request_timeout',
 	'service_unavailable',
 	'rate_limited',
+	// 认不出的错误多半是一时的，先自己重来，不急着停下。
+	'unknown',
 ])
 
 function correction(context: TranscriptContext, content: string) {
@@ -43,7 +47,6 @@ export function planRecovery(
 	context: TranscriptContext,
 	message: AssistantMessage,
 	incomplete: boolean,
-	keepToolResult: (id: string) => boolean,
 ): {
 	replayable: boolean
 	context?: TranscriptContext
@@ -60,24 +63,27 @@ export function planRecovery(
 		}
 	}
 	if (error.code === 'context_overflow') {
-		// Steering may appear after completed tools. Preserve the whole turn
-		// that owns the earliest completed tool in this in-flight execution.
-		const earliestTool = context.messages.findIndex(
-			(entry) =>
-				entry.role === 'toolResult' && keepToolResult(entry.toolCallId),
+		// An ID may belong to an earlier completed reply too. Keep the entire
+		// open turn (including the original restrictions before any steers).
+		const start = liveStart(context.messages)
+		const request = context.messages.findIndex(
+			(entry, index) =>
+				index >= start && entry.role === 'user' && !historySummaries.has(entry),
 		)
-		const boundary = earliestTool < 0 ? context.messages.length : earliestTool
-		const lastUser = context.messages.findLastIndex(
-			(entry, index) => entry.role === 'user' && index < boundary,
-		)
-		if (earliestTool >= 0 && lastUser < 0) return { replayable: false }
+		if (request < 0) return { replayable: false }
+		const receipts = previousReceipts(context.messages, start, () => true)
 		const messages = context.messages.filter(
 			(entry, index) =>
-				entry.role === 'system' || (lastUser >= 0 && index >= lastUser),
+				entry.role === 'system' ||
+				receipts.has(index) ||
+				(index >= start && !historySummaries.has(entry)),
 		)
-		if (lastUser >= 0 && messages.length < context.messages.length)
-			return { replayable: true, context: normalizeContext({ messages }) }
-		// 整轮都要留时，只归档模型已经读过的大段工具结果。
+		if (messages.length < context.messages.length)
+			return {
+				replayable: true,
+				context: normalizeContext({ messages: anchorUsage(messages) }),
+			}
+		// 展示摘要不包含完整派单要求。整轮都要留时，只归档已经读过的大段工具结果。
 		const answered = messages.findLastIndex((m) => m.role === 'assistant')
 		const archived = stubOldToolResults(messages, messages.length - answered)
 		return archived.some((message, i) => message !== messages[i])

@@ -19,6 +19,8 @@ import { upsertItem } from '../../../packages/creator/src/domain/items'
 import { writePreferences } from '../../../packages/creator/src/domain/settings'
 import {
 	indexImportedSource,
+	originalAnchorIds,
+	remap,
 	SourceIndex,
 } from '../../../packages/creator/src/domain/source'
 import { createRegistry } from '../../../packages/creator/src/registry'
@@ -69,7 +71,7 @@ function offline(
 		return reply(kernelRequest(await request.json()), request.signal)
 	}
 }
-async function book(count = 10, length?: number) {
+async function book(count = 10, length?: number, padding = '') {
 	const root = await mkdtemp(join(tmpdir(), 'nl-f15-'))
 	const project = await makeProject(join(root, 'book'), workId, count)
 	cleanup.push(async () => {
@@ -85,7 +87,7 @@ async function book(count = 10, length?: number) {
 				{ length: length ?? (i < 7 ? 326 : 325) },
 				(_, j) => ({
 					id: `p${String(j + 1).padStart(4, '0')}`,
-					text: `正文标记${chapterId}段落${j + 1}。`,
+					text: `正文标记${chapterId}段落${j + 1}。${padding}`,
 				}),
 			),
 		}))
@@ -162,12 +164,8 @@ it('长卷分批核读：一批写进大纲再读下一批，读过的结论归�
 	const { project, settled } = await chat(
 		offline(({ text, toolResults }) => {
 			if (!text.includes('仅父会话的委托')) {
-				if (!toolResults) {
-					read++
-					return kernelSse('source_read', {
-						chapterId: /完整核读章节：(ch-\d+)/.exec(text)?.[1],
-					})
-				}
+				read++
+				expect(text).toContain('[p0001] 正文标记')
 				return textSse(
 					Array.from({ length: 400 }, (_, i) => `本章结论第${i}条。`).join(
 						'\n',
@@ -232,19 +230,13 @@ it('F15 直聊 · 10 章 3257 段按并发 2 核读，父按序收取带出处�
 				if (entered.length === 2) barrier.resolve()
 				if (entered.length <= 2) await release.promise
 			}
-			if (toolResults < 7)
-				return kernelSse('source_read', {
-					chapterId,
-					offset: toolResults * 50,
-					limit: 50,
-				})
 			finished.push(chapterId)
 			return textSse(`出处：${chapterId}/p0001，庭院相逢。`)
 		}),
 	)
 	try {
 		await barrier.promise
-		expect(entered).toEqual(['ch-1', 'ch-2'])
+		expect(entered.toSorted()).toEqual(['ch-1', 'ch-2'])
 		const live = await call('session.list', {
 			workId,
 			linkedSessionId: sessionId,
@@ -269,9 +261,12 @@ it('F15 直聊 · 10 章 3257 段按并发 2 核读，父按序收取带出处�
 	expect(parent[0].tools).toContain('crew_delegate')
 	expect(parent[0].text).toContain('不以抽样冒充通读')
 	expect(parent[2].text).not.toContain('正文标记')
+	expect(parent[2].text).toContain(
+		'正在办的要求（之前的都已经答过）：仅父会话的委托',
+	)
 	expect(parent[2].text.match(/已覆盖全章/g)).toHaveLength(10)
 	expect(finished).toHaveLength(10)
-	expect(children).toHaveLength(80)
+	expect(children).toHaveLength(10)
 	expect(
 		children.every(
 			(r) =>
@@ -290,7 +285,7 @@ it('F15 直聊 · 10 章 3257 段按并发 2 核读，父按序收取带出处�
 		const last = children.find(
 			(r) =>
 				/完整核读章节：(ch-\d+)/.exec(r.text)?.[1] === chapterId &&
-				r.toolResults === 7,
+				r.toolResults === 0,
 		)
 		expect(last?.text).toContain(
 			`正文标记${chapterId}段落${paragraphs.length}。`,
@@ -481,7 +476,7 @@ it('F15 刷新权限 · 全局、作品和步骤取交集，撤权后已发请�
 					return request.toolResults
 						? textSse('已核对')
 						: kernelSse('crew_delegate', {
-								tasks: [{ task: '查阅首章', summary: '核对庭院' }],
+								tasks: [{ task: '查阅首章', summary: '核对庭院' }, tasks[0]],
 							})
 				if (!request.toolResults) {
 					permissions.source_read = false
@@ -496,6 +491,8 @@ it('F15 刷新权限 · 全局、作品和步骤取交集，撤权后已发请�
 	expect(requests[2].tools).toEqual(['rules_list'])
 	expect(requests[2].text).toContain('当前查阅权限已关闭')
 	expect(requests[2].text).not.toContain('正文标记')
+	expect(requests[3].text).toContain('当前没有读取章节原文的权限')
+	expect(requests[3].text).not.toContain('正文标记')
 	const child = project.store.sessions.page({
 		workId,
 		linkedSessionId: sessionId,
@@ -544,6 +541,80 @@ it.each([
 	).toHaveLength(0)
 })
 
+it('F15 预载和续读沿用可见段号，跳过已移出目录的原段，复用时仍核对全章', async () => {
+	const { root, project } = await book(1, 5, '雨'.repeat(15000))
+	const anchors = originalAnchorIds(project.database, [workId])
+	project.database.exec('BEGIN')
+	remap(
+		project.database,
+		[workId],
+		[
+			{
+				workId,
+				volumeId,
+				chapterId: 'ch-1',
+				chapterTitle: '庭院',
+				chapterSeq: 1,
+				paragraphs: [0, 2, 3, 4].map((i) => ({
+					anchorId: anchors[i],
+					id: `p000${i + 1}`,
+				})),
+			},
+		],
+	)
+	project.database.exec('COMMIT')
+	const child: KernelRequest[] = []
+	const parent: string[] = []
+	const { call, settled } = openChat(
+		offline((request) => {
+			const { text, toolResults } = request
+			if (text.includes('仅父会话的委托')) {
+				parent.push(text)
+				if (toolResults < 2)
+					return kernelSse('crew_delegate', {
+						tasks: [
+							{ task: '核查雨声', summary: '查雨声', chapterIds: ['ch-1'] },
+						],
+					})
+				return textSse('两次核查完成。')
+			}
+			child.push(request)
+			if (!toolResults)
+				return kernelSse('source_read', {
+					chapterId: 'ch-1',
+					offset: Number(/下一页 offset=(\d+)/.exec(text)?.[1]),
+				})
+			if (toolResults === 1)
+				return kernelSse('source_search', { query: '正文标记ch-1段落2' })
+			return textSse('庭院雨声，出处 ch-1/p0005。')
+		}),
+		root,
+		project,
+	)
+	const { session } = await call('session.open', { workId, ...address })
+	await call('session.send', {
+		workId,
+		sessionId: session.sessionId,
+		text: '仅父会话的委托',
+	})
+	await settled
+	expect(child).toHaveLength(3)
+	expect(child[0].text).toContain('下一页 offset=2')
+	expect(child[0].text.match(/\[p\d+\]/g)).toEqual(['[p0001]', '[p0003]'])
+	expect(child[1].text.match(/\[p\d+\]/g)).toEqual([
+		'[p0001]',
+		'[p0003]',
+		'[p0004]',
+		'[p0005]',
+	])
+	expect(child[1].text).toContain('已读至章末')
+	expect(child[1].text).not.toContain('正在办的要求')
+	expect(child[1].tools).toContain('source_search')
+	expect(child[2].text).not.toContain('正文标记ch-1段落2。')
+	expect(child[2].text).not.toContain('[p0002]')
+	expect(parent[2].match(/实读 4\/4 段，已覆盖全章/g)).toHaveLength(2)
+})
+
 it('F15 抽样与失败不能冒充通读，完成较晚的第一项仍在前，独立子项出错可追溯', async () => {
 	const first = Promise.withResolvers<void>()
 	const completed: string[] = []
@@ -562,8 +633,7 @@ it('F15 抽样与失败不能冒充通读，完成较晚的第一项仍在前，
 					await first.promise
 					return kernelSse('source_read', {
 						chapterId: 'ch-1',
-						offset: 300,
-						limit: 50,
+						offset: 4,
 					})
 				}
 				completed.push('一')
@@ -573,10 +643,13 @@ it('F15 抽样与失败不能冒充通读，完成较晚的第一项仍在前，
 			first.resolve()
 			return new Response('模拟失败', { status: 401 })
 		}),
+		2,
+		5,
+		'雨'.repeat(15000),
 	)
 	await settled
 	expect(completed).toEqual(['二', '一'])
-	expect(summary).toContain('实读 26/326 段，未通读')
+	expect(summary).toContain('实读 3/5 段，未通读')
 	expect(summary).toMatch(/核读第1章.+第一章结论。\n2. 核读第2章.+失败/)
 	expect(
 		(
@@ -611,8 +684,6 @@ it('F15 工作流 · 真编剧备料委派，单并发无自锁，落笔仍零�
 			const { text, toolResults } = kernelRequest(r.body)
 			if (text.includes('Archivist') && !toolResults)
 				return kernelSse('crew_delegate', { tasks: tasks.slice(0, 1) })
-			if (text.includes('完整核读章节：ch-1') && !toolResults)
-				return kernelSse('source_read', { chapterId: 'ch-1' })
 			if (text.includes('Writer notes') && !toolResults)
 				return kernelSse('crew_delegate', {
 					tasks: [{ task: '查对地点', summary: '核对场景原文' }],

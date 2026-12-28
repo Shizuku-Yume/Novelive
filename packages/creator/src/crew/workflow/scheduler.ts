@@ -1,9 +1,12 @@
 import { projectFiles } from '@novelive/format/model'
 import {
+	classifyRuntimeError,
+	isAbortError,
 	isContentPolicyMessage,
 	type RecoveredSessionInfo,
 	RoleSessionRuntime,
 	type RunRoleSessionResult,
+	type RuntimeErrorCode,
 } from '../../agent-runtime'
 import { executionReturn } from '../../domain/decisions'
 import {
@@ -18,7 +21,7 @@ import {
 	DomainProjectError,
 } from '../../domain/project'
 import { currentPublicationId } from '../../domain/publication'
-import { besideChain } from '../../domain/script'
+import { besideChain, detached } from '../../domain/script'
 import { titleForAnchor } from '../../domain/session-title'
 import { effectiveWork, preferences } from '../../domain/settings'
 import {
@@ -31,7 +34,7 @@ import {
 } from '../roles'
 import { chapterStagingReview, type WorkflowControlHooks } from '../tools'
 import { ConcurrentAssetPool } from './asset-pool'
-import { continuationFor, retainedDirectReceipt } from './continue-turn'
+import { continuationFor } from './continue-turn'
 import { childHandoff, workflowHandoffs } from './handoff'
 import {
 	DEFAULT_ASSET_CONCURRENCY,
@@ -41,12 +44,13 @@ import {
 	shouldPauseAfterStep,
 } from './plan'
 import {
+	canReuseDirection,
+	DirectDelivery,
 	dispatchRole,
 	phaseSteps,
 	requireCapability,
-	verifyDirect,
 } from './plan/dispatch'
-import { beforeSourceEdit, reviewGate } from './plan/review'
+import { beforeSourceEdit, currentCompletion, reviewGate } from './plan/review'
 import { executeProjected } from './projection'
 import {
 	type ProductionQueueSnapshot,
@@ -89,7 +93,7 @@ import {
 	type StepRunRoleTurnInput,
 } from './steps'
 import { customCheckExecutor } from './steps/check/custom'
-import { getLatestEntrySeq, isPlainRecord } from './steps/helpers'
+import { isPlainRecord } from './steps/helpers'
 import { previewWriting, type WriterRequest } from './steps/write'
 
 export type {
@@ -119,8 +123,22 @@ function pausesBeforeNext(
 	return [
 		...phaseSteps(plan, 'visual').map((s) => s.stepId),
 		'chapter_publish',
-	].some((stepId) => shouldPauseAfterStep(plan, stepId))
+	].some(
+		(stepId) =>
+			shouldPauseAfterStep(plan, stepId) &&
+			!currentCompletion(project, workId, stepId, chapter.chapterId),
+	)
 }
+
+/** 换哪一章都一样会失败，只能先停下。 */
+const blocksEveryChapter = new Set<RuntimeErrorCode>([
+	'auth_failed',
+	'insufficient_balance',
+	'rate_limited',
+	'model_unsupported',
+	'network_error',
+	'service_unavailable',
+])
 
 export class CrewWorkflowScheduler {
 	readonly project: DomainProject
@@ -361,7 +379,8 @@ export class CrewWorkflowScheduler {
 
 		project.store.updateWorkStatus(workId, 'running')
 		let anyNeedsAttention = false
-		const problems: string[] = []
+		let unfinished = false
+		const problems = new Set<string>()
 		const stepCtx = this.createStepContext(project, runtime, task)
 		stepCtx.executionId = task?.executionId
 		stepCtx.productionTaskId = task?.taskId
@@ -371,6 +390,12 @@ export class CrewWorkflowScheduler {
 				? activeReviewRecovery(project, workId, task.taskId)
 				: undefined
 		if (recovery) stepCtx.appliedReview = appliedReview(project, recovery)
+		// 仅从原稿续发时照常发界面事件，但不另请制片调用模型播报。
+		if (
+			!recovery &&
+			(!task || task.kind === 'production' || task.kind === 'repair')
+		)
+			stepCtx.publicationRetry = {}
 
 		try {
 			if (task?.kind === 'return' || task?.kind === 'visual') {
@@ -471,8 +496,19 @@ export class CrewWorkflowScheduler {
 				if (visualResult.needsAttention) {
 					anyNeedsAttention = true
 				}
-				if (visualResult.haltOutcome) {
-					return visualResult.haltOutcome
+				const halt = visualResult.haltOutcome
+				if (halt) {
+					if (
+						!halt.imagePause ||
+						task?.kind === 'visual' ||
+						task?.kind === 'batch'
+					)
+						return halt
+					// 未交付的定调不能视为确认；只推进原计划已放行的文字和分镜。
+					stepCtx.initialImagePause = halt.detail
+					anyNeedsAttention = true
+					unfinished = true
+					if (halt.detail) problems.add(halt.detail)
 				}
 
 				if (task?.kind === 'visual' || task?.kind === 'batch')
@@ -491,7 +527,7 @@ export class CrewWorkflowScheduler {
 					)
 				chapters.unshift(...chapters.splice(index, 1))
 			}
-			if (chapters.length === 0) {
+			if (chapters.length === 0 && !stepCtx.initialImagePause) {
 				project.store.updateWorkStatus(workId, 'done')
 				this.emit({
 					type: 'work_completed',
@@ -548,17 +584,19 @@ export class CrewWorkflowScheduler {
 						) {
 							continue
 						}
-						const paintOutcome = await this.runChapterDirectPaintAndPublish(
+						const paintOutcome = await this.runChapterVisuals(
 							stepCtx,
 							workId,
 							chapter,
 							signal,
 						)
+						unfinished ||= Boolean(paintOutcome.unfinished)
 						if (paintOutcome.haltOutcome) {
 							return paintOutcome.haltOutcome
 						}
 						if (paintOutcome.needsAttention) {
 							anyNeedsAttention = true
+							if (paintOutcome.detail) problems.add(paintOutcome.detail)
 						}
 					}
 				}
@@ -622,18 +660,19 @@ export class CrewWorkflowScheduler {
 										),
 									}
 								: undefined
-						const paintOutcome = await this.runChapterDirectPaintAndPublish(
+						const paintOutcome = await this.runChapterVisuals(
 							stepCtx,
 							workId,
 							chapter,
 							signal,
 						)
+						unfinished ||= Boolean(paintOutcome.unfinished)
 						if (paintOutcome.haltOutcome) {
 							return paintOutcome.haltOutcome
 						}
 						if (paintOutcome.needsAttention) {
 							anyNeedsAttention = true
-							if (paintOutcome.detail) problems.push(paintOutcome.detail)
+							if (paintOutcome.detail) problems.add(paintOutcome.detail)
 						}
 					}
 				} finally {
@@ -647,20 +686,26 @@ export class CrewWorkflowScheduler {
 			project.store.updateWorkStatus(workId, finalStatus)
 			if (anyNeedsAttention) {
 				const detail =
-					problems.join('') ||
+					[...problems].join('') ||
 					'章节已做完并可以试玩，还有几张图暂用占位图，等你处理。'
-				this.emit({ type: 'work_needs_attention', workId, detail })
+				this.emit(
+					{ type: 'work_needs_attention', workId, detail },
+					stepCtx.publicationRetry?.only,
+				)
 				return {
 					status: 'needs_attention',
 					detail,
-					disposition: 'awaiting_assets',
+					...(unfinished ? {} : { disposition: 'awaiting_assets' as const }),
 				}
 			}
-			this.emit({
-				type: 'work_completed',
-				workId,
-				needsAttention: false,
-			})
+			this.emit(
+				{
+					type: 'work_completed',
+					workId,
+					needsAttention: false,
+				},
+				stepCtx.publicationRetry?.only,
+			)
 			return { status: 'done' }
 		} catch (error) {
 			return handleWorkRunFailure({
@@ -777,6 +822,26 @@ export class CrewWorkflowScheduler {
 				volumeId,
 				chapterId,
 			})
+			// 只卡在发布、原稿和流程都没动：不要因为后续章节改变了上下文又从编剧开始。
+			if (
+				!finished.length &&
+				ctx.publicationRetry &&
+				!plan.stepMap.chapter_paint.enabled &&
+				chapter.status === 'needs_attention' &&
+				ctx.project.database
+					.prepare(`SELECT 1 FROM workflow_step_state s JOIN work w USING(work_id)
+						WHERE work_id=? AND scope_id=? AND step_id='chapter_publish' AND s.status='failed'
+						AND input_revision=? AND plan_revision=? AND settings_revision=w.revision`)
+					.get(workId, chapterId, chapter.revision, plan.planRevision)
+			) {
+				ctx.publicationRetry.only ??= true
+				return {
+					needsAttention: false,
+					haltOutcome: undefined,
+					retryPublication: true,
+				}
+			}
+			if (ctx.publicationRetry) ctx.publicationRetry.only = false
 			if (review && plan.stepMap.chapter_review?.enabled !== true)
 				throw new DomainProjectError('conflict', '请先启用本章的审稿步骤。')
 			const step = phaseSteps(plan, phase).find((s) => !done.has(s.stepId))
@@ -818,6 +883,58 @@ export class CrewWorkflowScheduler {
 		}
 	}
 
+	/** 后面的章只需要这一章的剧本；画面出错就记下来，先做别的章。 */
+	private async runChapterVisuals(
+		ctx: StepExecutionContext,
+		workId: string,
+		chapter: ChapterRecord,
+		signal?: AbortSignal,
+	): ReturnType<CrewWorkflowScheduler['runChapterDirectPaintAndPublish']> {
+		try {
+			const outcome = await this.runChapterDirectPaintAndPublish(
+				ctx,
+				workId,
+				chapter,
+				signal,
+			)
+			const halt = outcome.haltOutcome
+			if (!halt?.chapterOnly) return outcome
+			// 未完成的画面不能代替本章确认。除预写外，正常章循环也要在这里停下。
+			if (pausesBeforeNext(ctx.project, workId, chapter)) {
+				if (halt.imagePause && halt.detail) {
+					ctx.project.store.updateWorkStatus(workId, 'needs_attention')
+					ctx.emit({
+						type: 'work_needs_attention',
+						workId,
+						detail: halt.detail,
+					})
+				}
+				return outcome
+			}
+			ctx.project.store.updateWorkStatus(workId, 'running')
+			return {
+				needsAttention: true,
+				unfinished: halt.disposition !== 'awaiting_assets',
+				detail: halt.detail,
+			}
+		} catch (error) {
+			const { code, message } = classifyRuntimeError(error)
+			if (isAbortError(error, signal) || blocksEveryChapter.has(code))
+				throw error
+			console.error('Chapter visuals failed', { chapter, error })
+			ctx.project.store.updateChapterStatus(
+				workId,
+				chapter.chapterId,
+				'needs_attention',
+			)
+			return {
+				needsAttention: true,
+				unfinished: true,
+				detail: `「${chapter.title}」的画面没做完：${message}`,
+			}
+		}
+	}
+
 	private async runChapterDirectPaintAndPublish(
 		ctx: StepExecutionContext,
 		workId: string,
@@ -828,6 +945,7 @@ export class CrewWorkflowScheduler {
 		haltOutcome?: WorkRunOutcome
 		needsAttention: boolean
 		detail?: string
+		unfinished?: boolean
 	}> {
 		let chapterNeedsAttention = false
 
@@ -871,6 +989,8 @@ export class CrewWorkflowScheduler {
 		)
 		if (visual.haltOutcome) return visual
 		chapterNeedsAttention = visual.needsAttention
+		if (visual.retryPublication)
+			ctx = { ...ctx, emit: (event) => this.emit(event, true) }
 		const publishResult = await this.executeStep(ctx, {
 			stepId: 'chapter_publish',
 			workId,
@@ -931,6 +1051,19 @@ export class CrewWorkflowScheduler {
 				projectFiles.work(volumeId, workId),
 			)
 			const { step, stepId, stepBinding } = dispatchRole(input)
+			const chapterId = input.chapterId
+			let direction: DirectDelivery | undefined
+			if (stepId === 'chapter_direct' && chapterId) {
+				const ref = { workId, volumeId, chapterId }
+				const chapter =
+					detached(project, ref)?.snapshot?.chapter ??
+					(await project.read(projectFiles.chapter(ref)))
+				direction = new DirectDelivery(
+					chapterId,
+					chapter.sceneIds,
+					input.stepId === 'chapter_direct',
+				)
+			}
 
 			const baseToolCtx = this.options.toolContextFactory
 				? await this.options.toolContextFactory({
@@ -991,6 +1124,10 @@ export class CrewWorkflowScheduler {
 				context: {
 					...baseToolCtx,
 					paintAssetId: input.paintAssetId,
+					portraitReview: input.portraitReview,
+					direction,
+					imageTurnSignal: () =>
+						runtime.registry.get(session.sessionId)?.imageTurn?.signal,
 					// 只给直调的主视觉领槽。无章节的批内造型也会推断出定调步骤，但已由 runBatch 持槽。
 					manualImagePool:
 						input.stepId === 'first_chapter_visual'
@@ -1016,10 +1153,12 @@ export class CrewWorkflowScheduler {
 			const promptFor = (rolePrompt: string, tools: typeof assembled.tools) =>
 				[
 					input.writing?.prefix,
-					input.preparation
-						? '# 编剧备料（Writer notes）\n查阅本章原文、适用设定、规则和前文。仅输出有段落出处的工作笔记，不要撰写剧本。' +
-							delegationPrompt(session.role, tools)
-						: rolePrompt,
+					input.preparation === 'excerpt'
+						? '# 编剧备料（Writer notes）\n只核对所选原文中谁说了什么、称呼与指代、谁做了什么及事件先后。仅记确有歧义或易弄错之处，每处用段号和一个短语标明，不确定就保留歧义。不要逐段复述、重复同一提醒、补前后文或写剧本。没有疑点只答「无疑点」。'
+						: input.preparation === 'chapter'
+							? '# 编剧备料（Writer notes）\n查阅本章原文、适用设定、规则和前文。仅输出有段落出处的工作笔记，不要撰写剧本。' +
+								delegationPrompt(session.role, tools)
+							: rolePrompt,
 					input.systemAddendum,
 				]
 					.filter(Boolean)
@@ -1044,17 +1183,24 @@ export class CrewWorkflowScheduler {
 			}
 			const { model, apiKey } = await resolveNextModel()
 
-			const since =
-				stepId === 'chapter_direct'
-					? getLatestEntrySeq(project, session.sessionId)
-					: 0
 			input.verifyInput?.()
 			const recoveryKey = computeStepInputHash({
 				stepId,
-				prompt: input.prompt,
+				prompt:
+					direction && typeof input.prompt !== 'string'
+						? [input.inputHash, input.prompt.displaySummary]
+						: input.prompt,
 				systemPrompt: promptFor(assembled.systemPrompt, assembled.tools),
 				tools: assembled.tools.map((tool) => tool.name),
 			})
+			if (
+				direction &&
+				input.inputHash &&
+				project.store.canReuseSessionStep(session.sessionId, input.inputHash) &&
+				!canReuseDirection(input, recoveryKey, direction)
+			) {
+				project.store.setSessionInputHash(session.sessionId, null)
+			}
 			const continuation = await continuationFor(input, recoveryKey)
 			const inputRef =
 				session.role === 'painter' || session.role === 'art_supervisor'
@@ -1071,52 +1217,134 @@ export class CrewWorkflowScheduler {
 			// 口头宣布完成不算交付。先在原会话补交，不重新派发整章。
 			const { deliverWith } = input
 			let finishTurn = input.finishTurn
-			const chapterId = input.chapterId
+			let prompt = continuation ? undefined : input.prompt
+			let completeOnResume = false
 			if (
-				chapterId &&
-				(stepId === 'chapter_direct' || stepId === 'chapter_review')
+				continuation &&
+				((input.preparation && !continuation.pending.length) || input.writing)
 			) {
-				const directing = stepId === 'chapter_direct'
-				const tool = directing ? 'art_direct' : 'review_submit'
+				const { messages } = continuation
+				const message = messages.at(-1)
+				if (message?.role === 'assistant' && message.stopReason === 'stop') {
+					await input.writing?.recover(
+						{
+							message,
+							toolResults: [],
+							context: { messages },
+							newMessages: [],
+						},
+						continuation.pending.some(({ mode }) => mode === 'next_turn'),
+					)
+					completeOnResume =
+						!continuation.pending.length && messages.at(-1) === message
+				}
+			}
+			const steer = (content: string) =>
+				runtime.registry.steer(session.sessionId, {
+					role: 'user',
+					content,
+					timestamp: Date.now(),
+				})
+			if (direction) {
 				let reminded = false
-				let reviewed = false
-				finishTurn = async ({ message, toolResults, newMessages }) => {
+				const hasSteering = () => {
+					if (
+						!runtime.registry.get(session.sessionId)?.agent.hasQueuedMessages()
+					)
+						return false
+					direction.steer()
+					reminded = false
+					return true
+				}
+				const review = async () => {
+					if (direction.reviewed) return
+					direction.reviewed = true
+					const doubts = [
+						...direction.warnings.values(),
+						...(await chapterStagingReview(
+							project,
+							{
+								workId,
+								volumeId,
+								chapterId: direction.chapterId,
+							},
+							input.stepId === 'chapter_direct',
+						)),
+					]
+					if (!doubts.length) return
+					direction.revising = true
+					if (!direction.automatic)
+						return `只复查创作者本次要求的改动，忽略无关的整章提示。仅改声音时不得重排画面或登记新图。确需修正时按原返工要求用一次 art_direct 只交受影响的场次，否则不用再交：\n${doubts.join('\n')}`
+					return `整章排完了，再看一眼这几处。该改的场次用一次 art_direct（各场 replaceScene: true）重排，没问题的不用动，不用逐条解释：\n${doubts.join('\n')}`
+				}
+				if (continuation) {
+					direction.restore(
+						continuation.messages,
+						!!continuation.pending.length,
+					)
+					if (direction.remaining.size) {
+						prompt = {
+							text: direction.reminder,
+							displaySummary: '继续编排尚未交付的场次',
+						}
+					} else if (!direction.revising) {
+						const doubts = await review()
+						if (doubts)
+							prompt = { text: doubts, displaySummary: '复查整章演出' }
+						else completeOnResume = true
+					}
+				}
+				finishTurn = async ({ message, toolResults }) => {
+					// 现场逐场写入时已经结算，不再重放整批回执。
+					if (!toolResults.length) direction.afterMessage(message)
+					for (const result of toolResults) direction.afterMessage(result)
+					// 查阅资料和复查舞台时都可能收到插话。保留交付，等导演处理后再检查新版。
+					if (hasSteering()) return
+					if (
+						toolResults.length &&
+						!toolResults.some((r) => r.toolName === 'art_direct')
+					)
+						return
+					if (!toolResults.length && message.stopReason !== 'stop') return
+					if (direction.revising && !direction.remaining.size) return
+					const doubts = direction.remaining.size ? undefined : await review()
+					if (hasSteering()) return
+					if (doubts) steer(doubts)
+					else if (!direction.remaining.size) return { action: 'end' }
+					else {
+						if (
+							!toolResults.length &&
+							(reminded ||
+								message.content.some(
+									(part) =>
+										part.type === 'text' && isContentPolicyMessage(part.text),
+								))
+						)
+							return
+						reminded = !toolResults.length
+						steer(direction.reminder)
+					}
+					return { action: 'continue' }
+				}
+			} else if (chapterId && stepId === 'chapter_review') {
+				let reminded = false
+				finishTurn = ({ message, toolResults, newMessages }) => {
 					if (reminded || message.stopReason !== 'stop' || toolResults.length)
 						return
 					const submitted = (messages: typeof newMessages) =>
-						directing
-							? retainedDirectReceipt(messages, chapterId)
-							: messages.some(
-									(m) =>
-										m.role === 'toolResult' &&
-										!m.isError &&
-										(m.toolName === tool ||
-											m.toolName === 'review_return_to_writer') &&
-										isPlainRecord(m.details) &&
-										m.details.chapterId === chapterId &&
-										m.details.ok === true,
-								)
+						messages.some(
+							(m) =>
+								m.role === 'toolResult' &&
+								!m.isError &&
+								(m.toolName === 'review_submit' ||
+									m.toolName === 'review_return_to_writer') &&
+								isPlainRecord(m.details) &&
+								m.details.chapterId === chapterId &&
+								m.details.ok === true,
+						)
 					if (
 						submitted(newMessages) ||
-						(continuation && submitted(continuation.messages))
-					) {
-						// 各场是并行提交的，排完整章才看得出谁不该在台上；只请导演回看一次。
-						if (!directing || reviewed) return
-						reviewed = true
-						const doubts = await chapterStagingReview(project, {
-							volumeId: input.volumeId,
-							workId,
-							chapterId,
-						})
-						if (!doubts.length) return
-						runtime.registry.steer(session.sessionId, {
-							role: 'user',
-							content: `整章排完了，再看一眼这几处。该改的场次用一次 art_direct（各场 replaceScene: true）重排，没问题的不用动，不用逐条解释：\n${doubts.join('\n')}`,
-							timestamp: Date.now(),
-						})
-						return { action: 'continue' }
-					}
-					if (
+						(continuation && submitted(continuation.messages)) ||
 						message.content.some(
 							(part) =>
 								part.type === 'text' && isContentPolicyMessage(part.text),
@@ -1124,11 +1352,9 @@ export class CrewWorkflowScheduler {
 					)
 						return
 					reminded = true
-					runtime.registry.steer(session.sessionId, {
-						role: 'user',
-						content: `还没收到本章（${chapterId}）的提交结果。请调用 ${tool} 补交，不要重复已完成的操作。`,
-						timestamp: Date.now(),
-					})
+					steer(
+						`还没收到本章（${chapterId}）的提交结果。请调用 review_submit 补交，不要重复已完成的操作。`,
+					)
 					return { action: 'continue' }
 				}
 			}
@@ -1174,7 +1400,16 @@ export class CrewWorkflowScheduler {
 						}
 					: onStarted,
 				taskId: input.taskId,
-				checkpoint: input.checkpoint,
+				checkpoint: direction
+					? () => {
+							direction.verify()
+							return {
+								status: 'done',
+								progress: {},
+								inputHash: input.inputHash ?? null,
+							}
+						}
+					: input.checkpoint,
 				initialMessages: continuation?.messages ?? input.initialMessages,
 				pendingInput: continuation?.pending,
 				replayFirst: continuation?.replayFirst,
@@ -1197,7 +1432,8 @@ export class CrewWorkflowScheduler {
 					}
 				},
 				tools: assembled.tools,
-				prompt: continuation ? undefined : input.prompt,
+				prompt,
+				completeOnResume,
 				apiKey,
 				streamFn: this.options.streamFn,
 				fetch: this.options.fetch,
@@ -1210,25 +1446,13 @@ export class CrewWorkflowScheduler {
 			})
 			if (session.role === 'producer' || session.role === 'archivist')
 				retireStartedProposals(project, workId)
-			if (
-				stepId === 'chapter_direct' &&
-				input.chapterId &&
-				!signal?.aborted &&
-				!retainedDirectReceipt(continuation?.messages ?? [], input.chapterId)
-			)
-				verifyDirect(
-					project,
-					session.sessionId,
-					input.chapterId,
-					result.reused ? 0 : since,
-				)
 			return result
 		})
 	}
 
-	private emit(event: SchedulerEvent): void {
+	private emit(event: SchedulerEvent, localOnly?: boolean): void {
 		try {
-			this.options.onEvent?.(event)
+			this.options.onEvent?.(event, localOnly)
 		} catch {
 			// Ignore event listener errors to preserve scheduler stability.
 		}

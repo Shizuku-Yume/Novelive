@@ -32,6 +32,8 @@ const target = obj({
 	inputRef: inputRefSchema,
 	uses: arr(use),
 	sharedUses: arr(use),
+	/** 本章确认重画的图，包含共享图和所需基准；旧批次仅有全批清单。 */
+	repaintIds: opt(ids),
 	characterIds: ids,
 	locationIds: ids,
 	stale: bool(),

@@ -249,6 +249,8 @@ export async function openWire(baseUrl: string, apiKey: string) {
 							inputTokens: row.inputTokens,
 							outputTokens: row.outputTokens,
 							cacheReadTokens: row.cacheReadTokens,
+							cacheWriteTokens: row.cacheWriteTokens,
+							origin: row.origin,
 						},
 					}
 				}),

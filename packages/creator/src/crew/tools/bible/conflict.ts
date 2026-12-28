@@ -10,10 +10,10 @@ import {
 	type BibleEntryByCollection,
 	resolveInheritedBible,
 } from '../../../domain/bible'
-import { COLLECTION_LABELS } from './constants'
+import { COLLECTION_LABELS, SCOPE_LABELS } from './constants'
 import { errorCard, errorResult, translateBibleError } from './errors'
 import {
-	buildScope,
+	bibleWriteTarget,
 	getCollectionArray,
 	isPlainRecord,
 	normalizeBibleEntryPayload,
@@ -72,118 +72,77 @@ export function createBibleResolveConflictTool(
 			}
 
 			try {
-				const resolved = await resolveInheritedBible(ctx.project, {
-					level: 'work',
-					volumeId: ctx.volumeId,
-					workId: ctx.workId,
-				})
+				const target = bibleWriteTarget(ctx, params.targetScope)
+				const resolved = await resolveInheritedBible(
+					ctx.project,
+					target.targetScope,
+				)
 				const existing = getCollectionArray(resolved, params.collection).find(
 					(item) => item.id === params.entryId,
 				)
 
-				if (params.resolution === 'keep_existing' && !existing) {
-					const msg = `在「${COLLECTION_LABELS[params.collection]}」中找不到指定的既有条目，无法保留。`
-					return errorResult(msg, {
-						ok: false,
-						collection: params.collection,
-						entryId: params.entryId,
-						resolution: params.resolution,
-						errorMessage: msg,
-					})
-				}
-
-				const targetScope = buildScope(ctx, params.targetScope)
 				let entryToWrite: BibleEntryByCollection[BibleCollectionName]
-
 				if (params.resolution === 'keep_existing') {
-					const cleaned = { ...(existing as Record<string, unknown>) }
-					cleaned.conflict = undefined
-					cleaned.status = 'confirmed'
-					entryToWrite = normalizeBibleEntryPayload(
-						params.collection,
-						cleaned,
-						existing,
-					)
-				} else if (params.resolution === 'adopt_incoming') {
-					const incoming = params.incomingEntry ?? params.mergedEntry
-					if (!isPlainRecord(incoming)) {
-						const msg = '采纳新条目时必须提供新条目或合并条目数据。'
-						return errorResult(msg, {
-							ok: false,
-							collection: params.collection,
-							entryId: params.entryId,
-							resolution: params.resolution,
-							errorMessage: msg,
-						})
-					}
-					const payload: Record<string, unknown> = {
-						...incoming,
-						id: params.entryId,
-						status: 'confirmed',
-					}
-					payload.conflict = undefined
-					entryToWrite = normalizeBibleEntryPayload(params.collection, payload)
+					if (!existing)
+						throw new Error(
+							`在「${SCOPE_LABELS[target.targetScope.level]}${COLLECTION_LABELS[params.collection]}」中找不到指定的既有条目，无法保留。`,
+						)
+					entryToWrite = { ...existing, status: 'confirmed' }
 				} else {
-					const patch = params.mergedEntry ?? params.incomingEntry
+					const incoming = params.resolution === 'adopt_incoming'
+					const patch = incoming
+						? (params.incomingEntry ?? params.mergedEntry)
+						: (params.mergedEntry ?? params.incomingEntry)
 					if (!isPlainRecord(patch)) {
-						const msg = '合并解决冲突时必须提供合并条目（或新条目）字段。'
-						return errorResult(msg, {
-							ok: false,
-							collection: params.collection,
-							entryId: params.entryId,
-							resolution: params.resolution,
-							errorMessage: msg,
-						})
+						throw new Error(
+							incoming
+								? '采纳新条目时必须提供新条目或合并条目数据。'
+								: '合并解决冲突时必须提供合并条目（或新条目）字段。',
+						)
 					}
-					const payload: Record<string, unknown> = {
-						...(existing ?? {}),
-						...patch,
-						id: params.entryId,
-						status: 'confirmed',
-					}
-					payload.conflict = undefined
 					entryToWrite = normalizeBibleEntryPayload(
 						params.collection,
-						payload,
-						existing,
+						resolved,
+						{ ...patch, id: params.entryId, status: 'confirmed' },
+						incoming ? undefined : existing,
 					)
 				}
-
+				delete entryToWrite.conflict
 				signal?.throwIfAborted()
 				const editResult = await applyManualBibleEdit(ctx.project, {
 					collection: params.collection,
 					target: { volumeId: ctx.volumeId, workId: ctx.workId },
 					entry: entryToWrite,
-					targetScope,
+					...target,
 					actor: ctx.role,
 					sessionId: ctx.sessionId,
 					signal,
 				} as Parameters<typeof applyManualBibleEdit>[1])
 
-				signal?.throwIfAborted()
 				const resolutionLabel =
 					params.resolution === 'keep_existing'
 						? '保留既有条目'
 						: params.resolution === 'adopt_incoming'
 							? '采纳新条目'
 							: '合并条目'
-				const summaryText = `已通过「${resolutionLabel}」裁决${COLLECTION_LABELS[params.collection]}条目「${entryDisplayLabel(params.collection, entryToWrite, entryLabelResolvers(ctx, resolved))}」的冲突（原因：${deps.resolveDisplayText(sanitizeCardText(params.reason))}）。`
+				const label = entryDisplayLabel(
+					params.collection,
+					editResult.entry,
+					entryLabelResolvers(ctx, resolved),
+				)
+				const summaryText = `已通过「${resolutionLabel}」裁决${SCOPE_LABELS[editResult.scope.level]}${COLLECTION_LABELS[params.collection]}条目「${label}」的冲突（原因：${deps.resolveDisplayText(sanitizeCardText(params.reason))}）。`
 
 				const { proposal } = recordExecutedAction(ctx.project, {
 					workId: ctx.workId,
 					sessionId: ctx.sessionId,
 					actionKind: `bible_resolve_conflict:${params.resolution}`,
 					targetKind: 'bible',
-					targetId: `${params.collection}:${params.entryId}`,
+					targetId: `${params.collection}:${editResult.entry.id}`,
 					targetRevision: editResult.workRevision,
 					title: '裁决设定冲突',
 					summary: summaryText,
 					change: entryChange(
-						entryDisplayLabel(
-							params.collection,
-							editResult.entry,
-							entryLabelResolvers(ctx, resolved),
-						),
+						label,
 						editResult.previousEntry,
 						editResult.entry,
 					),
@@ -194,7 +153,8 @@ export function createBibleResolveConflictTool(
 					details: {
 						ok: true,
 						collection: params.collection,
-						entryId: params.entryId,
+						entryId: editResult.entry.id,
+						scopeLevel: editResult.scope.level,
 						resolution: params.resolution,
 						workRevision: editResult.workRevision,
 						staleAssetIds: editResult.staleAssetIds,

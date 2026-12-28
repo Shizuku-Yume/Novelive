@@ -71,6 +71,8 @@ const activityFields = {
 }
 
 export const sessionSummarySchema = obj({
+	manualTurn: opt(bool()),
+	authority: messageContext.authority,
 	...activityFields,
 	lastEntryId: opt(nonEmptyId),
 	tailEntryId: opt(nonEmptyId),
@@ -112,6 +114,30 @@ export const handoffSchema = obj({
 	summary: str({ minLength: 1, pattern: '\\S' }),
 })
 const toolActivitySchema = obj({
+	/** Localize only projected tool outcomes, never text supplied by a creator. */
+	outcome: opt(
+		oneOf([
+			'order_unchanged',
+			'bible_batch',
+			'bible_unchanged',
+			'staging',
+			'adopted',
+			'discarded',
+			'unchanged',
+			'already_in_use',
+			'no_longer_pending',
+			'no_pending',
+			'stale_candidate',
+			'already_decided',
+			'candidate',
+			'adoption_failed',
+			'inspection_failed',
+			'waiting_confirmation',
+			'rule_proposal',
+			'craft',
+		]),
+	),
+	publication: opt(obj({ updated: int(), affected: int() })),
 	kind: oneOf(['read', 'write', 'sync']),
 	layout: oneOf([
 		'steps',
@@ -140,6 +166,23 @@ const toolActivitySchema = obj({
 		obj({
 			label: str(),
 			value: opt(str()),
+			copy: opt(
+				oneOf([
+					'label',
+					'approval',
+					'same_text',
+					'matches',
+					'pending_files',
+					'item_saved',
+					'item_unchanged',
+					'item_failed',
+					'scene_changed',
+					'scene_unchanged',
+					'scene_failed',
+				]),
+			),
+			count: opt(int()),
+			recovery: opt(obj({ chapters: arr(str()), bible: bool() })),
 			language: opt(str()),
 			step: opt(
 				obj({
@@ -319,6 +362,7 @@ export const sessionCommands = {
 			workId,
 			sessionId: nonEmptyId,
 			...messageContent,
+			expectedExecutionId: opt(nonEmptyId),
 			assetAttemptId: opt(nonEmptyId),
 			imageTiming: opt(oneOf(['interrupt_one', 'next_image'])),
 			draft: opt(sessionDraftRefSchema),

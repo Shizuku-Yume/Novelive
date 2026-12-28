@@ -46,8 +46,8 @@ export async function runVisionStructured<TSchema extends Schema<unknown>>(
 		apiKey: options.connection.apiKey,
 		cacheRetention: 'long',
 		signal: options.signal,
-		onRequestUsage: (usage) =>
-			options.recordUsage.text(options.connection.model, usage, model),
+		beginUsage: (requestKey) =>
+			options.recordUsage('text', options.connection.model, model, requestKey),
 	}).catch((error: unknown) => {
 		if (error instanceof AgentRuntimeError && error.code === 'content_policy')
 			return { status: 'policy_blocked' as const, reason: error.message }

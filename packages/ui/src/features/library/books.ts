@@ -100,7 +100,7 @@ export async function details(book: Book) {
 	}))
 	return {
 		chapters,
-		excerpt: '',
+		excerpt: release.excerpt,
 		...(await readProgress(identity(book), chapters)),
 	}
 }

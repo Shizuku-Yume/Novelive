@@ -1,6 +1,7 @@
+import { direct, emptyStage } from '@novelive/format/playback'
 import type { CompiledAction } from '@novelive/format/script'
 import { describe, expect, it } from 'vitest'
-import { direct, emptyStage, previewOpening, stageAssets } from './state'
+import { previewOpening, stageAssets } from './state'
 
 const action = (
 	name: CompiledAction['name'],
@@ -9,6 +10,35 @@ const action = (
 ): CompiledAction => ({ type: 'action', line: 1, col: 1, name, args, assets })
 
 describe('stage direction state', () => {
+	it('never flashes an unshaded cut on seek or carries it onto another occupant', () => {
+		const show = action('show', { slot: 'right', transition: 'none' }, [
+			{ id: 'left/coat/calm' },
+		])
+		const on = action('shadow', { target: 'left', mode: 'on' })
+		const off = action('shadow', { target: 'left', mode: 'off' })
+		const prior = direct(
+			emptyStage(),
+			action('show', { slot: 'left' }, [{ id: 'hero/coat/calm' }]),
+		)
+		const opening = previewOpening(prior, [show, on])
+		expect(opening.sprites.right?.shadow).toBe(true)
+		expect(opening.sprites.left?.shadow).toBeUndefined()
+		expect(previewOpening(opening, [off]).sprites.right?.shadow).toBe(true)
+		expect(
+			direct(opening, action('costume', {}, [{ id: 'left/suit/calm' }])).sprites
+				.right?.shadow,
+		).toBe(true)
+		expect(
+			[action('hide', { target: 'right' }), show].reduce(direct, opening)
+				.sprites.right?.shadow,
+		).toBeUndefined()
+		expect(
+			direct(
+				opening,
+				action('show', { slot: 'right' }, [{ id: 'other/coat/calm' }]),
+			).sprites.right?.shadow,
+		).toBeUndefined()
+	})
 	it('preserves ordinary playback when a move precedes a hard-cut character replacement', () => {
 		const prior = direct(
 			emptyStage(),

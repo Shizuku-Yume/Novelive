@@ -68,27 +68,31 @@ function Exclusions({
 		</div>
 	)
 }
-export function Description({
-	style,
-	locked,
-	children,
-}: {
-	style: StyleDto
-	locked: boolean
-	children: ReactNode
-}) {
-	const { t } = useTranslation('styles')
+type Painting = {
+	base: string
+	technique: string
+	omissions: string
+}
+
+type DescriptionDraft = Painting & {
+	edit: (value: Painting) => void
+	negativePrompts: string[]
+	change: (tags: string[]) => void
+	userDescription: string
+	user: (value: string) => void
+	busy: boolean
+	unsaved: boolean
+	save: () => void
+}
+
+export function useDescriptionDraft(style: StyleDto) {
 	const { run, busy } = useJob()
 	const [userDescription, user] = useState(style.userDescription)
 	// Creator uses these source labels in project data regardless of UI locale.
 	const prefix = msg('画法：')
 	const separator = '\n' + msg('不要：')
 	const [painting, avoid] = style.generatedDescription.split(separator)
-	const [draft, edit] = useState<{
-		base: string
-		technique: string
-		omissions: string
-	}>()
+	const [draft, edit] = useState<Painting>()
 	const base = style.generatedDescription
 	if (draft && draft.base !== base) edit(undefined)
 	const technique =
@@ -102,6 +106,53 @@ export function Description({
 			: technique
 
 	const [negativePrompts, change] = useState(style.negativePrompts)
+	return {
+		base,
+		technique,
+		omissions,
+		edit,
+		negativePrompts,
+		change,
+		userDescription,
+		user,
+		busy,
+		unsaved:
+			generatedDescription !== base ||
+			userDescription !== style.userDescription ||
+			negativePrompts.length !== style.negativePrompts.length ||
+			negativePrompts.some((tag, i) => tag !== style.negativePrompts[i]),
+		save: () =>
+			void run(() =>
+				call('styleLibrary.updateDescription', {
+					styleId: style.id,
+					userDescription,
+					generatedDescription,
+					negativePrompts,
+				}),
+			),
+	}
+}
+
+export function Description({
+	draft,
+	locked,
+	children,
+}: {
+	draft: DescriptionDraft
+	locked: boolean
+	children: ReactNode
+}) {
+	const { t } = useTranslation('styles')
+	const {
+		base,
+		technique,
+		omissions,
+		edit,
+		negativePrompts,
+		change,
+		userDescription,
+		user,
+	} = draft
 	return (
 		<>
 			<ScrollArea className={s.scroll}>
@@ -137,19 +188,7 @@ export function Description({
 				</div>
 			</ScrollArea>
 			<div className={s.detailActions}>
-				<Button
-					disabled={busy || locked}
-					onClick={() =>
-						void run(() =>
-							call('styleLibrary.updateDescription', {
-								styleId: style.id,
-								userDescription,
-								generatedDescription,
-								negativePrompts,
-							}),
-						)
-					}
-				>
+				<Button disabled={draft.busy || locked} onClick={draft.save}>
 					{t('保存描述')}
 				</Button>
 				{children}

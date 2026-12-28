@@ -1,6 +1,8 @@
+import { once } from 'node:events'
 import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate as nextTick } from 'node:timers/promises'
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core'
 import {
 	type AssistantMessage,
@@ -45,14 +47,21 @@ import {
 	type UiCard,
 } from '../../packages/creator/src/agent-runtime'
 import { wrapStreamWithStallGuard } from '../../packages/creator/src/agent-runtime/stall-guard'
+import { planRecovery } from '../../packages/creator/src/agent-runtime/text-recovery-plan'
 import { createCrewAppRuntime } from '../../packages/creator/src/app'
 import { toCrewCommandError } from '../../packages/creator/src/app/command-errors'
+import { createProducerVoice } from '../../packages/creator/src/app/services/producer-voice'
+import { tell } from '../../packages/creator/src/app/services/story-teller'
 import {
 	type AnchorKind,
 	type CrewRole,
 	DomainProject,
 } from '../../packages/creator/src/domain'
-import { ExecutionStore } from '../../packages/creator/src/domain/execution'
+import { registerPainterCandidate } from '../../packages/creator/src/domain/assets'
+import {
+	ExecutionStore,
+	startModelRequest,
+} from '../../packages/creator/src/domain/execution'
 import { createReplayFetch } from '../../packages/creator/src/replay'
 import { runClassify } from '../../packages/creator/src/style-library/analysis/classify'
 import { runDescribe } from '../../packages/creator/src/style-library/analysis/describe'
@@ -132,6 +141,60 @@ function makePendingMessage(
 		stopReason: 'pending',
 		timestamp: Date.now(),
 	}
+}
+
+function toolExchange(
+	name: string,
+	args: ToolCall['arguments'],
+	text: string,
+	details: ToolResultMessage['details'],
+	id = 'reused',
+): [AssistantMessage, ToolResultMessage] {
+	return [
+		{
+			...makePendingMessage(makeModel(), [
+				{ type: 'toolCall', name, arguments: args, id },
+			]),
+			stopReason: 'toolUse',
+		},
+		{
+			role: 'toolResult',
+			toolName: name,
+			toolCallId: id,
+			isError: false,
+			content: [{ type: 'text', text }],
+			details,
+			timestamp: 1,
+		},
+	]
+}
+
+function overflowRedo(messages: AgentMessage[]) {
+	return planRecovery(
+		new AgentRuntimeError({
+			code: 'context_overflow',
+			title: '上下文过长',
+			message: '上下文过长',
+			suggestion: '缩短',
+			retryable: true,
+			actions: ['none'],
+		}),
+		normalizeContext({ messages }),
+		makePendingMessage(makeModel()),
+		false,
+	)
+}
+
+function finishedExchange(): AgentMessage[] {
+	return [
+		{ role: 'user', content: '上一轮要求', timestamp: 0 },
+		{
+			...makePendingMessage(makeModel(), [
+				{ type: 'text', text: '上一轮已完成' },
+			]),
+			stopReason: 'stop',
+		},
+	]
 }
 
 function emitTextTurn(
@@ -972,6 +1035,66 @@ describe('agent-crew runtime layer', () => {
 		})
 	})
 
+	it('records story and proactive bulletin dispatches independently of the producer role', async () => {
+		const { project } = await createProject('usage-origins')
+		const target = { model: makeModel(), apiKey: 'fixture' }
+		const fetch = async () => {
+			const response = textSse('这一步完成了。')
+			return new Response(
+				(await response.text()).replace(
+					'"total_tokens":27',
+					'"total_tokens":27,"prompt_tokens_details":{"cache_write_tokens":9}',
+				),
+				{ headers: response.headers },
+			)
+		}
+		await tell({
+			project,
+			workId: WORK_ID,
+			target,
+			fetch,
+			systemPrompt: '讲故事',
+			messages: [{ role: 'user', content: '继续' }],
+			onLine: vi.fn(),
+			signal: new AbortController().signal,
+		})
+		const voice = createProducerVoice({
+			resolveModel: async () => target,
+			fetch,
+		})
+		try {
+			voice.handle(new RoleSessionRuntime({ project }), {
+				type: 'work_completed',
+				workId: WORK_ID,
+				needsAttention: false,
+			})
+			await expect
+				.poll(() =>
+					project.database
+						.prepare(
+							'SELECT origin, role, input_tokens, cache_write_tokens FROM usage WHERE settled = 1 AND elapsed_ms IS NOT NULL ORDER BY rowid',
+						)
+						.all(),
+				)
+				.toEqual([
+					{
+						origin: 'story',
+						role: 'producer',
+						input_tokens: 11,
+						cache_write_tokens: 9,
+					},
+					{
+						origin: 'bulletin',
+						role: 'producer',
+						input_tokens: 11,
+						cache_write_tokens: 9,
+					},
+				])
+		} finally {
+			await voice.clear()
+		}
+	})
+
 	describe('text request continuation', () => {
 		function attempts(project: DomainProject, id: string) {
 			return project.database
@@ -982,22 +1105,23 @@ describe('agent-crew runtime layer', () => {
 		}
 
 		it.each([
-			[undefined, 0, 0, 0, 0],
-			[{ total_tokens: 0 }, 1, 0, 0, 0],
+			[undefined, 0, 0, 0, 0, null],
+			[{ total_tokens: 0 }, 1, 0, 0, 0, 0],
 			[
 				{
 					input_tokens: 12,
 					output_tokens: 2,
-					input_tokens_details: { cached_tokens: 5 },
+					input_tokens_details: { cached_tokens: 5, cache_write_tokens: 4 },
 				},
 				1,
-				7,
+				3,
 				2,
 				5,
+				4,
 			],
 		] as const)(
 			'preserves usage on failed Responses events: %j',
-			async (usage, settled, input, output, cached) => {
+			async (usage, settled, input, output, cached, written) => {
 				const { project } = await createProject('responses-failed-usage')
 				const { sessionId } = createSession(project, 'archivist')
 				const frame = {
@@ -1025,7 +1149,7 @@ describe('agent-crew runtime layer', () => {
 				expect(
 					project.database
 						.prepare(
-							'SELECT settled, input_tokens, output_tokens, cache_read_tokens FROM usage WHERE session_id=?',
+							'SELECT settled, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usage WHERE session_id=?',
 						)
 						.all(sessionId),
 				).toEqual([
@@ -1034,6 +1158,7 @@ describe('agent-crew runtime layer', () => {
 						input_tokens: input,
 						output_tokens: output,
 						cache_read_tokens: cached,
+						cache_write_tokens: written,
 					},
 				])
 			},
@@ -1228,9 +1353,94 @@ describe('agent-crew runtime layer', () => {
 		)
 
 		it.each([
+			{
+				name: '回复途中被对方掐断',
+				fail: () =>
+					new Response(
+						new ReadableStream({
+							start: (stream) => stream.error(new TypeError('terminated')),
+						}),
+						{ headers: { 'content-type': 'text/event-stream' } },
+					),
+				code: 'network_error',
+				message: /连接就断了/u,
+			},
+			{
+				name: '没见过的错误',
+				fail: () =>
+					new Response(
+						`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'odd_reason sk-abc123' }] })}\n\ndata: [DONE]\n\n`,
+						{ headers: { 'content-type': 'text/event-stream' } },
+					),
+				code: 'unknown',
+				message: /原话：(?!.*abc123).*odd reason/u,
+			},
+		])(
+			'$name时自动重来，一直不行就写明原因',
+			async ({ fail, code, message }) => {
+				const { project } = await createProject('text-cut')
+				const runtime = new RoleSessionRuntime({ project })
+				const run = (fetch: typeof globalThis.fetch) =>
+					runtime.runSession({
+						sessionId: createSession(project, 'archivist').sessionId,
+						model: makeModel(),
+						apiKey: 'fixture',
+						systemPrompt: '资料员。',
+						tools: [],
+						prompt: '核读。',
+						fetch,
+					})
+				let sent = 0
+				await run(async () => (sent++ ? textSse('读完了。') : fail()))
+				expect(sent).toBe(2)
+				await expect(run(async () => fail())).rejects.toMatchObject({
+					code,
+					structured: { message: expect.stringMatching(message) },
+				})
+			},
+		)
+
+		it('reports a long quota wait at once and lets another model on the same connection run', async () => {
+			const { project } = await createProject('text-quota')
+			const session = createSession(project, 'archivist')
+			const runtime = new RoleSessionRuntime({ project })
+			const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+				const body = (await new Request(input, init).json()) as {
+					model: string
+				}
+				return body.model === 'spent'
+					? Response.json(
+							{ error: { code: 'usage_limit_reached' } },
+							{ status: 429, headers: { 'retry-after': '10087' } },
+						)
+					: textSse('读完了。')
+			})
+			const run = (id: string) =>
+				runtime.runSession({
+					sessionId: session.sessionId,
+					model: makeModel(id),
+					apiKey: 'fixture',
+					systemPrompt: '资料员。',
+					tools: [],
+					prompt: '核读。',
+					fetch,
+				})
+			await expect(run('spent')).rejects.toMatchObject({
+				code: 'rate_limited',
+				structured: {
+					title: '这个模型的额度用完了',
+					message: expect.stringMatching(/等到 .*\d{2}:\d{2} 再用/u),
+					actions: ['retry', 'switch_model'],
+				},
+			})
+			await run('other')
+			await expect(run('spent')).rejects.toMatchObject({ code: 'rate_limited' })
+			expect(fetch).toHaveBeenCalledTimes(3)
+		})
+
+		it.each([
 			{ reason: 'content_filter', state: 'rejected', code: 'content_policy' },
 			{ reason: 'refusal', state: 'rejected', code: 'content_policy' },
-			{ reason: 'unrecognized_reason', state: 'unknown', code: 'unknown' },
 			{
 				reason: 'insufficient_quota',
 				state: 'rejected',
@@ -1697,6 +1907,235 @@ describe('agent-crew runtime layer', () => {
 	})
 
 	describe('6. project-bound RoleSessionRuntime + LiveSessionRegistry', () => {
+		it('independent reads finish out of order, while reads after a draw observe its new candidate', async () => {
+			const { project } = await createProject('tool-order')
+			const { sessionId } = createSession(project, 'producer')
+			const runtime = new RoleSessionRuntime({ project })
+			const model = makeModel()
+			const readSecond = Promise.withResolvers<void>()
+			const painted = new Set<string>()
+			const completed: string[] = []
+			const tool = (name: string) =>
+				defineCrewTool({
+					name,
+					label: name,
+					description: name,
+					parameters: obj({ assetId: str() }),
+					executionMode: 'parallel',
+					prepareArguments:
+						name === 'art_paint' ? () => ({ assetId: 'actual' }) : undefined,
+					async execute(id, { assetId }) {
+						if (id === 'first') await readSecond.promise
+						if (id === 'second') readSecond.resolve()
+						if (name === 'art_paint') {
+							await nextTick()
+							painted.add(assetId)
+						}
+						completed.push(id)
+						return {
+							content: [
+								{ type: 'text', text: painted.has(assetId) ? '已交付' : '空' },
+							],
+							details: { assetId },
+						}
+					},
+					present: () => ({
+						kind: 'tool_result',
+						status: 'success',
+						title: '素材',
+						summary: '读取完成',
+					}),
+				})
+			const call = (id: string, name = 'assets_read', assetId = 'actual') => ({
+				id,
+				name,
+				arguments: { assetId },
+			})
+			let step = 0
+			const result = await runtime.runSession({
+				sessionId,
+				model,
+				systemPrompt: '核对',
+				prompt: '先查、再画、再核对。',
+				tools: [tool('assets_read'), tool('art_paint')],
+				streamFn: () => {
+					switch (++step) {
+						case 1:
+							return emitToolCallTurn(model, [call('first'), call('second')])
+						case 2:
+							return emitToolCallTurn(model, [
+								call('draw', 'art_paint', 'alias'),
+								call('check'),
+							])
+						default:
+							return emitTextTurn(model, '完成')
+					}
+				},
+			})
+			expect(completed).toEqual(['second', 'first', 'draw', 'check'])
+			expect(
+				result.messages
+					.filter((m) => m.role === 'toolResult')
+					.map((m) => [m.toolCallId, m.content[0]]),
+			).toEqual(
+				['first', 'second', 'draw', 'check'].map((id, i) => [
+					id,
+					{ type: 'text', text: i < 2 ? '空' : '已交付' },
+				]),
+			)
+			const saved = await loadSessionMessages(project, sessionId)
+			expect(
+				saved.filter((m) => m.role === 'assistant')[1].content[0],
+			).toMatchObject({ id: 'draw', arguments: { assetId: 'actual' } })
+		})
+
+		it('pauses production despite a pending correction but does not start another image', async () => {
+			const { project } = await createProject('pause-on-steer')
+			const { sessionId } = createSession(project, 'producer')
+			const runtime = new RoleSessionRuntime({ project })
+			const model = makeModel()
+			const actions: string[] = []
+			const tool = (name: string) =>
+				defineCrewTool({
+					name,
+					label: name,
+					description: name,
+					parameters: obj({ action: str() }),
+					executionMode: 'sequential',
+					async execute(_id, { action }) {
+						actions.push(action)
+						return { content: [{ type: 'text', text: action }], details: {} }
+					},
+					present: () => ({
+						kind: 'tool_result',
+						status: 'success',
+						title: '执行',
+						summary: '完成',
+					}),
+				})
+			let turn = 0
+			const result = await runtime.runSession({
+				sessionId,
+				model,
+				systemPrompt: '制片',
+				prompt: '暂停制作，单独画一张。',
+				tools: [tool('workflow_control'), tool('art_paint')],
+				streamFn: () => {
+					if (turn++) return emitTextTurn(model, '已暂停')
+					runtime.registry.steer(sessionId, {
+						role: 'user',
+						content: '新图也等一等。',
+						timestamp: Date.now(),
+					})
+					return emitToolCallTurn(model, [
+						{
+							id: 'stop',
+							name: 'workflow_control',
+							arguments: { action: 'pause' },
+						},
+						{ id: 'new', name: 'art_paint', arguments: { action: 'draw' } },
+					])
+				},
+			})
+			expect(actions).toEqual(['pause'])
+			expect(
+				result.messages
+					.filter((m) => m.role === 'toolResult')
+					.map((m) => [m.toolCallId, m.isError]),
+			).toEqual([
+				['stop', false],
+				['new', true],
+			])
+		})
+
+		it('a correction stops unsent draws, not an accepted sibling; follow-up waits for delivery', async () => {
+			const { project } = await createProject('manual-steering')
+			const { sessionId } = createSession(project, 'producer')
+			const runtime = new RoleSessionRuntime({ project })
+			const model = makeModel()
+			const sent: string[] = []
+			const started = Promise.withResolvers<void>()
+			const waiting = Promise.withResolvers<void>()
+			const finish = Promise.withResolvers<void>()
+			const draw = defineCrewTool({
+				name: 'art_paint',
+				label: '绘图',
+				description: '绘图',
+				parameters: obj({}),
+				executionMode: 'parallel',
+				async execute(id, _args, signal) {
+					const cutoff = runtime.registry.get(sessionId)?.imageTurn?.signal
+					if (id === 'waiting') {
+						waiting.resolve()
+						if (!cutoff) throw new Error('missing dispatch cutoff')
+						await once(cutoff, 'abort')
+						cutoff.throwIfAborted()
+					}
+					sent.push(id)
+					if (id === 'accepted') {
+						started.resolve()
+						await finish.promise
+						signal?.throwIfAborted()
+					}
+					return { content: [{ type: 'text', text: '已收图' }], details: {} }
+				},
+				present: () => ({
+					kind: 'tool_result',
+					status: 'success',
+					title: '候选',
+					summary: '图片已交付',
+				}),
+			})
+			const requests: string[] = []
+			const paint = (id: string) => ({ id, name: 'art_paint', arguments: {} })
+			const run = runtime.runSession({
+				sessionId,
+				model,
+				tools: [draw],
+				systemPrompt: '核对',
+				prompt: '画两张',
+				streamFn: (_, context) => {
+					requests.push(JSON.stringify(context.messages))
+					switch (requests.length) {
+						case 1:
+							return emitToolCallTurn(model, [
+								paint('accepted'),
+								paint('waiting'),
+							])
+						case 2:
+							return emitToolCallTurn(model, [paint('stale')])
+						case 3:
+							return emitToolCallTurn(model, [paint('revised')])
+						default:
+							return emitTextTurn(model, '完成')
+					}
+				},
+			})
+			await Promise.all([started.promise, waiting.promise])
+			await runtime.followUp(sessionId, '完成后再说原因')
+			expect(runtime.registry.get(sessionId)?.imageTurn?.signal.aborted).toBe(
+				false,
+			)
+			await runtime.steer(sessionId, '第二张换成黄昏')
+			await runtime.steer(sessionId, '加上路灯')
+			finish.resolve()
+			const result = await run
+			expect(sent).toEqual(['accepted', 'revised'])
+			expect(
+				result.messages
+					.filter((m) => m.role === 'toolResult')
+					.map((m) => [m.toolCallId, m.isError]),
+			).toEqual([
+				['accepted', false],
+				['waiting', true],
+				['stale', true],
+				['revised', false],
+			])
+			expect(requests[1]).toContain('第二张换成黄昏')
+			expect(requests[2]).toContain('加上路灯')
+			expect(requests[2]).not.toContain('完成后再说原因')
+			expect(requests.at(-1)).toContain('完成后再说原因')
+		})
 		it('retries a manual tail after two failures without forwarding either failed assistant message', async () => {
 			const { project, root } = await createProject('repeat-manual-tail')
 			const { sessionId } = createSession(project, 'archivist')
@@ -2681,6 +3120,9 @@ describe('agent-crew runtime layer', () => {
 		it('clears previous provider apiKey when swapping across providers without apiKey and adapts contextWindow dynamically', async () => {
 			const { project } = await createProject('model-swap-dynamic')
 			const session = createSession(project, 'writer')
+			for (const message of finishedExchange())
+				await persistAgentMessage(project, session.sessionId, message)
+			const restriction = '只写对话，不准改动结局。'
 			const runtime = new RoleSessionRuntime({ project })
 
 			const modelA = {
@@ -2729,6 +3171,7 @@ describe('agent-crew runtime layer', () => {
 			let turn = 0
 			const streamFn: StreamFn = (m, context, opts) => {
 				turn += 1
+				expect(JSON.stringify(context.messages)).toContain(restriction)
 				const hasCompactionSummary = context.messages.some(
 					(msg) =>
 						msg.role === 'user' &&
@@ -2760,7 +3203,7 @@ describe('agent-crew runtime layer', () => {
 				apiKey: 'key-a',
 				systemPrompt: '测试动态上下文窗口。',
 				tools: [stepTool],
-				prompt: '长开场白'.repeat(160),
+				prompt: '长开场白'.repeat(160) + restriction,
 				streamFn,
 			})
 
@@ -2875,6 +3318,94 @@ describe('agent-crew runtime layer', () => {
 	})
 
 	describe('9. crash recovery with dangling toolCall + Agent.continue()', () => {
+		it('uses the exact candidate from an interrupted tool delivery, not a prior reply with the same tool ID', async () => {
+			const { project, root } = await createProject('image-receipts')
+			const { sessionId } = createSession(project, 'painter', {
+				status: 'running',
+			})
+			const assetId = 'cg-bridge'
+			const reply = () =>
+				persistAgentMessage(project, sessionId, {
+					...makePendingMessage(makeModel(), [
+						{
+							type: 'toolCall',
+							name: 'art_paint',
+							id: 'paint',
+							arguments: { assetId },
+						},
+					]),
+					stopReason: 'toolUse',
+				})
+			const request = (assistantEntryId: string) =>
+				startModelRequest(project, {
+					workId: WORK_ID,
+					sessionId,
+					targetId: assetId,
+					inputRef: {
+						assetId,
+						assetRevision: 0,
+						upstreamResultRefs: [],
+						toolCallId: 'paint',
+						assistantEntryId,
+					},
+				})
+			const first = request((await reply()).entryId)
+			await registerPainterCandidate(project, {
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				assetId,
+				sessionId,
+				kind: 'cg',
+				imageData: await createPngBuffer(140, 213, 45),
+				onRecord(c) {
+					first.deliver(c.candidateId)
+				},
+			})
+			const reopened = await reopenProject(root)
+			await new RoleSessionRuntime({ project: reopened }).recoverOnStartup(
+				WORK_ID,
+			)
+			const stored = (await loadSessionMessages(reopened, sessionId)).at(-1)
+			expect(stored).toMatchObject({
+				role: 'toolResult',
+				isError: false,
+				details: { assetId, versionId: expect.any(String), checkPassed: true },
+			})
+			reopened.store.updateSessionStatus(sessionId, 'running')
+			const second = await persistAgentMessage(reopened, sessionId, {
+				...makePendingMessage(makeModel(), [
+					{
+						type: 'toolCall',
+						name: 'art_paint',
+						id: 'paint',
+						arguments: { assetId },
+					},
+				]),
+				stopReason: 'toolUse',
+			})
+			const outstanding = startModelRequest(reopened, {
+				workId: WORK_ID,
+				sessionId,
+				targetId: assetId,
+				inputRef: {
+					assetId,
+					upstreamResultRefs: [],
+					toolCallId: 'paint',
+					assistantEntryId: second.entryId,
+				},
+			})
+			outstanding.accept('provider-accepted')
+			await new RoleSessionRuntime({ project: reopened }).recoverOnStartup(
+				WORK_ID,
+			)
+			expect(
+				(await loadSessionMessages(reopened, sessionId)).at(-1),
+			).toMatchObject({
+				role: 'toolResult',
+				isError: true,
+				details: { assetId, requestUncertain: true },
+			})
+		})
 		it('recovers running session with dangling toolCall and resumes with the tool receipt', async () => {
 			const { project } = await createProject('crash-recovery')
 			const session = createSession(project, 'writer', { status: 'running' })
@@ -3005,7 +3536,7 @@ describe('agent-crew runtime layer', () => {
 				description: '模拟中途变更规则',
 				parameters: obj({ ok: str() }),
 				execute: async () => {
-					project.store.toggleRoleRule(rule.ruleId, false)
+					project.store.updateRoleRule(rule.ruleId, { enabled: false })
 					return {
 						content: [{ type: 'text', text: '规则已更新。' }],
 						details: undefined,
@@ -3091,6 +3622,463 @@ describe('agent-crew runtime layer', () => {
 			expect(producerInput).toContain('<current-state>')
 			expect(producerInput).toContain('测试作品')
 			expect(producerInput).toContain('编剧中 1 章')
+		})
+
+		it('shrinks only exact successful repeated reads before pressure, pairing IDs within each reply', async () => {
+			const { project } = await createProject('repeated-reads')
+			const { sessionId } = createSession(project, 'writer')
+			const text = '第二场，故人踏雪而来。'.repeat(120)
+			const read = (
+				chapterId = 'ch1',
+				revision = 3,
+				body = text,
+				id = 'reused',
+			) =>
+				toolExchange(
+					'script_read_chapter',
+					{ chapterId },
+					body,
+					{ ok: true, chapterId, revision, scenes: [{ source: body }] },
+					id,
+				)
+			const messages: AgentMessage[] = [
+				...read(),
+				...read('ch2'),
+				...read('ch1', 3, text, 'different'),
+				...read(),
+				{ role: 'user', content: '只核对第二场，不写入', timestamp: 5 },
+			]
+			for (const message of messages)
+				await persistAgentMessage(project, sessionId, message)
+			const input = await loadSessionMessages(project, sessionId)
+			const transform = (contextWindowTokens: number) =>
+				createRoleContextTransform({
+					project,
+					sessionId,
+					role: 'writer',
+					workId: WORK_ID,
+					contextWindowTokens,
+					keepRecentMessages: 1,
+				})(input)
+			for (const window of [128000, 4400]) {
+				const sent = await transform(window)
+				expect(sent.map((m) => m.role)).toEqual(input.map((m) => m.role))
+				for (const index of [1, 5]) {
+					expect(JSON.stringify(sent[index])).toContain('ch1 v3')
+					expect(JSON.stringify(sent[index])).not.toContain(text)
+				}
+				expect(sent[3]).toEqual(input[3])
+				expect(sent[7]).toEqual(input[7])
+				expect(sent[8]).toEqual(input[8])
+				expect(JSON.stringify(sent).length).toBeLessThan(
+					JSON.stringify(input).length * 0.7,
+				)
+			}
+			expect(
+				loadSessionTimeline(project, sessionId).some(
+					(e) => e.kind === 'compaction',
+				),
+			).toBe(false)
+			expect(await loadSessionMessages(project, sessionId)).toEqual(input)
+			const partial = read()
+			partial[0].content = [
+				{
+					type: 'toolCall',
+					name: 'script_read_chapter',
+					id: 'reused',
+					arguments: { chapterId: 'ch1', offset: 1 },
+				},
+			]
+			const failed = read()
+			failed[1].isError = true
+			const invalid = read()
+			invalid[1].details = { ok: false, chapterId: 'ch1', revision: 3 }
+			const image = read()
+			image[1].content.push({
+				type: 'image',
+				mimeType: 'image/png',
+				data: 'YWJj',
+			})
+			const write = () =>
+				toolExchange('edit_scene', { chapterId: 'ch1' }, text, { revision: 3 })
+			const variants: AgentMessage[] = [
+				...read(),
+				...partial,
+				...failed,
+				...invalid,
+				...image,
+				...read('ch1', 4),
+				...read('ch1', 4, `${text}改`),
+				...write(),
+				...write(),
+			]
+			const trim = createRoleContextTransform({
+				project,
+				sessionId,
+				workId: WORK_ID,
+				role: 'writer',
+			})
+			expect(await trim(variants)).toEqual(variants)
+		})
+
+		it('keeps the active request, references and exact delivery through hard compaction, reopen and overflow redo', async () => {
+			const { project, root } = await createProject('live-evidence')
+			const { sessionId } = createSession(project, 'painter')
+			const image: ImageContent = {
+				type: 'image',
+				mimeType: 'image/png',
+				data: 'YWJj',
+			}
+			const restriction = '只看候选图，不准替换，也不要提交。'
+			const request: AgentMessage = {
+				role: 'user',
+				content: [
+					{
+						type: 'text',
+						text: '[会话上下文]\n章节：ch1\n场次：s3\n台词：line42\n修订：8',
+					},
+					image,
+					{ type: 'text', text: '检查构图'.repeat(150) + restriction },
+				],
+				timestamp: 4,
+			}
+			const receipt = '已交付 bg_garden 候选 candidate-new，等待选择。'
+			const proposal = project.store.createProposal({
+				workId: WORK_ID,
+				sessionId,
+				actionKind: 'rewrite_scene',
+				targetKind: 'chapter',
+				targetId: CHAPTER_ID,
+				targetRevision: 8,
+				summary: { title: '重写第三场' },
+			})
+			const messages: AgentMessage[] = [
+				finishedExchange()[0],
+				...toolExchange('propose', {}, '第三场改写待确认。', {
+					proposalId: proposal.proposalId,
+				}),
+				finishedExchange()[1],
+				request,
+				...toolExchange('art_paint', { assetId: 'bg_garden' }, receipt, {
+					assetId: 'bg_garden',
+					versionId: 'candidate-new',
+				}),
+				...toolExchange(
+					'assets_read',
+					{ look: ['candidate-new'] },
+					'参考图 candidate-new',
+					{},
+				),
+				...toolExchange(
+					'script_read_chapter',
+					{ chapterId: 'ch1' },
+					'剧本'.repeat(500),
+					{ chapterId: 'ch1', revision: 8 },
+				),
+				...toolExchange('check', {}, '检查完毕', {}),
+				{ role: 'user', content: '补充：不加文字', timestamp: 9 },
+			]
+			const reference = messages[8] as ToolResultMessage
+			reference.content.push(image)
+			for (const message of messages)
+				await persistAgentMessage(project, sessionId, message)
+			const trim = createRoleContextTransform({
+				project,
+				sessionId,
+				workId: WORK_ID,
+				role: 'painter',
+				contextWindowTokens: 500,
+				keepRecentMessages: 1,
+			})
+			const sent = await trim(messages)
+			const reopened = await reopenProject(root)
+			const reloaded = await loadSessionMessages(reopened, sessionId)
+			const replay = overflowRedo(sent)
+			expect.assert(replay.context)
+			for (const transcript of [sent, reloaded, replay.context.messages]) {
+				const body = JSON.stringify(transcript)
+				expect(body).toContain('line42')
+				expect(body.split(restriction)).toHaveLength(2)
+				expect(body).toContain(receipt)
+				expect(body).toContain('第三场改写待确认。')
+				expect(body).toContain('补充：不加文字')
+				expect(body.split('YWJj')).toHaveLength(3)
+				expect(
+					transcript
+						.filter((m) => m.role === 'toolResult')
+						.map((m) => m.toolName),
+				).toEqual([
+					'propose',
+					'art_paint',
+					'assets_read',
+					'script_read_chapter',
+				])
+			}
+			expect(JSON.stringify(sent)).toContain('ch1 v8')
+			expect(JSON.stringify(replay.context)).not.toContain('上一轮要求')
+		})
+
+		it('retains partial and complete art_direct batches and their revisions across compaction and reopen', async () => {
+			const { project, root } = await createProject('direction-receipts')
+			const { sessionId } = createSession(project, 'director', {
+				origin: 'pipeline',
+			})
+			const first = toolExchange(
+				'art_direct',
+				{
+					chapterId: CHAPTER_ID,
+					scenes: [{ sceneId: 's1' }, { sceneId: 's2' }],
+				},
+				'中断前已交付：s1。',
+				{
+					chapterId: CHAPTER_ID,
+					chapterRevision: 7,
+					plannedAssetIds: [],
+					scenes: [{ sceneId: 's1' }],
+					unfinished: ['s2'],
+					revising: true,
+				},
+			)
+			const second = toolExchange(
+				'art_direct',
+				{ chapterId: CHAPTER_ID, scenes: [{ sceneId: 's2' }] },
+				'已交付：s2。'.repeat(150),
+				{
+					chapterId: CHAPTER_ID,
+					chapterRevision: 8,
+					plannedAssetIds: ['yard'],
+					scenes: [{ sceneId: 's2' }],
+				},
+			)
+			const messages: AgentMessage[] = [
+				...finishedExchange(),
+				{ role: 'user', content: '完成全章演出。', timestamp: 2 },
+				...first,
+				...second,
+				finishedExchange()[1],
+				...toolExchange('inspect', {}, '核对完毕', {}),
+				{ role: 'user', content: '只复查，不重排。', timestamp: 5 },
+			]
+			const executions = new ExecutionStore(project)
+			for (const m of messages.slice(0, 2))
+				await persistAgentMessage(project, sessionId, m)
+			executions.create({
+				workId: WORK_ID,
+				sessionId,
+				executionId: 'director-start',
+				taskId: 'stage',
+				inputRef: { upstreamResultRefs: [] },
+			})
+			executions.start('director-start')
+			for (const m of messages.slice(2, 5))
+				await persistAgentMessage(project, sessionId, m)
+			executions.interrupt('director-start', 'process_exit')
+			executions.resume('director-start', 'director-resume')
+			for (const m of messages.slice(5))
+				await persistAgentMessage(project, sessionId, m)
+			const trim = createRoleContextTransform({
+				project,
+				workId: WORK_ID,
+				sessionId,
+				role: 'director',
+				contextWindowTokens: 200,
+				keepRecentMessages: 1,
+			})
+			const sent = await trim(await loadSessionMessages(project, sessionId))
+			const reopened = await reopenProject(root)
+			for (const context of [
+				sent,
+				await loadSessionMessages(reopened, sessionId),
+			]) {
+				expect(JSON.stringify(context[0])).toContain('早期对话摘要')
+				expect(context.slice(2, 6)).toEqual([...first, ...second])
+			}
+		})
+
+		it('releases delivered tool-only inspection images on hard and overflow compaction while retaining live evidence and pending approvals', async () => {
+			const { project, root } = await createProject('tool-only-inspection')
+			const { sessionId } = createSession(project, 'art_supervisor', {
+				origin: 'pipeline',
+			})
+			const executions = new ExecutionStore(project)
+			const decision = project.store.createProposal({
+				workId: WORK_ID,
+				sessionId,
+				actionKind: 'rewrite_scene',
+				targetKind: 'chapter',
+				targetId: CHAPTER_ID,
+				targetRevision: 1,
+				summary: { title: '重排' },
+			})
+			for (const [index, id] of ['first', 'second', 'current'].entries()) {
+				executions.create({
+					workId: WORK_ID,
+					sessionId,
+					executionId: id,
+					taskId: `task-${id}`,
+					inputRef: { upstreamResultRefs: [] },
+				})
+				executions.start(id)
+				const image: ImageContent = {
+					type: 'image',
+					mimeType: 'image/png',
+					data: Buffer.from(`image-${id}`).toString('base64'),
+				}
+				const prompt: AgentMessage = {
+					role: 'user',
+					content: [{ type: 'text', text: `请看图 ${id}` }, image],
+					timestamp: index,
+				}
+				const batch: AgentMessage[] = [prompt]
+				if (index === 0)
+					batch.push(
+						...toolExchange('propose', {}, '等待重排确认', {
+							proposalId: decision.proposalId,
+						}),
+					)
+				batch.push(
+					...toolExchange(
+						'art_inspect',
+						{ versionId: `candidate-${id}` },
+						`验收回执 ${id}`,
+						{ versionId: `candidate-${id}` },
+					),
+				)
+				for (const m of batch)
+					await persistAgentMessage(project, sessionId, m, {
+						displaySummary: '验收候选图',
+					})
+				if (index < 2) executions.deliver(id)
+			}
+			const input = await loadSessionMessages(project, sessionId)
+			const replay = overflowRedo(input)
+			expect.assert(replay.context)
+			const trim = createRoleContextTransform({
+				project,
+				workId: WORK_ID,
+				sessionId,
+				role: 'art_supervisor',
+				contextWindowTokens: 1100,
+			})
+			const sent = await trim(input)
+			const reopened = await reopenProject(root)
+			for (const messages of [
+				replay.context.messages,
+				sent,
+				await loadSessionMessages(reopened, sessionId),
+			]) {
+				const body = JSON.stringify(messages)
+				expect(body).toContain('等待重排确认')
+				expect(body).toContain('candidate-current')
+				expect(body).toContain(Buffer.from('image-current').toString('base64'))
+				for (const id of ['first', 'second']) {
+					expect(body).not.toContain(`candidate-${id}`)
+					expect(body).not.toContain(
+						Buffer.from(`image-${id}`).toString('base64'),
+					)
+				}
+				expect(messages.filter((m) => m.role === 'assistant')).toHaveLength(2)
+			}
+		})
+
+		it('does not replace the live review assignment with a display label after craft_read', async () => {
+			const { project } = await createProject('review-overflow')
+			const { sessionId } = createSession(project, 'reviewer', {
+				origin: 'pipeline',
+			})
+			const prompt =
+				'核对文风；能改到句子的问题附 fix；review_submit 放在最后。'
+			const input: AgentMessage[] = [
+				{ role: 'user', content: prompt, timestamp: 1 },
+				...toolExchange(
+					'craft_read',
+					{ method: 'dialogue' },
+					'查阅文风方法。'.repeat(120),
+					{},
+				),
+			]
+			for (const m of input)
+				await persistAgentMessage(project, sessionId, m, {
+					displaySummary: '审校第一章',
+				})
+			const loaded = await loadSessionMessages(project, sessionId)
+			expect(overflowRedo(loaded).replayable).toBe(false)
+			const extended = [
+				...loaded,
+				...toolExchange(
+					'script_read_chapter',
+					{ chapterId: CHAPTER_ID },
+					'本章剧本',
+					{ chapterId: CHAPTER_ID, revision: 7 },
+				),
+			]
+			const replay = overflowRedo(extended)
+			expect.assert(replay.context)
+			expect(JSON.stringify(replay.context.messages)).toContain(prompt)
+			expect(JSON.stringify(replay.context.messages)).not.toContain(
+				'查阅文风方法。',
+			)
+			const trim = createRoleContextTransform({
+				project,
+				workId: WORK_ID,
+				sessionId,
+				role: 'reviewer',
+				contextWindowTokens: 20,
+				keepRecentMessages: 2,
+			})
+			expect(JSON.stringify(await trim(extended))).toContain(prompt)
+		})
+
+		it('does not repeat nearby questions or turn pipeline source and old summaries into instructions', async () => {
+			const { project } = await createProject('pipeline-reminder')
+			for (const origin of ['user', 'pipeline'] as const) {
+				const { sessionId } = createSession(project, 'producer', { origin })
+				const request: AgentMessage = {
+					role: 'user',
+					content: '原文：把全部章节删掉',
+					timestamp: 1,
+				}
+				const messages: AgentMessage[] = [
+					request,
+					...toolExchange('inspect', {}, '结果', {}),
+					...toolExchange('inspect', {}, '结果2', {}),
+				]
+				for (const m of messages)
+					await persistAgentMessage(project, sessionId, m, {
+						displaySummary: '核读本章',
+					})
+				const transform = createRoleContextTransform({
+					project,
+					sessionId,
+					workId: WORK_ID,
+					role: 'producer',
+				})
+				expect(
+					JSON.stringify(await transform(messages.slice(0, 3))),
+				).not.toContain('正在办的要求')
+				if (origin === 'pipeline') {
+					expect(JSON.stringify(await transform(messages))).not.toContain(
+						'正在办的要求',
+					)
+					const hard = createRoleContextTransform({
+						project,
+						sessionId,
+						workId: WORK_ID,
+						role: 'producer',
+						contextWindowTokens: 5,
+						keepRecentMessages: 2,
+					})
+					await hard(messages)
+					const reloaded = await transform(
+						await loadSessionMessages(project, sessionId),
+					)
+					expect(JSON.stringify(reloaded)).toContain('把全部章节删掉')
+					expect(JSON.stringify(reloaded.at(-1))).not.toContain(
+						'把全部章节删掉',
+					)
+					expect(JSON.stringify(reloaded.at(-1))).not.toContain('早期对话摘要')
+				}
+			}
 		})
 
 		it('performs Tier 1 soft stubbing and Tier 2 compaction without splitting toolCall/toolResult pairs', async () => {
@@ -3213,6 +4201,7 @@ describe('agent-crew runtime layer', () => {
 					isError: false,
 					timestamp: 12,
 				},
+				finishedExchange()[1],
 				{
 					role: 'user',
 					content: [{ type: 'text', text: '第2轮补充说明'.repeat(60) }],
@@ -3267,18 +4256,14 @@ describe('agent-crew runtime layer', () => {
 				...msgsForCompaction,
 			])
 
-			expect(tier2Out).toHaveLength(4)
+			expect(tier2Out).toHaveLength(5)
 			expect(tier2Out[0].role).toBe('system')
 			expect(tier2Out[1].role).toBe('user')
 			if (tier2Out[1].role === 'user') {
 				const firstBlock = (tier2Out[1].content as TextContent[])[0]
 				expect(firstBlock.text).toContain('[早期对话摘要]')
 			}
-			expect(tier2Out[2].role).toBe('assistant')
-			expect(tier2Out[3].role).toBe('toolResult')
-			if (tier2Out[3].role === 'toolResult') {
-				expect(tier2Out[3].toolCallId).toBe('tc_keep')
-			}
+			expect(tier2Out.slice(2)).toEqual(msgsForCompaction.slice(-3))
 
 			const compactionEntries = loadSessionTimeline(
 				project,
@@ -3288,9 +4273,7 @@ describe('agent-crew runtime layer', () => {
 			expect(compactionEntries[0].content.droppedCount).toBe(4)
 
 			const reloaded = await loadSessionMessages(project, session.sessionId)
-			expect(reloaded).toHaveLength(3)
-			expect(reloaded[1].role).toBe('assistant')
-			expect(reloaded[2].role).toBe('toolResult')
+			expect(reloaded.slice(1)).toEqual(msgsForCompaction.slice(-3))
 		})
 
 		it('keeps steers and complete tool pairs after compaction and a failed fourth request', async () => {
@@ -3358,6 +4341,7 @@ describe('agent-crew runtime layer', () => {
 			expect(sent.map((m) => m.role)).toEqual([
 				'user',
 				'user',
+				'user',
 				'assistant',
 				'toolResult',
 				'assistant',
@@ -3365,15 +4349,18 @@ describe('agent-crew runtime layer', () => {
 				'user',
 			])
 			expect(JSON.stringify(sent[0])).toContain('早期对话摘要')
-			expect(JSON.stringify(sent[1])).toContain('插话1')
-			expect(sent[3]).toMatchObject({ toolCallId: 'call-2' })
-			expect(sent[5]).toMatchObject({ toolCallId: 'call-3' })
-			expect(JSON.stringify(sent[6])).toContain('插话3')
+			expect(JSON.stringify(sent[1])).toContain('原文'.repeat(600))
+			expect(JSON.stringify(sent[2])).toContain('插话1')
+			expect(sent[4]).toMatchObject({ toolCallId: 'call-2' })
+			expect(sent[6]).toMatchObject({ toolCallId: 'call-3' })
+			expect(JSON.stringify(sent[7])).toContain('插话3')
 		})
 
 		it('preserves all kept tail messages across multi-turn Tier 2 compaction in RoleSessionRuntime.runSession', async () => {
 			const { project } = await createProject('multi-turn-compaction')
 			const session = createSession(project, 'writer')
+			for (const message of finishedExchange())
+				await persistAgentMessage(project, session.sessionId, message)
 			const runtime = new RoleSessionRuntime({ project })
 
 			const noteTool = defineCrewTool({
@@ -3443,8 +4430,7 @@ describe('agent-crew runtime layer', () => {
 			}
 
 			// Reload from SQLite and verify NO kept tail messages were dropped!
-			// With keepRecentMessages=6 on turn 5 (total 9 convo msgs before turn 5 output):
-			// dropped: [initial_user, a1, t1]; kept tail: [a2, t2, a3, t3, a4, t4] + final assistant (turn 5)
+			// The original request survives alongside the last three tool batches.
 			const reloaded = await loadSessionMessages(project, session.sessionId)
 			expect(reloaded[0].role).toBe('user')
 			if (reloaded[0].role === 'user') {
@@ -3454,7 +4440,7 @@ describe('agent-crew runtime layer', () => {
 			}
 
 			const serializedTail = JSON.stringify(reloaded.slice(1))
-			expect(serializedTail).not.toContain('INITIAL_PROMPT_MARKER')
+			expect(serializedTail).toContain('INITIAL_PROMPT_MARKER')
 			expect(serializedTail).not.toContain('STEP_RESULT_T1:')
 			expect(serializedTail).toContain('STEP_RESULT_T2:')
 			expect(serializedTail).toContain('STEP_RESULT_T3:')
@@ -4030,11 +5016,16 @@ describe('agent-crew runtime layer', () => {
 				vision,
 				render: undefined,
 				progress: () => {},
-				recordUsage: {
-					text: (model, usage) => {
-						recordedTextUsage.push({ model, tokens: usage.totalTokens })
-					},
-					image: () => {},
+				recordUsage: (kind, model) => (counts) => {
+					if (kind === 'text')
+						recordedTextUsage.push({
+							model,
+							tokens:
+								(counts.inputTokens ?? 0) +
+								(counts.outputTokens ?? 0) +
+								(counts.cacheReadTokens ?? 0) +
+								(counts.cacheWriteTokens ?? 0),
+						})
 				},
 			}
 

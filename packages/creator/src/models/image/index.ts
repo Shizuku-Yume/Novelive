@@ -2,21 +2,31 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import OpenAI, { toFile } from 'openai'
+import type { ImagesResponse } from 'openai/resources/images.mjs'
 import sharp from 'sharp'
 import { createReplayFetch, type ReplayOptions } from '../../replay'
+import { imageChannel } from './channel'
 import { imageDownloadUpstream } from './download'
 import {
 	type ImageCapability,
 	type ImageConfig,
 	type ImageResult,
 	imageError,
+	refusedImageStatus,
 	unsupported,
 } from './error'
+import {
+	imageDiagnostics,
+	imageRetryDelay,
+	isImageQueueTimeout,
+	seedreamRefusal,
+} from './refusal'
 import { imageRequestTimeoutMs } from './render'
 import { imageSize, resolveImageCapabilities } from './size'
 
 export { deriveAccentFromImage, deriveAccentFromPixels } from './accent'
 export { MattingUnavailableError, removeBackground } from './background'
+export { imageQuotaPause, resumeImageQuota } from './channel'
 
 export {
 	type ImageCapability,
@@ -91,7 +101,15 @@ export async function testImage(
 	const seedream = caps.family === 'seedream'
 	const quality = caps.family === 'openai' ? { quality: config.quality } : {}
 	const { width, height } = imageSize(caps, config.nativeMaxEdge)
-	const fetch = createReplayFetch(options.replay)
+	const channel = imageChannel(config)
+	const upstream = options.replay?.fetch ?? globalThis.fetch
+	const fetch = createReplayFetch({
+		...options.replay,
+		fetch: (input, init) => {
+			channel.check()
+			return upstream(input, init)
+		},
+	})
 	const download = createReplayFetch({
 		...options.replay,
 		fetch: imageDownloadUpstream(config.baseUrl, options.replay?.fetch),
@@ -102,8 +120,8 @@ export async function testImage(
 			const client = new OpenAI({
 				baseURL: config.baseUrl,
 				apiKey: config.apiKey,
-				fetch,
-				maxRetries: 2,
+				fetch: Object.assign(fetch, { Response }),
+				maxRetries: 0,
 				timeout: imageRequestTimeoutMs,
 			})
 			const common = {
@@ -122,22 +140,31 @@ export async function testImage(
 							.toBuffer()
 					: undefined
 			const request = { signal: options.signal }
-			const response = seedream
-				? await client.images.generate(common, {
-						...request,
-						body: {
-							...common,
-							watermark: false,
-							response_format: 'b64_json',
-							...(capability === 'transparent'
-								? { background: 'transparent', output_format: 'png' }
-								: {}),
-							...(input
-								? { image: `data:image/png;base64,${input.toString('base64')}` }
-								: {}),
-						},
-					})
-				: input
+			const probe = async () => {
+				if (seedream) {
+					const { data, response } = await client.images
+						.generate(common, {
+							...request,
+							body: {
+								...common,
+								watermark: false,
+								response_format: 'b64_json',
+								...(capability === 'transparent'
+									? { background: 'transparent', output_format: 'png' }
+									: {}),
+								...(input
+									? {
+											image: `data:image/png;base64,${input.toString('base64')}`,
+										}
+									: {}),
+							},
+						})
+						.withResponse()
+					const refusal = seedreamRefusal(data, response.headers)
+					if (refusal) throw refusal
+					return data
+				}
+				return input
 					? await client.images.edit(
 							{
 								...common,
@@ -161,19 +188,22 @@ export async function testImage(
 							},
 							request,
 						)
-			const image = response.data?.[0] as
-				| (NonNullable<typeof response.data>[number] & {
-						error?: { code: string; message: string }
-				  })
-				| undefined
-			if (seedream && image?.error && !image.b64_json && !image.url) {
-				throw new OpenAI.APIError(
-					400,
-					image.error,
-					image.error.message,
-					new Headers(),
-				)
 			}
+			let response: ImagesResponse
+			for (let retries = 0; ; retries++) {
+				try {
+					response = await channel.run(config, options.signal, probe)
+					break
+				} catch (error) {
+					if (!(error instanceof OpenAI.APIError) || retries >= 2) throw error
+					if (!isImageQueueTimeout(error) && !refusedImageStatus(error.status))
+						throw error
+					const after = imageRetryDelay(error, retries, 500)
+					if (after === undefined) throw error
+					await channel.wait(after, options.signal)
+				}
+			}
+			const image = response.data?.find((item) => item?.b64_json || item?.url)
 			let bytes: Buffer
 			if (image?.b64_json) bytes = Buffer.from(image.b64_json, 'base64')
 			else if (image?.url) {
@@ -229,9 +259,13 @@ export async function testImage(
 			await writeFile(join(options.cacheDir, thumb), thumbnail)
 			results[capability] = { ok: true, path, thumbnail: thumb }
 		} catch (error) {
+			const words =
+				error instanceof OpenAI.APIError
+					? imageDiagnostics(error, config).providerMessage
+					: undefined
 			results[capability] = {
 				ok: false,
-				error: imageError(error, capability, options.signal),
+				error: imageError(error, capability, options.signal, words),
 			}
 		}
 	}

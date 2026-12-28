@@ -11,15 +11,20 @@ import { boardHandlerModule } from './board'
 import { canvasHandlerModule } from './canvas'
 import { crewHandlerModule } from './crew'
 import { decisionsHandlerModule } from './decisions'
+import { directionHandlerModule } from './direction'
 import { impactHandlerModule } from './editor'
 import { itemsHandlerModule } from './items'
+import { musicHandlerModule } from './music'
 import { outlineHandlerModule } from './outline'
 import { publicationHandlerModule } from './publication'
 import { queueHandlerModule } from './queue'
 import { reworkHandlerModule } from './rework'
+import { sampleHandlerModule } from './sample'
+import { screeningHandlerModule } from './screening'
 import { seriesHandlerModule } from './series'
 import { sessionsHandlerModule } from './sessions'
 import { settingsHandlerModule } from './settings'
+import { sideStoryHandlerModule } from './side-story'
 import { sourceHandlerModule } from './source'
 import { storyHandlerModule } from './story'
 import type {
@@ -57,12 +62,16 @@ export const CREW_HANDLER_MODULES: readonly CapabilityHandlerModule<CrewHandlerC
 	[
 		crewHandlerModule,
 		seriesHandlerModule,
+		directionHandlerModule,
+		screeningHandlerModule,
+		sideStoryHandlerModule,
 		storyHandlerModule,
 		settingsHandlerModule,
 		boardHandlerModule,
 		reworkHandlerModule,
 		impactHandlerModule,
 		itemsHandlerModule,
+		musicHandlerModule,
 		alertsHandlerModule,
 		decisionsHandlerModule,
 		outlineHandlerModule,
@@ -71,6 +80,7 @@ export const CREW_HANDLER_MODULES: readonly CapabilityHandlerModule<CrewHandlerC
 		sessionsHandlerModule,
 		workflowHandlerModule,
 		writerHandlerModule,
+		sampleHandlerModule,
 		canvasHandlerModule,
 		workSettingsHandlerModule,
 		bibleAssetsHandlerModule,

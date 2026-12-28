@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { defaultWorkSettings } from '@novelive/format/model'
+import { plannedPictureRange } from '../../contract/import'
 import { createPresetWorkflowSteps } from '../../crew'
+import type { WorkflowStep } from '../../domain/project'
 import { normalizePlanInput } from '../../domain/settings'
+import { originalPictureRange } from '../../domain/usage'
 import type { ImportProjectOptions, VisualIdea } from './types'
 import { stageVisualIdeaUploads } from './visual-idea'
 
@@ -48,8 +51,13 @@ export function seedPreferences(
 	database: DatabaseSync,
 	workId: string,
 	options: ImportProjectOptions,
+	steps: readonly WorkflowStep[],
 	visualIdea?: VisualIdea,
 ) {
+	const initialPictures =
+		options.participatesInAdaptation === false
+			? { min: 0, max: 0 }
+			: plannedPictureRange(originalPictureRange(database, workId), steps)
 	const overrides = {
 		...options.creation,
 		...(options.language ? { language: options.language } : {}),
@@ -61,6 +69,8 @@ export function seedPreferences(
 		.run(
 			JSON.stringify({
 				settingsRevision: 1,
+				initialPictures,
+				initialDrawn: 0,
 				settingOverrides: overrides,
 				visualIdea,
 				participatesInAdaptation: options.participatesInAdaptation,

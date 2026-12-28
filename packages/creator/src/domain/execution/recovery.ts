@@ -152,7 +152,12 @@ export function pendingRequests(
 			...(row.chapterId ? { chapterId: row.chapterId } : {}),
 			requestKey: row.requestKey,
 			...(image
-				? { requestKind: 'image' as const }
+				? {
+						requestKind: 'image' as const,
+						...(!owner && !row.attemptOwner && row.sessionId
+							? { manualImage: true }
+							: {}),
+					}
 				: row.targetId === row.sessionId
 					? { requestKind: 'text' as const }
 					: {}),
@@ -167,22 +172,6 @@ export function pendingRequests(
 }
 
 type PendingRequest = ReturnType<typeof pendingRequests>[number]
-
-// 对话里随手画的图没有制作任务在等它，断了就断了：不拦下一次绘制，也不列为待办。
-export function releaseStrayImages(project: DomainProject, workId: string) {
-	for (const { row, owner } of pendingRequests(project, workId))
-		if (
-			row.state === 'unknown' &&
-			row.assetId === row.targetId &&
-			!owner &&
-			!row.attemptOwner
-		)
-			project.database
-				.prepare(
-					'UPDATE model_request SET retry_approved_at=? WHERE request_key=?',
-				)
-				.run(Date.now(), row.requestKey)
-}
 
 // 被子请求拦住的外层不能再出现一个相反的“继续”入口。独立对话仅在原会话核对。
 export function recoveryEntries(

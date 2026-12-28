@@ -16,6 +16,7 @@ import {
 	assembleSchema,
 	auditedTransaction,
 	chapterResourceLockKey,
+	commitDomainWrite,
 	DomainProject,
 	drainResourceLocks,
 	isFsError,
@@ -160,6 +161,49 @@ async function createFixture() {
 		throw error
 	}
 }
+
+it('范围失效或提交中取消时，两章文件、资料索引与修订一起保留旧版', async () => {
+	using editor = await createFixture()
+	using project = await DomainProject.open(editor.root)
+	const { database, store } = project
+	const previous = store.getWork(WORK_ID)?.revision
+	const character = projectFiles.character({ level: 'series' }, 'rin')
+	const indexed = () =>
+		database
+			.prepare("SELECT body FROM bible_object WHERE object_id='rin'")
+			.get()?.body
+	const doc = await project.read(character)
+	await project.write(character, doc)
+	const before = indexed()
+	expect(before).toContain('凛')
+	doc.entries[0].name = '改名'
+	for (const stale of [true, false]) {
+		const controller = new AbortController()
+		await expect(
+			commitDomainWrite(project, {
+				files: [
+					[scene1Path, CREW_SCENE],
+					[scene2Path, SCENE_1B_SOURCE],
+					[character.path, JSON.stringify(doc)],
+				],
+				signal: controller.signal,
+				precondition() {
+					expect(indexed()).toBe(before)
+					if (stale) throw new Error('章节范围已变')
+				},
+				record() {
+					store.bumpWorkRevision(WORK_ID)
+					controller.abort(new Error('取消整批'))
+				},
+			}),
+		).rejects.toThrow(stale ? '章节范围已变' : '取消整批')
+		expect(intentRows(database)).toEqual([])
+		expect(indexed()).toBe(before)
+		expect(store.getWork(WORK_ID)?.revision).toBe(previous)
+		expect((await project.readFile(scene1Path)).toString()).toBe(SCENE_1)
+		expect((await project.readFile(scene2Path)).toString()).toBe(SCENE_2)
+	}
+})
 
 function intentRows(db: DatabaseSync) {
 	return db
@@ -599,6 +643,20 @@ describe('project write locking across Project and DomainProject', () => {
 		const editorProject = await Project.open(created.root)
 		const crewProject = await DomainProject.open(created.root)
 		try {
+			await crewProject.write(projectFiles.series, {
+				...series,
+				volumeIds: [VOLUME_ID, 'v0002'],
+			})
+			await crewProject.write(projectFiles.volume('v0002'), {
+				formatVersion,
+				volumeId: 'v0002',
+				title: '卷二',
+				workIds: [WORK_ID],
+			})
+			await crewProject.write(projectFiles.work('v0002', WORK_ID), {
+				...(await crewProject.read(projectFiles.work(VOLUME_ID, WORK_ID))),
+				chapterIds: [],
+			})
 			// move_chapter lists chapters from the store: materialize the rows
 			// that the fixture only wrote as documents.
 			for (const [chapterId, title, seq] of [
@@ -721,6 +779,14 @@ describe('project write locking across Project and DomainProject', () => {
 				false,
 			)
 			expect(crewProject.store.getChapter(WORK_ID, CH1)?.volumeId).toBe('v0002')
+			expect(
+				(await crewProject.read(projectFiles.work(VOLUME_ID, WORK_ID)))
+					.chapterIds,
+			).toEqual([CH2])
+			expect(
+				(await crewProject.read(projectFiles.work('v0002', WORK_ID)))
+					.chapterIds,
+			).toEqual([CH1])
 		} finally {
 			editorProject.close()
 			crewProject.close()

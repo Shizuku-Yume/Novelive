@@ -1,4 +1,5 @@
 import { idToken, paragraphIdPattern } from '../model/metadata'
+import { isAudioAction } from './audio'
 import {
 	type ActionName,
 	actionNames,
@@ -7,9 +8,11 @@ import {
 	decimalPattern,
 	namePattern,
 	numeric,
+	readNarrationForm,
 	type Value,
 } from './grammar'
 import type { Diagnostic, Inline, Scene, ScriptLine, TextLine } from './schema'
+import { readNameplate } from './speakers'
 
 type Point = Pick<Diagnostic, 'line' | 'col'>
 type Report = (
@@ -251,7 +254,7 @@ function parseLine(
 ): ScriptLine | undefined {
 	const action = /^@([^\s]+)(?:\s+|$)/.exec(line)
 	let textAt: Point
-	let fields: Pick<TextLine, 'kind' | 'speaker' | 'alias'>
+	let fields: Pick<TextLine, 'kind' | 'speaker' | 'alias' | 'voiceSource'>
 	let raw: string
 	if (action) {
 		const name = action[1]
@@ -297,7 +300,8 @@ function parseLine(
 		fields = {
 			kind: inner ? 'inner' : speaker ? 'dialogue' : 'narration',
 			...(speaker ? { speaker } : {}),
-			...(alias ? { alias: alias.trim() } : {}),
+			...(alias &&
+				(inner ? { alias: alias.trim() } : readNameplate(alias.trim()))),
 		}
 		textAt = shift(at, prefix[0].length)
 		raw = line.slice(prefix[0].length)
@@ -314,19 +318,32 @@ function parseLine(
 			'文字为空。',
 			'填入文字，或用 @wait 插入无文字停顿。',
 		)
+	const form = fields.kind === 'narration' && readNarrationForm(text)
+	const content = form
+		? inline(form.body, shift(textAt, text.indexOf('}') + 1), marks, report)
+		: inline(text, textAt, marks, report)
+	if (form) {
+		if (!content.some((part) => part.type === 'text' && part.text.trim()))
+			report('E_LINE', textAt, '文字为空。', '在整句标记内填入文字。')
+		content.unshift({ type: 'open', name: 'form', argument: form.form })
+		content.push({ type: 'close', name: 'form' })
+	}
 	return {
 		type: 'text',
 		...at,
 		...fields,
 		...(part.id ? { id: part.id } : {}),
-		content: inline(text, textAt, marks, report),
+		content,
 		click: caption ? tail : !tail,
 	}
 }
 
 export function parseScript(
 	input: string,
-	options: { customMarks?: Iterable<string> } = {},
+	options: {
+		customMarks?: Iterable<string>
+		musicIds?: ReadonlySet<string>
+	} = {},
 ) {
 	const scenes: Scene[] = []
 	const diagnostics: Diagnostic[] = []
@@ -410,8 +427,50 @@ export function parseScript(
 			)
 			continue
 		}
+		const before = diagnostics.length
 		const parsed = parseLine(line, at, body, marks, report)
-		if (parsed) body.scene.lines.push(parsed)
+		if (!parsed) continue
+		if (isAudioAction(parsed)) {
+			if (diagnostics.length !== before) continue
+			const previous = body.scene.lines
+			if (previous.some((item) => item.type !== 'action')) {
+				report(
+					'E_COMMAND',
+					at,
+					`@${parsed.name} 只能写在场景开头。`,
+					'移到本场第一句文字、字幕或等待之前。',
+				)
+				continue
+			}
+			if (
+				previous.some(
+					(item) => isAudioAction(item) && item.name === parsed.name,
+				)
+			) {
+				report(
+					'E_COMMAND',
+					at,
+					`本场重复设置 @${parsed.name}。`,
+					'每场每种声音指令只保留一条。',
+				)
+				continue
+			}
+			if (
+				parsed.name === 'music' &&
+				parsed.args.track !== 'none' &&
+				options.musicIds &&
+				!options.musicIds.has(parsed.args.track)
+			) {
+				report(
+					'E_ARGUMENT',
+					at,
+					`本作没有配乐：${parsed.args.track}`,
+					'选用本作已导入的曲目，或写 @music none。',
+				)
+				continue
+			}
+		}
+		body.scene.lines.push(parsed)
 	}
 	if (pending)
 		report(

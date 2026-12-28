@@ -6,6 +6,7 @@ import {
 	createAssistantMessageEventStream,
 } from '@earendil-works/pi-ai'
 import type { SessionDeltaEvent } from '../contract/sessions'
+import { recoveryTime } from '../infra/retry-after'
 import { usageConnections } from '../usage'
 import {
 	patientDelays,
@@ -28,8 +29,8 @@ const outages = new Set<RuntimeErrorCode>([
 	'network_error',
 	'service_unavailable',
 ])
-// Once a connection is rate limited, release retries one at a time. A
-// different provider/endpoint does not wait on this connection.
+// Once a model is rate limited, release retries one at a time. Quotas are per
+// model: switching to another one on the same connection must not wait.
 const throttled = new Map<
 	string,
 	{
@@ -100,7 +101,6 @@ type Recovery = NonNullable<SessionDeltaEvent['payload']['recovery']>
 type TextRecoveryHooks = TextAttemptHooks & {
 	recovery?(progress: Recovery): void
 	failure(error: AgentRuntimeError): void
-	keepToolResult(id: string): boolean
 	/** 没人盯着的后台制作：服务中断时多等一阵。 */
 	background?: boolean
 }
@@ -130,6 +130,7 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 		const connection = usageConnections.get(model)
 		const provider =
 			connection?.providerId ?? `${model.provider}:${model.baseUrl}`
+		const quota = `${provider}\n${model.id}`
 		const started = Date.now()
 		let began = false
 		const forward = (event: AssistantMessageEvent) => {
@@ -144,7 +145,15 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 			reason: 'error' | 'aborted',
 			error?: AgentRuntimeError,
 		) => {
-			if (error) hooks.failure(error)
+			if (error) {
+				hooks.failure(error)
+				console.warn('Text request failed', {
+					model: model.id,
+					code: error.code,
+					status: error.structured.statusCode,
+					message: error.message,
+				})
+			}
 			output.push({
 				type: 'error',
 				reason,
@@ -165,7 +174,7 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 			let limit = textRetryLimit
 			for (let attempt = 0; attempt <= limit; attempt++) {
 				if (attempt > 0) await waitForNetwork(model.baseUrl, signal)
-				let release = await takeTextProviderSlot(provider, signal)
+				let release = await takeTextProviderSlot(quota, signal)
 				try {
 					if (attempt > 0) await waitForNetwork(model.baseUrl, signal)
 					signal?.throwIfAborted()
@@ -194,13 +203,7 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 						return
 					}
 
-					const plan = planRecovery(
-						error,
-						context,
-						message,
-						result.empty,
-						hooks.keepToolResult,
-					)
+					const plan = planRecovery(error, context, message, result.empty)
 					// Explicit HTTP refusals are settled at the transport. This
 					// operation only marks the remaining ambiguous text receipts.
 					if (plan.replayable) result.request?.allowTextReplay()
@@ -215,9 +218,10 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 						result.retryDelay,
 						outage ? (delays[attempt] ?? 0) : 250 * 2 ** attempt,
 					)
-					if (error.code === 'rate_limited')
-						throttleTextProvider(provider, delay)
-					if (attempt >= limit || !plan.context) {
+					const recovery = recoveryTime(result.retryDelay)
+					if (error.code === 'rate_limited' && !recovery)
+						throttleTextProvider(quota, delay)
+					if (attempt >= limit || !plan.context || recovery) {
 						return fail(
 							message,
 							'error',
@@ -230,6 +234,16 @@ export function recoverTextStream(hooks: TextRecoveryHooks): StreamFn {
 											suggestion: error.structured.details?.noChannel
 												? `已保留此前的成果。${error.structured.suggestion}`
 												: '已保留此前的成果。',
+										}
+									: {}),
+								...(recovery
+									? {
+											title:
+												error.code === 'rate_limited'
+													? '这个模型的额度用完了'
+													: error.structured.title,
+											message: `供应商要求等到 ${recovery} 再用这个模型，换一个模型就能接着做。`,
+											suggestion: '已保留此前的成果。',
 										}
 									: {}),
 								diagnostic: {

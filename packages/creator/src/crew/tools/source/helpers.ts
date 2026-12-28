@@ -5,6 +5,7 @@ import {
 	type UiCard,
 	type UiCardField,
 } from '../../../agent-runtime'
+import { adaptationChapters } from '../../../domain/outline'
 import {
 	type ChapterRecord,
 	type DomainProject,
@@ -12,6 +13,35 @@ import {
 	isFsError,
 } from '../../../domain/project'
 import type { SourceParagraphItem } from './types'
+
+/** 只在明确指定截止章时启用；不设上限时仍可全文查阅未参与改编的原作。 */
+export function boundedChapters(
+	{ project, workId }: { project: DomainProject; workId: string },
+	throughChapterId: string,
+	chapterIds?: readonly string[],
+) {
+	const chapters = adaptationChapters(project, workId)
+	const last = chapters.findIndex((c) => c.chapterId === throughChapterId)
+	if (last < 0)
+		throw new Error(
+			'throughChapterId 不存在或不参与改编，请用 source_read 核对截止章。',
+		)
+	chapters.length = last + 1
+	chapters.reverse()
+	if (!chapterIds) return chapters
+	const requested = new Set(chapterIds)
+	for (const id of requested)
+		if (!project.store.getChapter(workId, id))
+			throw new Error(
+				`chapterIds 中的「${id}」不存在，请用 source_read 核对章节编号。`,
+			)
+	const scope = chapters.filter((c) => requested.has(c.chapterId))
+	if (!scope.length)
+		throw new Error(
+			'chapterIds 在截止范围内没有参与改编的章节，请修改或省略 chapterIds。',
+		)
+	return scope
+}
 
 export function clampInt(
 	value: number | undefined,

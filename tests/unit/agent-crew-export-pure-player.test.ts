@@ -1,5 +1,11 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
+import {
+	type AssetRegistry,
+	type Chapter,
+	projectFiles,
+} from '@novelive/format/model'
 import {
 	includePackageEntry,
 	isAttachmentsEntry,
@@ -7,6 +13,8 @@ import {
 } from '@novelive/format/package'
 import { openPackage } from '@novelive/format/package/codec'
 import {
+	direct,
+	emptyStage,
 	type SaveEntry,
 	type SentenceRef,
 	type StageSnapshot,
@@ -15,6 +23,7 @@ import {
 } from '@novelive/format/playback'
 import { compileScript } from '@novelive/format/script'
 import { afterAll, describe, expect, it } from 'vitest'
+import { context } from '../fixtures/script/context'
 import { exportPackage } from '../fixtures/work-packages/codec'
 import {
 	chapterPath,
@@ -132,6 +141,87 @@ describe('.novelive export excludes <project>/attachments/', () => {
 			readFile(join(project, 'attachments/chat-ref.png'), 'utf8'),
 		).resolves.toBe('private ref')
 	})
+})
+
+it('rebuilds the cut from package entries alone, including implicit CG and location exits', async () => {
+	const { root, project } = await projectWithAttachments()
+	const ref = { ...scope, chapterId: 'ch-1' }
+	const chapter: Chapter = {
+		formatVersion: 1,
+		chapterId: ref.chapterId,
+		title: '窗边',
+		cg: [],
+		paragraphIds: ['p0001', 'p0002', 'p0003'],
+		sceneIds: ['12345678', '22345678', '32345678'],
+	}
+	const sources = [
+		'scene 窗边\nsource p0001\n@bg room/dusk\n@show traveler/coat/calm left\n@shadow traveler on\n@zoom 1.1 target center\n: 暮色。 #0001\n@zoom 1.5 target left\n@shake\n: 回头！ #0002\n@zoom 1.1 target center\n@cg cg-window\n: 窗外。 #0003\n',
+		'scene 入夜\nsource p0002\n: 雨声。 #0004\n@bg room/night\n@shadow traveler off\n: 雨停。 #0005\n',
+		'scene 街口\nsource p0003\n@bg street/day\n: 天亮。 #0006\n',
+	]
+	const registry = projectFiles.assetRegistry({ level: 'series' })
+	const entries = [
+		...context.assets,
+		{ ...context.assets[0], id: 'street/day', path: 'assets/street/day.webp' },
+	]
+	await mkdir(join(project, 'assets'), { recursive: true })
+	await writeFile(
+		join(project, registry.path),
+		JSON.stringify({ formatVersion: 1, entries }),
+	)
+	await writeFile(join(project, chapterPath), JSON.stringify(chapter))
+	for (const [i, id] of chapter.sceneIds.entries())
+		await writeFile(join(project, projectFiles.scene(ref, id)), sources[i])
+	const destination = join(root, 'stage.novelive')
+	await exportPackage({
+		projectRoot: project,
+		destination,
+		scope,
+		includeSource: false,
+	})
+	using archive = await openPackage(destination)
+	const metadata: Chapter = JSON.parse(
+		await text(await archive.openEntry(chapterPath)),
+	)
+	const assets: AssetRegistry = JSON.parse(
+		await text(await archive.openEntry(registry.path)),
+	)
+	const scripts = await Promise.all(
+		metadata.sceneIds.map(async (id) =>
+			text(await archive.openEntry(projectFiles.scene(ref, id))),
+		),
+	)
+	expect(scripts).toEqual(sources)
+	const compiled = compileScript(scripts.join('\n'), {
+		paragraphIds: metadata.paragraphIds,
+		sceneIds: metadata.sceneIds,
+		assets: assets.entries,
+		speakers: [],
+		customMarks: [],
+	})
+	if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
+	let stage = emptyStage()
+	const frames = toPlaybackBeats(metadata.chapterId, compiled.scenes, {}).map(
+		(beat) => {
+			stage = beat.actions.reduce(direct, stage)
+			return [
+				stage.camera.zoom.scale,
+				stage.cg,
+				stage.sprites.left?.assetId,
+				stage.background?.assetId,
+				stage.sprites.left?.shadow,
+			]
+		},
+	)
+	const actor = 'traveler/coat/calm'
+	expect(frames).toEqual([
+		[1.1, null, actor, 'room/dusk', true],
+		[1.5, null, actor, 'room/dusk', true],
+		[1.1, 'cg-window', actor, 'room/dusk', true],
+		[1.1, 'cg-window', actor, 'room/dusk', true],
+		[1.1, null, actor, 'room/night', undefined],
+		[1.1, null, undefined, 'street/day', undefined],
+	])
 })
 
 describe('@novelive/format/playback shared contract', () => {

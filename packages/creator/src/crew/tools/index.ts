@@ -1,6 +1,7 @@
 import type { CrewTool } from '../../agent-runtime'
 import { type ArtToolsContext, createArtTools } from './art'
 import { type BibleToolsContext, createBibleTools } from './bible'
+import { craftRead } from './craft'
 import { type CrewSyncToolsContext, createCrewSyncTools } from './crew-sync'
 import { createDelegateTool, type DelegateScope } from './delegate'
 import { createTextReplaceTool } from './replace'
@@ -13,16 +14,19 @@ import { createSourceTools, type SourceToolsContext } from './source'
 import { createWorkflowTools, type WorkflowToolsContext } from './workflow'
 
 export * from './art'
+export { continuityText } from './art/continuity'
 export {
 	ASSET_KIND_LABELS,
 	ASSET_STATUS_LABELS,
 	SCOPE_LEVEL_LABELS,
 } from './art/labels'
+export { screenDraft } from './art/screening'
 export { chapterStagingReview } from './art/staging'
 export type { CrewStyleSummary } from './art/types'
 export * from './bible'
 export { COLLECTION_LABELS } from './bible/constants'
 export { entryDisplayLabel, entrySummaryText } from './bible/labels'
+export type { CraftReadDetails } from './craft'
 export * from './crew-sync'
 export * from './delegate'
 export type { TextReplaceDetails } from './replace'
@@ -81,6 +85,7 @@ export const ALL_CREW_TOOL_NAMES = [
 	'workflow_update_work_settings',
 	'workflow_control',
 	'workflow_dispatch',
+	'craft_read',
 	'rules_list',
 	'rules_write',
 	'writer_config_read',
@@ -104,6 +109,7 @@ export function createAllCrewTools(
 		...createReviewTools(ctx),
 		...createArtTools(ctx),
 		...createWorkflowTools(ctx),
+		craftRead,
 		...createRulesTools(ctx),
 		createDelegateTool(delegate),
 		createShowCardTool(ctx),

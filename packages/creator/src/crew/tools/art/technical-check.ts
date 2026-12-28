@@ -1,5 +1,7 @@
 import sharp from 'sharp'
+import { isStorageError } from '../../../fs-error'
 import {
+	baseCoverage,
 	edgeContactCount,
 	fitToBase,
 	floatingCut,
@@ -7,14 +9,69 @@ import {
 	hasCheckerboardBackground,
 	hasEnoughTransparency,
 	MAX_EDGE_CONTACT_RATIO,
-	MIN_BASE_OVERLAP,
+	MIN_BASE_COVER,
+	MIN_INSIDE_BASE,
 	measureOpaqueBounds,
 	readRgbaPixels,
 	registerToBase,
 	translucentRatio,
-	USABLE_BASE_OVERLAP,
+	USABLE_INSIDE_BASE,
 } from './raster'
-import type { ArtTechnicalCheckResult } from './types'
+import type {
+	ArtImageEngine,
+	ArtImageRenderResult,
+	ArtTechnicalCheckResult,
+} from './types'
+
+export async function preparePaintCandidates(
+	engine: ArtImageEngine,
+	rendered: ArtImageRenderResult,
+	target: { width: number; height: number },
+	options: Parameters<typeof runDeterministicImageChecks>[2],
+	signal?: AbortSignal,
+) {
+	const prepared: { imageData: Buffer; issue?: string }[] = []
+	let primary: Extract<ArtTechnicalCheckResult, { ok: true }> | undefined
+	let failed: Extract<ArtTechnicalCheckResult, { ok: false }> | undefined
+	let failure: unknown
+	for (let bytes of [rendered.bytes, ...(rendered.additionalImages ?? [])]) {
+		signal?.throwIfAborted()
+		try {
+			if (engine.postprocessEnabled && engine.upscaleImage) {
+				bytes = await engine.upscaleImage({
+					bytes,
+					targetWidth: target.width,
+					targetHeight: target.height,
+					transparent: options.transparent,
+					signal,
+				})
+			}
+			signal?.throwIfAborted()
+			const check = await runDeterministicImageChecks(bytes, target, options)
+			if (check.ok) {
+				primary ??= check
+				prepared.push({ imageData: check.png })
+			} else {
+				if (!failed?.png) failed = check
+				if (check.png)
+					prepared.push({
+						imageData: check.png,
+						issue: `${check.usable ? '构图' : '技术检查'}：${check.issue}`,
+					})
+			}
+		} catch (error) {
+			if (signal?.aborted || isStorageError(error)) throw error
+			failure = error
+		}
+	}
+	if (!primary && failure) throw failure
+	const checkResult = primary ?? failed
+	if (!checkResult) throw failure
+	// The primary receipt and review always refer to the first passing candidate.
+	const first = prepared.findIndex((image) => !image.issue)
+	if (first > 0) prepared.unshift(...prepared.splice(first, 1))
+	return { prepared, checkResult }
+}
 
 export async function runDeterministicImageChecks(
 	input: Buffer,
@@ -22,6 +79,7 @@ export async function runDeterministicImageChecks(
 	options: {
 		transparent: boolean
 		base?: Buffer
+		poseVariant?: boolean
 		/** 常人立绘从头画到膝上，画面底边必须切到身体；掌心大小的角色画全身，不算。 */
 		cutAtKnees?: boolean
 	},
@@ -77,13 +135,20 @@ export async function runDeterministicImageChecks(
 			return { ok: false, issue: '立绘绘制了棋盘格背景。', png }
 		}
 		// 表情只该改脸：放回基准的大小和位置，轮廓以基准为准，换表情时人不会跳。
-		if (options.base) {
+		if (options.base && !options.poseVariant) {
 			const base = await readRgbaPixels(options.base)
 			const fit = fitToBase(raster, base)
-			const close = fit.overlap >= MIN_BASE_OVERLAP
+			const placed = registerToBase(raster, base, fit)
+			const { inside, cover } = baseCoverage(placed, base)
+			// 连大小都变了还缺一大块，就不是被抠掉，是另画了一张。
+			const resized = Math.abs(fit.scale - 1) > 0.05
+			const near =
+				inside >= USABLE_INSIDE_BASE &&
+				cover >= (resized ? 0.9 : MIN_BASE_COVER)
+			const close = near && inside >= MIN_INSIDE_BASE
 			// 差得多说明换了姿势；只差一点的（多是毛茸茸的动物）放回原位，不硬裁轮廓。
-			if (close || fit.overlap >= USABLE_BASE_OVERLAP) {
-				raster = registerToBase(raster, base, fit)
+			if (near) {
+				raster = placed
 				if (close) followOutline(raster, base)
 				const { width, height } = raster
 				png = await sharp(raster.data, { raw: { width, height, channels: 4 } })
@@ -95,7 +160,7 @@ export async function runDeterministicImageChecks(
 					ok: false,
 					issue: '人物的姿势或轮廓和基准图对不上，请保持原样只改表情。',
 					png,
-					usable: fit.overlap >= USABLE_BASE_OVERLAP,
+					usable: near,
 				}
 		}
 		const frame = measureOpaqueBounds(raster)
@@ -104,7 +169,7 @@ export async function runDeterministicImageChecks(
 		}
 		// 表情照已定稿的基准画，基准本来就顶边时不能再要求画小。
 		if (
-			!options.base &&
+			(!options.base || options.poseVariant) &&
 			((frame.top === 0 &&
 				edgeContactCount(raster, 'top') >
 					raster.width * MAX_EDGE_CONTACT_RATIO) ||
@@ -156,20 +221,4 @@ export async function runDeterministicImageChecks(
 		width: target.width,
 		height: target.height,
 	}
-}
-
-export function generatePlaceholderWebp(
-	kind: 'character' | 'location' | 'cg',
-): Promise<Buffer> {
-	const portrait = kind === 'character'
-	const width = portrait ? 1024 : 1920
-	const height = portrait ? 1536 : 1080
-	const icon =
-		kind === 'character'
-			? '<circle cy="-31" r="23"/><path d="M-46 36a46 46 0 0192 0z"/>'
-			: kind === 'location'
-				? '<path d="M-56 36l38-58 22 28 18-21 34 51z"/><circle cx="30" cy="-32" r="10"/>'
-				: '<path d="M-52-37h104v74H-52z"/><path d="M-14-19l35 19-35 19z" fill="#5b5b5b"/>'
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect x="${portrait ? 80 : 0}" y="${portrait ? 80 : 0}" width="${width - (portrait ? 160 : 0)}" height="${height - (portrait ? 160 : 0)}" fill="#5b5b5b" rx="${portrait ? 40 : 0}"/><g transform="translate(${width / 2} ${height / 2 - 45})" fill="#ddd">${icon}</g><text x="50%" y="${height / 2 + 82}" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, WenQuanYi Micro Hei, sans-serif" font-size="52" fill="#eee">需要处理</text></svg>`
-	return sharp(Buffer.from(svg)).webp({ quality: 90 }).toBuffer()
 }

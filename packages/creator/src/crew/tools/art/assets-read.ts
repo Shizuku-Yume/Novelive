@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto'
 import {
 	arr,
 	int,
@@ -12,6 +13,7 @@ import { defineCrewTool, sanitizeCardText } from '../../../agent-runtime'
 import {
 	type AssetCandidate,
 	candidateNumbers,
+	contentRefForBytes,
 	getAssetCandidate,
 	listAssetCandidates,
 	resolveInheritedAssetRegistry,
@@ -96,7 +98,14 @@ function candidateNote({ state, inspectionSummary }: AssetCandidate) {
 
 export function createAssetsReadTool(ctx: ArtToolsContext) {
 	let vision = false
-	const look = async ({ ids, assetId, action }: AssetsReadArgs) => {
+	const receipts = new Map<
+		string,
+		{ assetId: string; contentId: string; index: number; digest: string }[]
+	>()
+	const look = async (
+		toolCallId: string,
+		{ ids, assetId, action }: AssetsReadArgs,
+	) => {
 		const base = { action, assets: [], registryMatches: [] }
 		if (!vision)
 			return artError<AssetsReadDetails>(
@@ -173,6 +182,31 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 				}
 			}),
 		)
+		if (ctx.viewedBackgrounds) {
+			receipts.set(
+				toolCallId,
+				seen.flatMap((item, i) => {
+					const { asset, bytes } = item
+					if (
+						!asset?.currentContent ||
+						asset.status !== 'drawn' ||
+						(asset.kind !== 'location' && asset.kind !== 'variant')
+					)
+						return []
+					const { contentId } = contentRefForBytes(asset.filePath, bytes)
+					if (contentId !== asset.currentContent.contentId) return []
+					item.label += `（base=${asset.assetId}，contentId=${contentId}）`
+					return [
+						{
+							assetId: asset.assetId,
+							contentId,
+							index: i + 1,
+							digest: hash('sha256', images[i].data),
+						},
+					]
+				}),
+			)
+		}
 		return {
 			content: [
 				{
@@ -245,11 +279,29 @@ export function createAssetsReadTool(ctx: ArtToolsContext) {
 			parameters: assetsReadSchema,
 			executionMode: 'parallel',
 			replay: 'safe',
-			onModelInput(supportsImages) {
+			onModelInput(supportsImages, results) {
 				vision = supportsImages
+				const visible = ctx.viewedBackgrounds
+				visible?.clear()
+				if (!vision || !visible) return
+				for (const { toolCallId, content } of results) {
+					for (const { assetId, contentId, index, digest } of receipts.get(
+						toolCallId,
+					) ?? []) {
+						const label = content[0],
+							image = content[index]
+						if (
+							label?.type === 'text' &&
+							label.text.includes(`base=${assetId}，contentId=${contentId}`) &&
+							image?.type === 'image' &&
+							hash('sha256', image.data) === digest
+						)
+							visible.set(assetId, contentId)
+					}
+				}
 			},
-			async execute(_toolCallId, params: AssetsReadArgs) {
-				if (params.action === 'look') return look(params)
+			async execute(toolCallId, params: AssetsReadArgs) {
+				if (params.action === 'look') return look(toolCallId, params)
 				if (params.action === 'originals' || params.kind === 'illustration')
 					return originals(params)
 				const limit = params.limit ?? 30

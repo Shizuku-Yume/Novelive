@@ -78,6 +78,29 @@ async function setup(
 	return { invoke: (input: unknown) => handle(event, input), handle, event }
 }
 
+test('成片检查只截当前主窗口选中的区域，不读写存档，拒绝子帧和越界取景', async () => {
+	const capture = vi.fn(async () => ({
+		toPNG: () => Buffer.from('image'),
+		isEmpty: () => false,
+		toDataURL: () => 'data:image/png;base64,aW1hZ2U=',
+	}))
+	const { invoke, event, handle } = await setup(undefined, capture)
+	const rect = { x: 200, y: 30, width: 760, height: 510 }
+	const request = { operation: 'captureStage', rect }
+	await expect(handle({ ...event, senderFrame: {} }, request)).rejects.toThrow(
+		'无效的播放器存档请求',
+	)
+	for (const patch of [{ x: -1 }, { height: 0 }, { width: 761 }, { y: 30.5 }])
+		await expect(
+			invoke({ ...request, rect: { ...rect, ...patch } }),
+		).rejects.toThrow('无效')
+	await expect(invoke(request)).resolves.toBe('data:image/png;base64,aW1hZ2U=')
+	expect(capture).toHaveBeenCalledExactlyOnceWith(rect)
+	expect(store.load).not.toHaveBeenCalled()
+	expect(store.save).not.toHaveBeenCalled()
+	expect(store.saveSlot).not.toHaveBeenCalled()
+})
+
 test('stops old installed sessions and drains a capture before migration', async () => {
 	const id = '12345678-1234-1234-1234-123456789abc'
 	const writes = new PackageWrites()

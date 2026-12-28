@@ -203,6 +203,12 @@ test('W4 / S08 S25 S47 C44 · 跨过仅目录的中间章，无模型安装、�
 		for (const text of ['问制作组', '去剧本', '确认本章'])
 			await expect(button(text)).toHaveCount(0)
 		await shot('47d-no-model-player')
+		await button('自动').click()
+		await expect(player.getByText('已读到最新进度')).toBeVisible({
+			timeout: 30_000,
+		})
+		await expect(player.getByText('全书完')).toHaveCount(0)
+		await expect(button('进入故事')).toHaveCount(0)
 		const key = installedProgressKey(workId, installed.row.version)
 		const progress = () =>
 			page.evaluate((id) => window.novelive.host.progress?.load(id), key)

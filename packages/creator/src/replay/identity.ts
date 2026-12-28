@@ -36,14 +36,15 @@ export async function requestIdentity(
 	// introduced by script_read_chapter, tool arguments and art_direct receipts, not
 	// arbitrary eight-hex content (colours, checksums or asset names).
 	const scenes: string[] = []
+	function sceneRef(id: string) {
+		const index = scenes.indexOf(id)
+		return index < 0 ? id : `[replay-scene-${index}]`
+	}
 	function sceneRefs(text: string) {
 		if (!scenes.length) return text
 		return text.replace(
 			/(场景 |\\?"sceneId\\?"\s*:\s*\\?")([0-9a-f]{8})(?=：| 已排好| 没有写入|\\?")/g,
-			(value, prefix, id) => {
-				const index = scenes.indexOf(id)
-				return index < 0 ? value : prefix + '[replay-scene-' + index + ']'
-			},
+			(_, prefix, id) => prefix + sceneRef(id),
 		)
 	}
 	const url = new URL(request.url)
@@ -146,6 +147,13 @@ export async function requestIdentity(
 				),
 			)
 			canonical = sceneRefs(canonical)
+			// The director brief lists scene IDs after each speaker, before the
+			// script. Only bind the list columns, never the speaker or story text.
+			if (scenes.length)
+				canonical = canonical.replace(
+					/### 全章说话人与明确登场（按角色编号归并，不等于要求画立绘）(?:\\n[\w-]+：[0-9a-f]{8}(?:、[0-9a-f]{8})*(?=\\n|"))+/g,
+					(table) => table.replace(/(?<=[：、])[0-9a-f]{8}/g, sceneRef),
+				)
 		}
 		canonical = canonical
 			.replace(

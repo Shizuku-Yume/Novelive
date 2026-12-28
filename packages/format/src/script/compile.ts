@@ -1,4 +1,5 @@
 import type { AssetRegistry } from '../model/metadata'
+import { isAudioAction, type SceneAudio, sceneAudio } from './audio'
 import { formatLine } from './format'
 import { actionSpec, slots } from './grammar'
 import { assignScriptIds, type IdentityOptions } from './identity'
@@ -38,12 +39,15 @@ export interface Beat {
 export interface CompiledScene {
 	scene: Scene
 	beats: Beat[]
+	audio?: SceneAudio
 }
 export interface CompileOptions extends IdentityOptions {
 	paragraphIds: readonly string[]
 	assets: readonly Asset[]
 	speakers: Iterable<string>
 	customMarks?: Iterable<string>
+	/** Supply the work's committed catalogue (including an empty set) at publication. */
+	musicIds?: ReadonlySet<string>
 	/** 播放已发布的章节：缺一张图就跳过那条指令，不拦住整章。 */
 	playback?: boolean
 }
@@ -234,6 +238,9 @@ function compileAction(
 		case 'move':
 			if (!cast.has(slot)) return absent(slot)
 			break
+		case 'shadow':
+			if (!onStage(String(args.target))) return absent(String(args.target))
+			break
 		case 'face': {
 			const [character, second, expression] = input.split('/')
 			if (expression) {
@@ -291,6 +298,7 @@ function compileScene(
 		stage.cg && !scene.lines.some((l) => l.type === 'action' && l.name === 'cg')
 	for (const line of scene.lines) {
 		if (line.type === 'action') {
+			if (isAudioAction(line)) continue
 			const prevLocation = stage.location
 			const compiled = compileAction(line, stage, find, report)
 			actions.push(compiled)
@@ -408,8 +416,8 @@ export function prepareStageEdit(
 		const scene = i === index ? next : old
 		stage.relocations = i === index ? relocations : undefined
 		compileScene(scene, stage, find, undefined, (code, at, message, hint) => {
-			if (code.startsWith('W_')) return
 			const action = at as StageAction
+			if (code.startsWith('W_') && action.name !== 'shadow') return
 			issues.set(
 				at,
 				`「${scene.title}」无法执行「${formatLine(action)}」：${message}。${hint}`,
@@ -468,9 +476,11 @@ export function compileScript(input: string, options: CompileOptions) {
 	if (errors()) return { ok: false as const, diagnostics }
 	const scenes = semantic.map(({ beats }, index) => {
 		const scene = assigned.scenes[index]
+		const audio = sceneAudio(scene)
 		const text = scene.lines.filter((line) => line.type !== 'action')
 		return {
 			scene,
+			...(audio?.sound || audio?.music ? { audio } : {}),
 			beats: beats.map((beat, j) => ({
 				...beat,
 				...(beat.line ? { line: text[j] } : {}),

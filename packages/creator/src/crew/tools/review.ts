@@ -1,6 +1,6 @@
 import type { AgentToolResult } from '@earendil-works/pi-agent-core'
 import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
-import { projectFiles } from '@novelive/format/model'
+import { entityId, lineId, projectFiles, sceneId } from '@novelive/format/model'
 import {
 	defineCrewTool,
 	persistUiCard,
@@ -13,11 +13,17 @@ import {
 	chapterDisplayLabel,
 	createDisplayTextResolver,
 } from '../../domain/assets'
+import { resolveInheritedBible } from '../../domain/bible'
 import {
 	type CrewRole,
 	type DomainProject,
 	DomainProjectError,
 } from '../../domain/project'
+import {
+	type Narration,
+	type VisibleChange,
+	visibleLineKeys,
+} from '../../domain/screening'
 import { readSceneScript } from '../../domain/script'
 import { hasSource, paragraphCitation } from '../../domain/source'
 import {
@@ -75,6 +81,8 @@ export interface ReviewVerdictRecord {
 	verdict: 'pass' | 'revise'
 	summary: string
 	issues: ReviewIssue[]
+	visibleChanges?: (VisibleChange & { lineKey: string })[]
+	narration?: (Narration & { lineKey: string })[]
 	submittedAt: number
 }
 
@@ -361,6 +369,40 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 		verdict: oneOf(['pass', 'revise']),
 		summary: str({ minLength: 1 }),
 		issues: arr(issueSchema),
+		narration: opt(
+			arr(
+				obj({
+					sceneId,
+					lineId,
+					subjects: arr(entityId, {
+						minItems: 1,
+						uniqueItems: true,
+						description: '本句旁白正在介绍、描写的角色编号，不是所有提到的人。',
+					}),
+					unseen: opt(
+						arr(entityId, {
+							uniqueItems: true,
+							description:
+								'上述对象中依原文此刻不能入画的人，不因尚未登场就一律填入。',
+						}),
+					),
+				}),
+			),
+		),
+		visibleChanges: opt(
+			arr(
+				obj({
+					sceneId,
+					lineId,
+					change: str({
+						minLength: 1,
+						description:
+							'本句明确发生的可见变化，保留画外或暂不揭示身份的语境。',
+					}),
+					entrants: opt(arr(entityId, { uniqueItems: true })),
+				}),
+			),
+		),
 	})
 
 	const reviewSubmitTool = defineCrewTool<
@@ -408,7 +450,84 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 				const unlocated = params.issues.findIndex(
 					(issue) => issue.fix && !(issue.sceneId && issue.lineId),
 				)
-				const fixErrors = await checkLineFixes(ctx.project, ref, lineFixes)
+				const { errors: fixErrors, scenes } = await checkLineFixes(
+					ctx.project,
+					ref,
+					lineFixes,
+				)
+				// 只绑定审稿实际看到的原句，不能把旧事实套在随后写入的改法上。
+				const visibleChanges: ReviewVerdictRecord['visibleChanges'] = []
+				for (const [id, facts] of Map.groupBy(
+					params.visibleChanges ?? [],
+					(fact) => fact.sceneId,
+				)) {
+					const scene = scenes.find((item) => item.sceneId === id)
+					const keys = scene && visibleLineKeys(scene.parsed)
+					const seen = new Set<string>()
+					for (const fact of facts) {
+						const lineKey = keys?.[fact.lineId]
+						const change = fact.change.trim()
+						if (!lineKey || !change || seen.has(fact.lineId)) {
+							const message = `visibleChanges 中 ${id}/${fact.lineId} 无效。请核对本章场号和正文行号，同句合为一条非空变化，重新提交完整结论。`
+							return errorResult(message, {
+								ok: false,
+								chapterId: params.chapterId,
+								errorMessage: '请核对画面变化对应的原句。',
+							})
+						}
+						seen.add(fact.lineId)
+						visibleChanges.push({ ...fact, change, lineKey })
+					}
+				}
+				const narration: ReviewVerdictRecord['narration'] = []
+				if (params.narration?.length) {
+					const bible = await resolveInheritedBible(ctx.project, {
+						level: 'work',
+						volumeId: ref.volumeId,
+						workId: ref.workId,
+					})
+					const actors = new Set(bible.character.map((c) => c.id))
+					for (const { parsed } of scenes)
+						for (const scene of parsed)
+							for (const line of scene.lines)
+								if (line.type === 'text' && line.speaker)
+									actors.add(line.speaker)
+					for (const { entrants } of visibleChanges)
+						for (const id of entrants ?? []) actors.add(id)
+					for (const [id, facts] of Map.groupBy(
+						params.narration,
+						(fact) => fact.sceneId,
+					)) {
+						const scene = scenes.find((item) => item.sceneId === id)
+						const keys = scene && visibleLineKeys(scene.parsed)
+						const lines = new Set(
+							scene?.parsed.flatMap((s) =>
+								s.lines.flatMap((l) =>
+									l.type === 'text' && l.kind === 'narration' ? [l.id] : [],
+								),
+							),
+						)
+						for (const fact of facts) {
+							const { lineId, subjects, unseen } = fact
+							const lineKey = keys?.[lineId]
+							if (
+								!lineKey ||
+								!lines.delete(lineId) ||
+								!subjects.length ||
+								!subjects.every((actor) => actors.has(actor)) ||
+								unseen?.some((actor) => !subjects.includes(actor))
+							) {
+								const message = `narration 中 ${id}/${lineId} 无效。每句旁白只交一项，subjects 填设定、剧本或明确登场的角色编号，unseen 只能从其中选。请重新提交完整结论。`
+								return errorResult(message, {
+									ok: false,
+									chapterId: params.chapterId,
+									errorMessage: message,
+								})
+							}
+							narration.push({ ...fact, lineKey })
+						}
+					}
+				}
 				if (unlocated >= 0)
 					fixErrors.push(
 						`第 ${unlocated + 1} 项附了 fix，但缺少 sceneId 或 lineId。`,
@@ -464,6 +583,8 @@ export function createReviewTools(ctx: ReviewToolsContext) {
 					verdict: params.verdict,
 					summary: params.summary,
 					issues,
+					visibleChanges,
+					narration,
 					submittedAt: Date.now(),
 				}
 

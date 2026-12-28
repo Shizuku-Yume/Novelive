@@ -21,6 +21,9 @@
 	font-size: var(--text-14);
 	font-weight: 400;
 	line-height: normal;
+	overflow: clip;
+	overflow-clip-margin: content-box;
+	white-space: nowrap;
 }
 
 .picker {

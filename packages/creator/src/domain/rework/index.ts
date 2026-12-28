@@ -9,7 +9,14 @@ import {
 	type ReworkPreview,
 	type ReworkTarget,
 } from '../../contract/rework'
-import { getAssetCandidate, listAssetReferences, primaryStyle } from '../assets'
+import {
+	chapterDisplayLabel,
+	getAssetCandidate,
+	listAssetReferences,
+	primaryStyle,
+	volumeDisplayLabel,
+	workAssetLabel,
+} from '../assets'
 import {
 	type ProductionDemand,
 	productionDemand,
@@ -135,11 +142,11 @@ function chapterImages(
 	p: DomainProject,
 	workId: string,
 	chapterIds: readonly string[],
-	characterIds?: readonly string[],
+	{ characterIds, missingOnly }: CommandInput<'crew.rework.preview'>,
 ) {
 	const assets = new Map(p.store.listAssets(workId).map((a) => [a.assetId, a]))
-	const found = new Set<string>()
-	const add = (id: string) => {
+	const byChapter = new Map(chapterIds.map((id) => [id, new Set<string>()]))
+	const add = (found: Set<string>, id: string) => {
 		const asset = assets.get(id)
 		if (!asset || asset.kind === 'style' || found.has(id)) return
 		if (
@@ -151,15 +158,25 @@ function chapterImages(
 		)
 			return
 		found.add(id)
-		if (asset.baseAssetId) add(asset.baseAssetId)
+		if (asset.baseAssetId) add(found, asset.baseAssetId)
 	}
 	for (const row of p.database
 		.prepare(
-			'SELECT DISTINCT asset_id FROM chapter_asset_ref WHERE work_id=? AND chapter_id IN (SELECT value FROM json_each(?))',
+			`SELECT DISTINCT chapter_id,asset_id FROM chapter_asset_ref JOIN chapter USING(work_id,chapter_id)
+			WHERE work_id=? AND chapter_revision=revision AND chapter_id IN (SELECT value FROM json_each(?))`,
 		)
-		.all(workId, JSON.stringify(chapterIds)))
-		add(String(row.asset_id))
-	return [...found]
+		.all(workId, JSON.stringify(chapterIds))) {
+		const found = byChapter.get(String(row.chapter_id))
+		if (found) add(found, String(row.asset_id))
+	}
+	const all = new Set<string>()
+	for (const found of byChapter.values()) {
+		for (const id of found) {
+			if (missingOnly && assets.get(id)?.status === 'drawn') found.delete(id)
+			else all.add(id)
+		}
+	}
+	return { byChapter, ids: [...all] }
 }
 export function preview(
 	p: DomainProject,
@@ -178,13 +195,9 @@ export function preview(
 	if (!reason.trim() || !ids.length) invalid('请选择返工对象并说明原因。')
 	const frozenTargets: ReworkTarget[] = []
 	const image = actionKind.includes('redraw')
-	const repaintIds =
-		actionKind === 'repaint'
-			? chapterImages(p, workId, ids, i.characterIds).filter(
-					(id) =>
-						!i.missingOnly || p.store.getAsset(workId, id)?.status !== 'drawn',
-				)
-			: undefined
+	const repaint =
+		actionKind === 'repaint' ? chapterImages(p, workId, ids, i) : undefined
+	const repaintIds = repaint?.ids
 	if (repaintIds && !repaintIds.length)
 		invalid(
 			i.missingOnly
@@ -244,6 +257,7 @@ export function preview(
 			const chapter = volume
 				? undefined
 				: (p.store.getChapter(workId, id) ?? invalid('找不到本章。'))
+			if (repaint && !repaint.byChapter.get(id)?.size) continue
 			const inputRef: InputRef = {
 				chapterId: chapter?.chapterId,
 				inputChapterRevision: chapter?.revision,
@@ -265,6 +279,9 @@ export function preview(
 				targetId: id,
 				kind: volume ? 'volume' : 'chapter',
 				inputRef,
+				...(repaint
+					? { repaintIds: [...(repaint.byChapter.get(id) ?? [])] }
+					: {}),
 				uses: [],
 				sharedUses: [],
 				characterIds: [],
@@ -384,6 +401,7 @@ export function stillCurrent(
 	p: DomainProject,
 	plan: ReworkPreview,
 	t: ReworkTarget,
+	confirmingRequestKey?: string,
 ) {
 	const { workId } = plan
 	const {
@@ -410,7 +428,8 @@ export function stillCurrent(
 			}).previewRef === plan.previewRef
 		)
 	if (!assetId) return true
-	if (unverifiedImageRequests(p, workId).has(assetId)) return false
+	if (unverifiedImageRequests(p, workId, confirmingRequestKey).has(assetId))
+		return false
 	const refs = listAssetReferences(p, workId, assetId)
 	if (
 		plan.referenceIds.length &&
@@ -519,17 +538,28 @@ export function planDispatch(
 ) {
 	const kind = actions.find((a) => a === actionKind)
 	if (!kind) return
-	const targets =
-		kind === 'resynthesize_volume'
-			? [(p.store.getWork(workId) ?? invalid('找不到作品。')).volumeId]
-			: kind === 'repaint' && targetKind === 'work'
-				? p.store
-						.listChapters(workId)
-						.filter((c) => c.published)
-						.map((c) => c.chapterId)
-				: kind === 'batch_redraw' && payload?.affectedTargets?.length
-					? payload.affectedTargets
-					: [targetId]
+	if (targetKind === 'work' && targetId !== workId)
+		invalid('请填写当前作品的编号。')
+	if (kind !== 'repaint' && (payload?.characterIds || payload?.missingOnly))
+		invalid('只有重画可以指定角色或只补缺图。')
+	let targets = [targetId]
+	if (kind === 'resynthesize_volume') {
+		if (targetKind !== 'work') invalid('请指定当前作品以重新整理本卷。')
+		targets = [(p.store.getWork(workId) ?? invalid('找不到作品。')).volumeId]
+	} else if (kind === 'repaint' && targetKind === 'work') {
+		targets = p.store
+			.listChapters(workId)
+			.filter((c) => c.published)
+			.map((c) => c.chapterId)
+	} else if (kind === 'batch_redraw') {
+		if (payload?.affectedTargets?.length) targets = payload.affectedTargets
+		if (targetKind === 'asset') {
+			if (!targets.includes(targetId)) invalid('重画清单不包含指定的图片。')
+		} else if (targetKind !== 'work' || !payload?.affectedTargets?.length)
+			invalid('请明确指定要重画的图片。')
+	} else if (kind !== 'redraw_character_sprites' && targetKind !== 'chapter') {
+		invalid('请指定当前作品中的章节。')
+	}
 	return preview(p, {
 		workId,
 		targets,
@@ -539,20 +569,21 @@ export function planDispatch(
 		...(payload?.missingOnly ? { missingOnly: true } : {}),
 	})
 }
-export function freezeLegacy(p: DomainProject, proposal: ProposalRecord) {
-	const { proposalId } = proposal
-	const plan = planDispatch(p, {
-		...proposal,
-		reason: String(proposal.summary.summary ?? proposal.summary.title),
-		payload: proposal.summary.payload as
-			| {
-					affectedTargets?: string[]
-					characterIds?: string[]
-					missingOnly?: boolean
-			  }
-			| undefined,
-	})
-	if (!plan) return
+export function dispatchScopeLabel(p: DomainProject, plan: ReworkPreview) {
+	return plan.frozenTargets
+		.map(({ kind, targetId }) => {
+			if (kind === 'volume') return volumeDisplayLabel(targetId)
+			if (kind === 'chapter')
+				return chapterDisplayLabel(p, plan.workId, targetId)
+			return workAssetLabel(p, plan.workId, targetId)
+		})
+		.join('、')
+}
+export function freezeLegacy(
+	p: DomainProject,
+	proposalId: string,
+	plan: ReworkPreview,
+) {
 	createBatch(p, plan, proposalId, proposalId)
 	p.database
 		.prepare(

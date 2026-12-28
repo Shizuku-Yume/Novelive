@@ -27,6 +27,7 @@ import {
 	formatUnreadableProjectReason,
 	humanizeError,
 	localizedMessage,
+	placeholderIssue,
 } from '../../packages/ui/src/format/errors'
 import { formatLanguage } from '../../packages/ui/src/format/language'
 
@@ -325,6 +326,28 @@ describe('humanizeError', () => {
 		)
 		expect(result.message).toBe('无法连接模型服务，请检查网络后重试。')
 		expect(result.detail).toBe('Model connection interrupted or unavailable')
+	})
+
+	it('keeps provider diagnostics out of placeholder summaries and leaves other failures alone', () => {
+		const reason = 'Provider diagnostic (HTTP 400) · req_145'
+		expect(placeholderIssue({ reason })).toBeUndefined()
+		expect(
+			placeholderIssue({ issueKind: 'placeholder', reason }),
+		).toMatchObject({
+			message: '无法生成图像，已先用占位图代替。',
+			detail: reason,
+		})
+		expect(
+			placeholderIssue({
+				issueKind: 'placeholder',
+				invalidImage: true,
+				reason,
+			}),
+		).toEqual({
+			message: '图片服务未接受这张图，请检查图像内容和格式。',
+			hint: '已使用占位，仍可继续游玩。',
+			detail: reason,
+		})
 	})
 
 	it('interpolates issue counts for placeholder and matting copy', () => {

@@ -435,6 +435,78 @@ test('C21–C24、R610/613、S38–40、S42：同类失败、六种处理、真�
 	})
 })
 
+test('正式插图 502 · 未收到图时只允许重画选中的这一张', async () => {
+	await onStudio(
+		test.info(),
+		async (page, { workId }) => {
+			const server = await pictureServer(page)
+			try {
+				server.requiredCG = true
+				server.illustrationError = 502
+				await callCreator(page, 'workflow.applyPreset', {
+					workId,
+					preset: 'full_auto',
+				})
+				await callCreator(page, 'crew.start', { workId, autoStart: true })
+				const notice = page.getByTestId('studio-unknown')
+				await expect(notice).toContainText('未收到 1 张图，服务商可能已计费', {
+					timeout: 85000,
+				})
+				const pending = (
+					await callCreator(page, 'crew.items', { workId, status: 'open' })
+				).items.find(
+					(item) =>
+						item.target.id === 'cg-ch0002-dawn' &&
+						item.sourceKind === 'asset_failure',
+				)
+				if (!pending?.imageDeliveryUnknown)
+					throw new Error('未绑定到原插图请求')
+				const { requestKey, executionId } = pending.imageDeliveryUnknown
+				const request = () =>
+					callCreator(page, 'crew.item', { workId, itemId: requestKey })
+				expect(await request()).toMatchObject({
+					status: 'open',
+					target: { id: executionId },
+				})
+				await page
+					.getByRole('button', { name: '素材出错', exact: true })
+					.click()
+				await expect(page.getByTestId('resolution')).toContainText(
+					'未收到图片，服务商可能已计费。重画可能重复计费。',
+				)
+				const actions = page.getByTestId('error-actions')
+				await expect(
+					actions.getByRole('button', {
+						name: /原样重试|换说法重试|改画面再画/,
+					}),
+				).toHaveCount(0)
+				expect(server.illustrationRequests).toBe(1)
+				server.illustrationError = undefined
+				await actions.getByRole('button', { name: '允许重画这张' }).click()
+				await expect.poll(async () => (await request()).status).toBe('resolved')
+				await expect
+					.poll(
+						async () =>
+							(
+								await callCreator(page, 'bibleAssets.get', {
+									workId,
+									assetId: pending.target.id,
+								})
+							).asset?.status,
+						{ timeout: 50000 },
+					)
+					.toBe('drawn')
+				expect(server.illustrationRequests).toBe(2)
+				await expect(notice).toHaveCount(0)
+			} finally {
+				await server.close()
+			}
+		},
+		undefined,
+		'未收到的晨光',
+	)
+})
+
 test('35b · 必需插图出错并跳过后，缺件仍阻止发布', async () => {
 	test.setTimeout(180000)
 	await onStudio(
@@ -446,6 +518,7 @@ test('35b · 必需插图出错并跳过后，缺件仍阻止发布', async () =
 				page.getByRole('button', { name, exact: true })
 			try {
 				server.requiredCG = true
+				server.illustrationError = 400
 				const assetId = 'cg-ch0002-dawn'
 				await callCreator(page, 'workflow.applyPreset', {
 					workId,
@@ -526,6 +599,7 @@ test('35b · 回看造型提交真实派生范围重画，产出派生表情候�
 		test.info(),
 		async (page, { workId }) => {
 			const server = await pictureServer(page)
+			server.smileChapter = 'ch0001'
 			page.setDefaultTimeout(30000)
 			page.on('console', (m) => {
 				if (m.type() === 'error') console.log(m.text().slice(0, 230))
@@ -681,6 +755,7 @@ test('35b · 采用出错立绘候选，过期筛选只续画派生表情', asyn
 		test.info(),
 		async (page, { workId }) => {
 			const server = await pictureServer(page)
+			server.smileChapter = 'ch0001'
 			page.setDefaultTimeout(12000)
 			page.on('console', (m) => {
 				if (m.type() === 'error') console.log(m.text().slice(0, 230))

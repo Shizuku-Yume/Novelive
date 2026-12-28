@@ -20,7 +20,7 @@ export interface KpiGridProps<Id extends string = string> {
 	testId?: string
 }
 
-/** 指标格：KPI 卡网格（用量页五格：调用 / 输入 / 输出 / 缓存读取 / 图片）。 */
+/** 指标格：KPI 卡网格。 */
 export function KpiGrid<Id extends string>({
 	items,
 	selection,

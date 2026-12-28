@@ -6,7 +6,7 @@ import {
 	resolveInheritedBible,
 	workAssetLabel,
 } from '../../domain'
-import { getAssetCandidate } from '../../domain/assets'
+import { getAssetCandidate, isFlagged } from '../../domain/assets'
 import { currentGate, gateParts, readGate } from '../../domain/gates'
 import { illustrationFiles } from '../../domain/illustrations'
 import { readItem } from '../../domain/items'
@@ -238,6 +238,16 @@ export const canvasHandlerModule: CapabilityHandlerModule<CrewHandlerContext> =
 							const stored = getAssetCandidate(project, candidate.candidateId)
 							if (stored?.state !== 'pending') continue
 							candidate.note = stored.inspectionSummary ?? undefined
+							if (
+								p.inspection !== 'skipped' &&
+								(p.kind === 'outfit' || p.kind === 'style')
+							) {
+								candidate.inspection = !stored.inspectionSummary
+									? 'pending'
+									: isFlagged(stored)
+										? 'failed'
+										: 'passed'
+							}
 							candidate.cachePath = await ctx.copyProjectImageToCache(
 								project,
 								stored.filePath,

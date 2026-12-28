@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { cacheResponse } from '../../packages/creator/src/host-runtime/cache'
+import {
+	cacheResponse,
+	noveliveResourceResponse,
+} from '../../packages/creator/src/host-runtime/cache'
 
 let directory: string
 let root: string
@@ -26,6 +29,29 @@ test('serves a real cache entry inside the root', async () => {
 	const response = await cacheResponse(root, url('inside.png'))
 	expect(response.status).toBe(200)
 	expect(await response.text()).toBe('inside-bytes')
+})
+
+test('streams byte ranges only for hashed player music, never attachments', async () => {
+	const name = `${'b'.repeat(64)}.ogg`
+	await mkdir(join(root, 'player'))
+	await mkdir(join(root, 'attachments'))
+	for (const directory of ['player', 'attachments', ''])
+		await writeFile(join(root, directory, name), '0123456789')
+	const request = (path: string, range?: string) =>
+		noveliveResourceResponse(
+			{ cacheRoot: root, resolveProjectDir: async () => root, range },
+			path,
+		)
+	const path = url(`player/${name}`)
+	const response = await request(path, 'bytes=2-5')
+	expect(response.status).toBe(206)
+	expect(response.headers.get('content-type')).toBe('audio/ogg')
+	expect(response.headers.get('content-range')).toBe('bytes 2-5/10')
+	expect(await response.text()).toBe('2345')
+	expect(await (await request(path, 'bytes=-3')).text()).toBe('789')
+	expect((await request(path, 'bytes=10-')).status).toBe(416)
+	expect((await request(url(name))).status).toBe(404)
+	expect((await request(`novelive://attachment/work/${name}`)).status).toBe(404)
 })
 
 test('answers 403 for a symlink that escapes the cache root', async () => {

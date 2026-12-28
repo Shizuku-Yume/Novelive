@@ -148,7 +148,7 @@ describe('longform payloads', () => {
 		).toBe(true)
 	})
 
-	test('usage records count every request without monetary or cache write fields', () => {
+	test('usage records distinguish cache writes from unavailable data without monetary fields', () => {
 		const usage = compile(productionUsageSchema)
 		const text = {
 			link,
@@ -165,6 +165,8 @@ describe('longform payloads', () => {
 			inputTokens: 100,
 			outputTokens: 30,
 			cacheReadTokens: 60,
+			cacheWriteTokens: 20,
+			origin: 'production',
 			imageCount: 0,
 		}
 		const image = {
@@ -177,12 +179,16 @@ describe('longform payloads', () => {
 			imageCount: 2,
 		}
 		expect(usage.check(text)).toBe(true)
+		expect(usage.check({ ...text, cacheWriteTokens: null, origin: null })).toBe(
+			true,
+		)
 		expect(usage.check(image)).toBe(true)
 		for (const extra of [
 			{ costUsd: 0.025 },
 			{ costUsd: -1 },
 			{ costUsd: null },
-			{ cacheWriteTokens: 1 },
+			{ cacheWriteTokens: -1 },
+			{ origin: 'guess' },
 			{ inputTokens: 0.5 },
 			{ imageCount: -1 },
 			{ requestKey: '' },

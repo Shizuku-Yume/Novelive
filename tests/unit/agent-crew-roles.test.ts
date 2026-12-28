@@ -1272,6 +1272,115 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			).toBe(true)
 		})
 
+		it('按章查人物知情、关系和依据；匹配前先剔除未来字段和卷末摘要', async () => {
+			const { project } = await makeTempProject('bible-by-chapter')
+			const s = createRoleSession(project, 'archivist', 'volume', VOLUME_ID)
+			const box = makeToolbox({
+				project,
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				role: 'archivist',
+				sessionId: s.sessionId,
+			})
+			const write = async (
+				collection: string,
+				entry: Record<string, unknown>,
+			) => {
+				const r = await box.exec('bible_write', 'set-' + entry.id, {
+					collection,
+					entry,
+				})
+				expect(r.isError, JSON.stringify(r.content)).not.toBe(true)
+			}
+			await write('character', {
+				id: 'ning',
+				name: '阿宁',
+				firstSeenChapter: CHAPTER_1,
+				knows: [
+					{ chapterId: CHAPTER_1, fact: '藏在茶罐' },
+					{ chapterId: CHAPTER_2, fact: '井底的秘密' },
+				],
+				costumes: [
+					{
+						id: 'cape',
+						name: '红斗篷',
+						description: '红斗篷',
+						fromChapter: CHAPTER_2,
+					},
+				],
+				evidence: [
+					{ chapterId: CHAPTER_1, paragraphId: 'p0001' },
+					{ chapterId: CHAPTER_2, paragraphId: 'p0002' },
+				],
+			})
+			await write('character', {
+				id: 'han',
+				name: '韩先生',
+				firstSeenChapter: CHAPTER_1,
+			})
+			await write('relation', {
+				id: 'ferry',
+				from: 'ning',
+				to: 'han',
+				description: '雇主',
+				changes: [
+					{ chapterId: CHAPTER_2, field: 'description', value: '旧师徒' },
+				],
+			})
+			await write('foreshadowing', {
+				id: 'key',
+				description: '钥匙',
+				plantedChapter: CHAPTER_1,
+				resolvedChapter: CHAPTER_2,
+			})
+			await write('outline', {
+				overview: '大结局',
+				summary: '井底的秘密',
+				chapters: [
+					{ chapterId: CHAPTER_1, progress: '初遇' },
+					{ chapterId: CHAPTER_2, progress: '真相' },
+				],
+			})
+			const throughChapterId = CHAPTER_1
+			const read = (collection: string, id?: string) =>
+				box.exec('bible_read', 'bounded-' + collection, {
+					collection,
+					throughChapterId,
+					...(id ? { id } : {}),
+				})
+			const early = await read('character', '阿宁')
+			expect(JSON.stringify(early.content)).toContain('藏在茶罐')
+			expect(JSON.stringify(early.content)).toContain('p0001')
+			const rel = await box.exec('bible_search', 'by-name', {
+				query: '阿宁',
+				collections: ['relation'],
+				throughChapterId,
+			})
+			expect(JSON.stringify(rel.content)).toContain('雇主')
+			const plot = await read('outline')
+			expect(JSON.stringify(plot.content)).toContain('初遇')
+			const crumb = await read('foreshadowing', 'key')
+			expect(JSON.stringify(crumb.content)).toContain('钥匙')
+			expect(JSON.stringify([early, rel, plot, crumb])).not.toMatch(
+				/真相|大结局|井底|p0002|旧师徒|红斗篷|resolvedChapter/u,
+			)
+			const find = (chapter: string) =>
+				box.exec('bible_search', 'fact-' + chapter, {
+					query: '井底',
+					throughChapterId: chapter,
+				})
+			expect((await find(throughChapterId)).details).toMatchObject({
+				totalMatches: 0,
+			})
+			expect(JSON.stringify((await find(CHAPTER_2)).content)).toContain(
+				'井底的秘密',
+			)
+			expect((await find(CHAPTER_2)).details).toMatchObject({
+				hits: [{ id: 'ning' }],
+			})
+			expect((await find('missing')).isError).toBe(true)
+		})
+
 		it('accepts Chinese entry ids and character names, and keeps them stable across writes', async () => {
 			const { project } = await makeTempProject('archivist-chinese-ids')
 			const session = createRoleSession(
@@ -1316,6 +1425,67 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				.tool('bible_read')
 				.execute('r', { collection: 'character', id: '林晚' })
 			expect(read.details).toMatchObject({ ok: true, returnedCount: 1 })
+		})
+
+		it('keeps a change note out of the volume digest and lets the archivist fill only the missing summary', async () => {
+			const { project } = await makeTempProject('outline-gap')
+			const session = createRoleSession(
+				project,
+				'archivist',
+				'volume',
+				VOLUME_ID,
+			)
+			const box = makeToolbox({
+				project,
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				sessionId: session.sessionId,
+				role: 'archivist',
+			})
+			const entry = {
+				overview: '师徒启航',
+				chapters: [
+					{ chapterId: CHAPTER_1, progress: '师徒初遇' },
+					{ chapterId: CHAPTER_2, progress: '从星港启航' },
+				],
+			}
+			for (const id of ['initial', 'retry']) {
+				const result = await box.exec('bible_write', id, {
+					collection: 'outline',
+					entry,
+					summary: '更新大纲',
+				})
+				expect(result.content).toContainEqual({
+					type: 'text',
+					text: expect.stringContaining('entry.summary'),
+				})
+			}
+			const read = await box.exec('bible_read', 'read-gap', {
+				collection: 'outline',
+			})
+			expect(read.content).toContainEqual({
+				type: 'text',
+				text: expect.stringContaining('分卷摘要尚未保存'),
+			})
+			expect(
+				await project.readOptional(projectFiles.digest(VOLUME_ID)),
+			).toBeUndefined()
+			const before = await project.read(projectFiles.skeleton(VOLUME_ID))
+			const summary = '师徒二人从星港启航。'
+			const saved = await box.exec('bible_write', 'digest', {
+				collection: 'outline',
+				entry: { summary },
+			})
+			expect(saved.content).toContainEqual({
+				type: 'text',
+				text: expect.stringContaining('已保存分卷大纲'),
+			})
+			expect(await project.read(projectFiles.digest(VOLUME_ID))).toMatchObject({
+				summary,
+			})
+			expect(await project.read(projectFiles.skeleton(VOLUME_ID))).toEqual(
+				before,
+			)
 		})
 
 		it('guides the archivist from a malformed timeline write through an identical retry to completion', async () => {
@@ -1506,13 +1676,13 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				workId: WORK_ID,
 			}
 			const target = projectFiles.character(scope, 'late_entry')
-			const writeFile = project.writeFile.bind(project)
-			vi.spyOn(project, 'writeFile').mockImplementation(
-				async (path, value, signal) => {
-					if (path === target.path) controller.abort()
-					await writeFile(path, value, signal)
-				},
-			)
+			project.database.function('abort_bible_write', () => {
+				controller.abort()
+				return null
+			})
+			project.database.exec(`CREATE TEMP TRIGGER stop_bible_write
+				AFTER INSERT ON bible_object WHEN NEW.object_id='late_entry'
+				BEGIN SELECT abort_bible_write(); END`)
 
 			const result = await box.exec(
 				'bible_write',
@@ -1524,6 +1694,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				controller.signal,
 			)
 
+			expect(controller.signal.aborted).toBe(true)
 			expect(result.isError).toBe(true)
 			expect(await project.readOptional(target)).toBeUndefined()
 			expect(
@@ -2065,6 +2236,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const badIdDirect = await directorBox.exec('art_direct', 'ad_bad', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [
 					{
 						sceneId: '00000001',
@@ -2084,6 +2256,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const directRes = await directorBox.exec('art_direct', 'ad1', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [
 					{
 						sceneId: '00000001',
@@ -2182,6 +2355,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 
 			const moved = await directorBox.exec('art_direct', 'ad_move', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [
 					{
 						sceneId: '00000001',
@@ -2219,6 +2393,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			const original = await readFile(join(project.root, artScene), 'utf8')
 			const invalidHide = await directorBox.exec('art_direct', 'ad_hide', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [
 					{
 						sceneId: '00000001',
@@ -2241,6 +2416,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			)
 			const replaceRes = await directorBox.exec('art_direct', 'ad_replace', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [
 					{
 						sceneId: '00000001',
@@ -2309,6 +2485,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			// replaceScene + directives: [] 应能真正清空舞台调度。
 			const clearRes = await directorBox.exec('art_direct', 'ad_clear', {
 				chapterId: CHAPTER_1,
+				summary: '星港以晨雾开场，突出林晚出发时的表情。',
 				scenes: [{ sceneId: '00000001', replaceScene: true, directives: [] }],
 			})
 			expect(clearRes.isError).toBeFalsy()
@@ -2328,6 +2505,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				(
 					await writerBox.exec('art_direct', 'ad_deny', {
 						chapterId: CHAPTER_1,
+						summary: '星港以晨雾开场，突出林晚出发时的表情。',
 						scenes: [{ sceneId: '00000001', directives: [] }],
 					})
 				).isError,
@@ -2779,6 +2957,38 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 			).toBe(true)
 		})
 
+		it('workflow tools: retired canvas finalization cannot revise the work or record a successful action', async () => {
+			const { project } = await makeTempProject('workflow-retired-dispatch')
+			project.store.updateWorkStatus(WORK_ID, 'idle')
+			const { sessionId } = createRoleSession(
+				project,
+				'producer',
+				'work',
+				WORK_ID,
+			)
+			const producer = makeToolbox({
+				project,
+				workId: WORK_ID,
+				volumeId: VOLUME_ID,
+				sessionId,
+				role: 'producer',
+			})
+			const before = project.store.getWork(WORK_ID)
+			const proposals = project.store.listProposals(WORK_ID)
+			const entries = project.store.listSessionEntries(sessionId)
+			await expect(
+				producer.exec('workflow_dispatch', 'retired', {
+					actionKind: 'finalize_canvas',
+					targetKind: 'work',
+					targetId: WORK_ID,
+					reason: '完成当前画布的定稿',
+				}),
+			).rejects.toThrow(/不支持/)
+			expect(project.store.getWork(WORK_ID)).toEqual(before)
+			expect(project.store.listProposals(WORK_ID)).toEqual(proposals)
+			expect(project.store.listSessionEntries(sessionId)).toEqual(entries)
+		})
+
 		it('workflow tools: read/update plan presets & chapter overrides, update work.json settings, control hooks, high-cost confirm proposal, and producer boundary', async () => {
 			const { project } = await makeTempProject('workflow-tools')
 			const producerSession = createRoleSession(
@@ -2986,13 +3196,25 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				text: '对白尽量短促有力。',
 			})
 			expect(addOwn.isError).toBeFalsy()
-			const ruleId = getDetails<{ ruleId: string }>(addOwn).ruleId
+			const proposed = getDetails<{ proposalId: string }>(addOwn)
+			expect(project.store.getProposal(proposed.proposalId)?.status).toBe(
+				'pending',
+			)
+			expect(project.store.listRoleRules(WORK_ID)).toEqual([])
+			const { ruleId } = project.store.addRoleRule({
+				workId: WORK_ID,
+				role: 'writer',
+				text: '保留专用称呼。',
+			})
 			const toggleOwn = await writerBox.exec('rules_write', 'ru2', {
 				action: 'toggle',
 				ruleId,
 				enabled: false,
 			})
 			expect(toggleOwn.isError).toBeFalsy()
+			expect(project.store.listRoleRules(WORK_ID)).toMatchObject([
+				{ ruleId, enabled: true },
+			])
 
 			expect(
 				(
@@ -3527,6 +3749,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				text_replace: { find: '凛', replace: '铃' },
 				art_direct: {
 					chapterId: CHAPTER_1,
+					summary: '星港以晨雾开场，突出林晚出发时的表情。',
 					scenes: [{ sceneId: '00000001', directives: [] }],
 				},
 				art_paint: {
@@ -3565,6 +3788,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					targetId: CHAPTER_1,
 					reason: '重做章节',
 				},
+				craft_read: { topic: 'foreshadowing' },
 				rules_list: {},
 				rules_write: {
 					action: 'add',
@@ -3749,6 +3973,7 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 				},
 				art_direct: {
 					chapterId: CHAPTER_1,
+					summary: '星港以晨雾开场，突出林晚出发时的表情。',
 					scenes: [
 						{
 							sceneId: '00000001',
@@ -3829,17 +4054,21 @@ describe('agent-crew roles, tools, wiring, and safety audit', () => {
 					summary: '等待确认重做第一章',
 					fields: [{ label: '目标', value: CHAPTER_1 }],
 				},
+				craft_read: {
+					title: '推理伏笔',
+					method: '留下可见线索。',
+					example: '钟比船笛早响。',
+					check: '真相揭晓前有依据吗？',
+				},
 				rules_list: {
 					rules: [],
 				},
-				rules_write: {
-					action: 'add',
-					ruleId: 'r1',
-					targetRole: 'writer',
-					summaryText: '保持简短对白',
-					proposalId: 'prop-8',
-					enabled: true,
-				},
+				rules_write: (
+					await requirePresent(
+						tools.find((t) => t.name === 'rules_write'),
+						'规则建议',
+					).execute('rules-audit', sampleArgsByTool.rules_write)
+				).details,
 				writer_config_read: {
 					config: { style: '简洁', constraints: '', replacements: [] },
 				},

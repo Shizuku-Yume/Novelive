@@ -11,9 +11,14 @@ import {
 import { ExecutionStore } from '../execution'
 import { decisionRefFor, finishItem, upsertItem } from '../items'
 import { type DomainProject, DomainProjectError } from '../project'
-import { initialOutfits } from './visual'
+import { initialOutfits, outfitPrimaryIds } from './visual'
 
-export { initialOutfits, outfitOwner, retainOutfitCandidate } from './visual'
+export {
+	initialOutfits,
+	outfitOwner,
+	outfitPrimaryIds,
+	retainOutfitCandidate,
+} from './visual'
 
 export type Gate = {
 	gateId: string
@@ -508,7 +513,15 @@ export function commitGatePart(
 			.run(JSON.stringify(result), gate.gateId, ref.partId ?? null)
 	}
 	if (ref.decisionKind === 'choose_outfit') {
-		for (const id of ref.orderedCandidateIds ?? []) {
+		const ids = ref.orderedCandidateIds ?? []
+		const chosen =
+			adoptedRef &&
+			ids.find((id) => getAssetCandidate(project, id)?.state === 'adopted')
+		const primary =
+			chosen &&
+			(outfitPrimaryIds(project, gate.workId, ref.target.id).get(chosen) ??
+				chosen)
+		for (const id of ids) {
 			const row = project.database
 				.prepare(
 					"SELECT attempt_id FROM asset_attempt WHERE work_id=? AND asset_id=? AND candidate_id=? AND usage='choose_outfit' AND status='candidate'",
@@ -516,7 +529,7 @@ export function commitGatePart(
 				.get(gate.workId, ref.target.id, id)
 			if (!row) continue
 			const attempt = getAttempt(project, gate.workId, String(row.attempt_id))
-			if (adoptedRef && getAssetCandidate(project, id)?.state === 'adopted')
+			if (adoptedRef && id === primary)
 				completeAttempt(project, attempt, adoptedRef)
 			else transition(project, attempt, 'superseded')
 		}

@@ -1,3 +1,4 @@
+import { isAudioAction } from './audio'
 import type { Diagnostic, Scene, ScriptLine } from './schema'
 
 type IdSource = (bytes: 2 | 4) => string
@@ -90,9 +91,13 @@ export function assignScriptIds(
 				),
 			)
 			for (const lineId of explicit) taken.add(lineId)
-			const lines = scene.lines.map((line, j) => {
+			// Opening sound choices do not shift the sentence positions used by saves.
+			let previousIndex = 0
+			const lines = scene.lines.map((line) => {
+				if (isAudioAction(line)) return line
+				let old = prior?.lines[previousIndex++]
+				while (old && isAudioAction(old)) old = prior?.lines[previousIndex++]
 				if (line.type === 'action' || line.id) return line
-				const old = prior?.lines[j]
 				const oldId =
 					old &&
 					old.type !== 'action' &&

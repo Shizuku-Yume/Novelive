@@ -136,15 +136,15 @@ export function Composer({
 					className={styles.extras}
 					viewportClassName={styles.extrasContent}
 				>
-					{contextItems && contextItems.length > 0 ? (
-						<ContextChips items={contextItems} onRemove={onRemoveContext} />
-					) : null}
 					{attachments && attachments.length > 0 ? (
 						<AttachmentStrip
 							items={attachments}
 							onRemove={onRemoveAttachment}
 							onPreview={onPreviewAttachment}
 						/>
+					) : null}
+					{contextItems && contextItems.length > 0 ? (
+						<ContextChips items={contextItems} onRemove={onRemoveContext} />
 					) : null}
 				</ScrollArea>
 			) : null}

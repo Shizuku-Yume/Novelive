@@ -194,6 +194,8 @@ export const editorCommands = {
 			chapter: chapterSnapshot,
 			registry: assetRegistrySchema,
 			speakerNames: map(str()),
+			music: opt(map(str())),
+			musicTitles: opt(map(str())),
 			settings: workSettingsSchema,
 			settingsRevision: revisionSchema,
 		}),

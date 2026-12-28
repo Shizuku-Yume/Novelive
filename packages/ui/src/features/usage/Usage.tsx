@@ -4,8 +4,9 @@ import {
 	SlidersHorizontal,
 	X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import {
 	formatUnreadableProjectReason,
 	humanizeError,
@@ -17,6 +18,7 @@ import {
 	CREW_ROLE_IDS,
 	CREW_ROLE_META,
 	DataTable,
+	Drawer,
 	EmptyState,
 	ErrorNotice,
 	IconButton,
@@ -37,6 +39,7 @@ import {
 	type Report,
 	report,
 } from './api'
+import { BookUsage } from './BookUsage'
 import s from './Usage.module.css'
 
 function Label() {
@@ -65,30 +68,35 @@ function midnight(day: string, after = false) {
 	return date.getTime()
 }
 type GroupBy = NonNullable<Filter['groupBy']>
-type Metric = Exclude<keyof Report['totals'], 'unreportedRequestCount'>
+type Metric = Exclude<
+	keyof Report['totals'],
+	| 'unreportedRequestCount'
+	| 'missingCacheWriteRequestCount'
+	| 'totalInputTokens'
+>
 
 function metricValue(counts: Report['totals'], metric: Metric) {
-	return metric === 'inputTokens'
-		? counts.inputTokens + counts.cacheReadTokens
-		: counts[metric]
+	return metric === 'inputTokens' ? counts.totalInputTokens : counts[metric]
 }
 
 type Point = {
 	value: number
 	requestCount: number
 	unreportedRequestCount?: number
+	missingCacheWriteRequestCount?: number
 }
 
 /** 这组请求全都没有返回 Token 数，不能当作 0。 */
-function unreported(
-	counts: Pick<Point, 'requestCount' | 'unreportedRequestCount'>,
-	metric: Metric,
-) {
+function unreported(counts: Omit<Point, 'value'>, metric: Metric) {
 	return (
 		metric !== 'requestCount' &&
 		metric !== 'imageCount' &&
-		Boolean(counts.unreportedRequestCount) &&
-		counts.unreportedRequestCount === counts.requestCount
+		counts.requestCount > 0 &&
+		(counts.unreportedRequestCount ?? 0) +
+			(metric === 'cacheWriteTokens'
+				? (counts.missingCacheWriteRequestCount ?? 0)
+				: 0) ===
+			counts.requestCount
 	)
 }
 
@@ -102,8 +110,18 @@ function Usage({ go }: { go: (path: string) => void }) {
 	const [groupBy, group] = useState<GroupBy>('work')
 	const [metric, setMetric] = useState<Metric>('requestCount')
 	const [filters, show] = useState(false)
-	const [workId, work] = useState('')
+	const [params, setParams] = useSearchParams()
+	const workId = params.get('workId') ?? ''
+	const work = (id: string) =>
+		setParams(id ? { workId: id } : {}, { replace: true })
 	const [model, pick] = useState('')
+	const [detail, setDetail] = useState<Group>()
+	const ranges = [
+		{ value: '7', label: t('近 7 天') },
+		{ value: '14', label: t('近 14 天') },
+		{ value: '30', label: t('近 30 天') },
+		{ value: 'custom', label: t('自定义') },
+	] as const
 	const custom = range === 'custom'
 	const since = midnight(custom ? start : dateKey(1 - Number(range)))
 	const until = midnight(custom ? end : dateKey(0), true)
@@ -124,6 +142,7 @@ function Usage({ go }: { go: (path: string) => void }) {
 	)
 	const { data: result } = data
 	const works = index.data?.works ?? []
+	const selected = works.find((entry) => entry.workId === workId)
 	const ids =
 		groupBy === 'chapter'
 			? Array.from(
@@ -159,11 +178,22 @@ function Usage({ go }: { go: (path: string) => void }) {
 		chapter: t('章节'),
 		model: t('模型'),
 		role: t('职务'),
+		origin: t('来源'),
+	}
+	const origins: Record<string, string> = {
+		production: t('作品制作'),
+		chat: t('对话'),
+		bulletin: t('制片主动播报'),
+		story: t('故事互动'),
+		style: t('画风库'),
+		editor: t('手动编辑'),
+		sample: t('编剧试写'),
 	}
 	const metrics = {
 		requestCount: t('调用次数'),
 		inputTokens: t('总输入 Token'),
 		cacheReadTokens: t('其中缓存读取'),
+		cacheWriteTokens: t('其中缓存写入'),
 		outputTokens: t('输出 Token'),
 		imageCount: t('图片'),
 	}
@@ -179,7 +209,7 @@ function Usage({ go }: { go: (path: string) => void }) {
 		unreported(counts, id) ? -1 : metricValue(counts, id)
 	const totalInput = result && metricValue(result.totals, 'inputTokens')
 	const cacheShare =
-		result && totalInput
+		result && totalInput && !result.totals.missingCacheWriteRequestCount
 			? (result.totals.cacheReadTokens / totalInput).toLocaleString(
 					i18n.language,
 					{
@@ -197,6 +227,8 @@ function Usage({ go }: { go: (path: string) => void }) {
 	const title = (id?: string | null) =>
 		works.find((w) => w.workId === id)?.title ?? t('独立请求')
 	function label(g: Group) {
+		if (groupBy === 'origin')
+			return g.groupKey ? origins[g.groupKey] : t('来源未记录')
 		if (groupBy === 'work') return title(g.groupKey)
 		if (groupBy === 'model') return g.groupKey ?? t('未指定')
 		if (groupBy === 'role') {
@@ -242,6 +274,10 @@ function Usage({ go }: { go: (path: string) => void }) {
 			const point = series.points[i]
 			point.value += metricValue(bucket, metric)
 			point.requestCount += bucket.requestCount
+			if (bucket.missingCacheWriteRequestCount)
+				point.missingCacheWriteRequestCount =
+					(point.missingCacheWriteRequestCount ?? 0) +
+					bucket.missingCacheWriteRequestCount
 			if (bucket.unreportedRequestCount)
 				point.unreportedRequestCount =
 					(point.unreportedRequestCount ?? 0) + bucket.unreportedRequestCount
@@ -250,22 +286,19 @@ function Usage({ go }: { go: (path: string) => void }) {
 	// 第六色同时表示合并的「其他」；表头排序不改变系列与用色的对应关系。
 	const colors = new Map(rows.map((row, i) => [row, Math.min(i + 1, 6)]))
 	const error = index.error ?? data.error ?? titles.error
+	function openGroup(row: Group) {
+		if (groupBy === 'work' && row.groupKey) {
+			work(row.groupKey)
+			group('chapter')
+		} else setDetail(row)
+	}
 	return (
 		<StandardPage
 			title={t('用量')}
 			testId="usage"
 			actions={
 				<>
-					<SegmentedTabs
-						value={range}
-						onChange={setRange}
-						items={[
-							{ value: '7', label: t('近 7 天') },
-							{ value: '14', label: t('近 14 天') },
-							{ value: '30', label: t('近 30 天') },
-							{ value: 'custom', label: t('自定义') },
-						]}
-					/>
+					<SegmentedTabs value={range} onChange={setRange} items={ranges} />
 					<IconButton
 						icon={SlidersHorizontal}
 						label={t('筛选用量')}
@@ -327,6 +360,9 @@ function Usage({ go }: { go: (path: string) => void }) {
 						/>
 					</div>
 				)}
+				{selected && (
+					<BookUsage workId={selected.workId} title={selected.title} />
+				)}
 				{error != null ? (
 					<ErrorNotice error={{ message: humanizeError(error).message }} />
 				) : !valid ? null : !result ? (
@@ -334,8 +370,23 @@ function Usage({ go }: { go: (path: string) => void }) {
 				) : (
 					<>
 						<div className={s.controls}>
+							{selected && (
+								<div className={s.tools}>
+									<h2>
+										{custom
+											? `${start} – ${end}`
+											: ranges.find((item) => item.value === range)?.label}
+									</h2>
+									{model && (
+										<span className={`${s.note} ${s.filterLabel}`}>
+											{model}
+										</span>
+									)}
+								</div>
+							)}
 							<KpiGrid
 								testId="usage-kpis"
+								className={s.metrics}
 								selection={{
 									label: t('图表指标'),
 									value: metric,
@@ -343,15 +394,28 @@ function Usage({ go }: { go: (path: string) => void }) {
 								}}
 								items={names.map((id) => ({
 									id,
-									label:
+									label: metrics[id],
+									value: countLabel(result.totals, id),
+									detail:
 										id === 'cacheReadTokens' && cacheShare
-											? `${metrics[id]} · ${cacheShare}`
-											: metrics[id],
-									value: unreported(result.totals, id)
-										? t('未报告')
-										: number.format(metricValue(result.totals, id)),
+											? t('占总输入 {{value}}', { value: cacheShare })
+											: id === 'inputTokens' && !unreported(result.totals, id)
+												? t('普通输入 {{value}}', {
+														value: number.format(result.totals.inputTokens),
+													})
+												: undefined,
 								}))}
 							/>
+							{result.totals.missingCacheWriteRequestCount && (
+								<StatusWord>
+									{t(
+										'有 {{count}} 次请求未记录缓存写入。总输入和缓存写入只统计已知部分。',
+										{
+											count: result.totals.missingCacheWriteRequestCount,
+										},
+									)}
+								</StatusWord>
+							)}
 							{result.totals.unreportedRequestCount && (
 								<StatusWord>
 									{t('有 {{count}} 次请求没有返回 Token 数。', {
@@ -413,11 +477,13 @@ function Usage({ go }: { go: (path: string) => void }) {
 										id,
 										label,
 										values: points.map(({ value }) => value),
-										valueLabels: result.totals.unreportedRequestCount
-											? points.map((point) =>
-													pointLabel(unreported(point, metric), point.value),
-												)
-											: undefined,
+										valueLabels:
+											result.totals.unreportedRequestCount ||
+											result.totals.missingCacheWriteRequestCount
+												? points.map((point) =>
+														pointLabel(unreported(point, metric), point.value),
+													)
+												: undefined,
 									}))}
 									kind="stacked-bar"
 									valueFormatter={number.format}
@@ -427,16 +493,7 @@ function Usage({ go }: { go: (path: string) => void }) {
 									testId="usage-detail"
 									getRowId={key}
 									rows={rows}
-									onRowClick={
-										groupBy === 'work'
-											? (g) => {
-													if (g.groupKey) {
-														work(g.groupKey)
-														group('chapter')
-													}
-												}
-											: undefined
-									}
+									onRowClick={openGroup}
 									columns={[
 										{
 											id: 'dimension',
@@ -449,13 +506,11 @@ function Usage({ go }: { go: (path: string) => void }) {
 														data-c={colors.get(row)}
 													/>
 													{label(row)}
-													{groupBy === 'work' && row.groupKey && (
-														<ChevronRight
-															aria-hidden="true"
-															size={14}
-															strokeWidth={1.8}
-														/>
-													)}
+													<ChevronRight
+														aria-hidden="true"
+														size={14}
+														strokeWidth={1.8}
+													/>
 												</span>
 											),
 											sortValue: label,
@@ -488,6 +543,22 @@ function Usage({ go }: { go: (path: string) => void }) {
 								}
 							/>
 						)}
+						<Drawer
+							open={!!detail}
+							testId="usage-requests"
+							title={t('请求明细')}
+							subtitle={detail && label(detail)}
+							onClose={() => setDetail(undefined)}
+						>
+							{detail && (
+								<Requests
+									records={result.records}
+									group={detail}
+									groupBy={groupBy}
+									origins={origins}
+								/>
+							)}
+						</Drawer>
 						{result.unreadableProjects.map((p) => (
 							<p className={s.note} key={p.projectId}>
 								{p.title ?? t('未命名工程')} ·{' '}
@@ -498,5 +569,134 @@ function Usage({ go }: { go: (path: string) => void }) {
 				)}
 			</div>
 		</StandardPage>
+	)
+}
+
+function Requests({
+	records,
+	group,
+	groupBy,
+	origins,
+}: {
+	records: Report['records']
+	group: Group
+	groupBy: GroupBy
+	origins: Record<string, string>
+}) {
+	const { t, i18n } = useTranslation('usage')
+	const [limit, setLimit] = useState(30)
+	const list = useRef<HTMLElement>(null)
+	useEffect(() => {
+		const trigger = document.activeElement
+		const dialog = list.current?.closest<HTMLElement>('[role="dialog"]')
+		function cycle(event: KeyboardEvent) {
+			if (event.key !== 'Tab' || !dialog) return
+			const controls = dialog.querySelectorAll<HTMLElement>(
+				'button:not(:disabled), [tabindex="0"]',
+			)
+			const first = controls[0]
+			const last = controls[controls.length - 1]
+			if (event.target === list.current) {
+				event.preventDefault()
+				const next = event.shiftKey ? first : last
+				next.focus()
+			} else if (event.target === (event.shiftKey ? first : last)) {
+				event.preventDefault()
+				const next = event.shiftKey ? last : first
+				next.focus()
+			}
+		}
+		dialog?.addEventListener('keydown', cycle)
+		list.current?.focus()
+		return () => {
+			dialog?.removeEventListener('keydown', cycle)
+			if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+		}
+	}, [])
+	const requests = useMemo(
+		() =>
+			records.filter(({ usage }) => {
+				if (groupBy === 'chapter')
+					return (
+						usage.link?.workId === group.workId &&
+						usage.chapterId === group.groupKey
+					)
+				if (groupBy === 'work') return !usage.link
+				return usage[groupBy] === group.groupKey
+			}),
+		[records, group, groupBy],
+	)
+	const date = new Intl.DateTimeFormat(i18n.language, {
+		dateStyle: 'short',
+		timeStyle: 'medium',
+	})
+	const number = new Intl.NumberFormat(i18n.language)
+	return (
+		<section
+			ref={list}
+			tabIndex={-1}
+			aria-label={t('请求明细')}
+			className={s.requests}
+		>
+			{requests.slice(0, limit).map(({ usage: u, id }) => (
+				<article key={JSON.stringify([u.link, id])} className={s.request}>
+					<div className={s.note}>
+						{date.format(u.at)} ·{' '}
+						{u.origin ? origins[u.origin] : t('来源未记录')} ·{' '}
+						{CREW_ROLE_META[u.role].label}
+					</div>
+					<strong>
+						{u.provider &&
+						u.connection &&
+						u.connection.indexOf(' / ') !== u.connection.lastIndexOf(' / ')
+							? u.connection
+							: u.provider || t('供应商未记录')}{' '}
+						· {u.model}
+					</strong>
+					{u.kind === 'image' && (
+						<div>
+							{t('图片')}{' '}
+							{u.unreported ? t('未报告') : number.format(u.imageCount)}
+						</div>
+					)}
+					{u.unreported && u.kind === 'text' && (
+						<StatusWord>{t('未报告')}</StatusWord>
+					)}
+					{!u.unreported &&
+					(u.kind === 'text' ||
+						u.inputTokens ||
+						u.outputTokens ||
+						u.cacheReadTokens ||
+						u.cacheWriteTokens) ? (
+						<>
+							<div>
+								{t('普通输入 {{value}}', {
+									value: number.format(u.inputTokens),
+								})}{' '}
+								· {t('输出 Token')} {number.format(u.outputTokens)}
+							</div>
+							<div className={s.note}>
+								{t('缓存读取')} {number.format(u.cacheReadTokens)} ·{' '}
+								{t('缓存写入')}{' '}
+								{u.cacheWriteTokens === null
+									? t('未报告')
+									: number.format(u.cacheWriteTokens)}
+							</div>
+						</>
+					) : null}
+				</article>
+			))}
+			{requests.length > limit && (
+				<Button
+					onClick={() => {
+						if (requests.length <= limit + 30)
+							list.current?.focus({ preventScroll: true })
+						setLimit(limit + 30)
+					}}
+				>
+					{t('加载更多')}
+				</Button>
+			)}
+		</section>
 	)
 }

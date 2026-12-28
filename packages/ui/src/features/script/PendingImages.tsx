@@ -1,19 +1,18 @@
 import { Check } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { humanizeError } from '../../format/errors'
 import {
 	Button,
 	type CandidateAspect,
 	CandidateCompare,
-	Checkbox,
 	ErrorNotice,
 	Pane,
 	ReadingColumn,
 	Skeleton,
-	TextInput,
 	WorkbenchPage,
 } from '../../kit'
+import { Nameplates } from '../share'
 import { call, type Position } from '../source'
 import {
 	assetUrl,
@@ -150,7 +149,6 @@ export function PendingView({
 	onBack,
 	onRewrite,
 	onResolveMark,
-	onProposeMark,
 	onDone,
 }: {
 	at: Position
@@ -163,20 +161,16 @@ export function PendingView({
 	onBack: () => void
 	onRewrite: (scene: Scene, pendingId: string) => void
 	onResolveMark: (suggestionId: string, decision: 'accept' | 'reject') => void
-	onProposeMark: (mark: { name: string; css: string; perChar: boolean }) => void
 	onDone: () => void
 }) {
 	const { t } = useTranslation('script')
+	const { markSuggestions } = editor.chapter
 	const { workId } = at
 	const [selected, setSelected] = useState<Record<string, string>>({})
 	const [revisions, setRevisions] = useState<Record<string, string>>({})
 	const [localBusy, setLocalBusy] = useState(false)
+	const [unifying, setUnifying] = useState(false)
 	const [localError, setLocalError] = useState<string>()
-	const [markName, setMarkName] = useState('')
-	const markNameId = useId()
-	const markCssId = useId()
-	const [markCss, setMarkCss] = useState('')
-	const [markPerChar, setMarkPerChar] = useState(false)
 
 	const imageGroups: { item: ImageGroup; label: string }[] = [
 		...groups.map((group) => ({
@@ -203,7 +197,7 @@ export function PendingView({
 		const id = selected[groupKey(item)]
 		return id ? [{ item, candidateId: id }] : []
 	})
-	const allBusy = busy || localBusy
+	const allBusy = busy || localBusy || unifying
 
 	function toggle(key: string, candidateId: string) {
 		setSelected((prev) => {
@@ -276,9 +270,7 @@ export function PendingView({
 	}
 
 	const empty =
-		!imageGroups.length &&
-		!rewrites.length &&
-		!editor.chapter.markSuggestions.length
+		!imageGroups.length && !rewrites.length && !markSuggestions.length
 
 	return (
 		<WorkbenchPage
@@ -307,6 +299,14 @@ export function PendingView({
 						{(error || localError) && (
 							<ErrorNotice error={{ message: error ?? localError ?? '' }} />
 						)}
+						<Nameplates
+							key={workId}
+							workId={workId}
+							busy={allBusy}
+							setBusy={setUnifying}
+							hasSelections={selectedEntries.length > 0}
+							onDone={onDone}
+						/>
 						{empty && (
 							<p className={s.muted}>
 								{t('暂无待选结果。从场次标题旁开始改写。')}
@@ -356,11 +356,11 @@ export function PendingView({
 								</div>
 							</section>
 						)}
-						{editor.chapter.markSuggestions.length > 0 && (
+						{markSuggestions.length > 0 && (
 							<section className={s.raisedCard}>
 								<h3>{t('标记提案')}</h3>
 								<div className={s.stack}>
-									{editor.chapter.markSuggestions.map((mark) => (
+									{markSuggestions.map((mark) => (
 										<div
 											key={mark.id}
 											className={s.tools}
@@ -390,59 +390,6 @@ export function PendingView({
 								</div>
 							</section>
 						)}
-						<section className={s.raisedCard} data-testid="propose-mark">
-							<h3>{t('新建标记提案')}</h3>
-							<div className={s.tools}>
-								<div className={s.inlineField}>
-									<label htmlFor={markNameId}>{t('标记名')}</label>
-									<TextInput
-										id={markNameId}
-										className={s.detailField}
-										value={markName}
-										onChange={setMarkName}
-										aria-label={t('标记名')}
-										placeholder={t('标记名')}
-									/>
-								</div>
-								<div className={s.inlineField}>
-									<label htmlFor={markCssId}>{t('标记样式')}</label>
-									<TextInput
-										id={markCssId}
-										className={s.detailField}
-										value={markCss}
-										onChange={setMarkCss}
-										aria-label={t('标记样式')}
-										placeholder={t('标记样式')}
-									/>
-								</div>
-								<Checkbox
-									checked={markPerChar}
-									onChange={setMarkPerChar}
-									label={t('逐字生效')}
-								/>
-								<Button
-									size="sm"
-									variant="secondary"
-									disabled={
-										allBusy ||
-										!/^[a-z][a-z0-9_-]*$/.test(markName.trim()) ||
-										!markCss.trim()
-									}
-									onClick={() => {
-										onProposeMark({
-											name: markName.trim(),
-											css: markCss.trim(),
-											perChar: markPerChar,
-										})
-										setMarkName('')
-										setMarkCss('')
-										setMarkPerChar(false)
-									}}
-								>
-									{t('提交标记提案')}
-								</Button>
-							</div>
-						</section>
 					</div>
 				</ReadingColumn>
 			</Pane>

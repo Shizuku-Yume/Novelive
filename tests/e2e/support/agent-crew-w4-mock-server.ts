@@ -232,7 +232,9 @@ function writeSseToolCalls(
 	res.end()
 }
 
-export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer> {
+export async function startW4OfflineModelServer(
+	staging: { requiredCG?: boolean; smileChapter?: 'ch0001' | 'ch0002' } = {},
+): Promise<W4OfflineModelServer> {
 	let callSeq = 0
 	let holdImages = false
 	let abortedCount = 0
@@ -716,11 +718,34 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 				}
 				if (toolResultCount === 1) {
 					const sceneMatch = toolMessages[0]?.match(/--- 场景 ([0-9a-f]{8})/)
-					// 第一句旁白之后才摆台：填第二句。
+					// 通常从第二句摆台；派生表情用例让爱丽丝在首句先微笑，再恢复常态。
 					const lineId =
 						[...(toolMessages[0]?.matchAll(/#([0-9a-f]{4})/g) ?? [])][1]?.[1] ??
 						''
 					const sceneId = sceneMatch?.[1] ?? '00000001'
+					const smile =
+						staging.smileChapter === chapterId
+							? [
+									{
+										atLineId: chapterId === 'ch0001' ? '' : lineId,
+										op: 'show',
+										asset: 'alice/casual/smile',
+										slot: 'center',
+									},
+								]
+							: []
+					const smileArt = smile.length
+						? [
+								{
+									id: 'alice/casual/smile',
+									kind: 'expression',
+									characterId: 'alice',
+									base: 'alice/casual/neutral',
+									name: '爱丽丝微笑表情差分',
+									description: '爱丽丝微笑表情差分',
+								},
+							]
+						: []
 					if (chapterId === 'ch0001') {
 						writeSseToolCalls(res, [
 							{
@@ -728,10 +753,12 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 								name: 'art_direct',
 								args: {
 									chapterId,
+									summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 									scenes: [
 										{
 											sceneId,
 											directives: [
+												...smile,
 												{
 													atLineId: lineId,
 													op: 'bg',
@@ -752,14 +779,7 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 													name: '爱丽丝雨夜提灯常服基准立绘',
 													description: '爱丽丝雨夜提灯常服基准立绘',
 												},
-												{
-													id: 'alice/casual/smile',
-													kind: 'expression',
-													characterId: 'alice',
-													base: 'alice/casual/neutral',
-													name: '爱丽丝微笑表情差分',
-													description: '爱丽丝微笑表情差分',
-												},
+												...smileArt,
 												{
 													id: 'corridor/day',
 													kind: 'location',
@@ -781,6 +801,7 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 							name: 'art_direct',
 							args: {
 								chapterId,
+								summary: '雨夜用远景交代环境，让人物的动作成为画面重点。',
 								scenes: [
 									{
 										sceneId,
@@ -790,11 +811,35 @@ export async function startW4OfflineModelServer(): Promise<W4OfflineModelServer>
 												op: 'bg',
 												asset: 'corridor/day',
 											},
+											...(smile.length
+												? smile
+												: [
+														{
+															atLineId: lineId,
+															op: 'show',
+															asset: 'alice/casual/neutral',
+															slot: 'center',
+														},
+													]),
+											...(staging.requiredCG
+												? [
+														{
+															atLineId: lineId,
+															op: 'cg',
+															asset: 'cg-ch0002-dawn',
+														},
+													]
+												: []),
 										],
+										...(staging.requiredCG && {
+											aftermath: [{ lineId, mode: 'end' }],
+										}),
 										newAssets: [
+											...smileArt,
 											{
 												id: 'cg-ch0002-dawn',
 												kind: 'cg',
+												characters: ['alice'],
 												name: '晨光庭院钟楼事件 CG',
 												description: '晨光庭院钟楼事件 CG',
 											},

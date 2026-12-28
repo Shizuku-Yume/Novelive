@@ -21,6 +21,7 @@ export {
 	totalUsage,
 	valid as validTokenCount,
 } from './spend-quote'
+export { TextReceipt, textCounters } from './text-receipt'
 export {
 	inheritUsageIdentity,
 	textUsageSlots,

@@ -76,6 +76,7 @@ function QueueRow({
 	const { t } = useTranslation('queue')
 	const [info, setInfo] = useState<CrewOverviewDto>()
 	const [chapters, showChapters] = useState(false)
+	const [approved, setApproved] = useState<string>()
 	const [error, setError] = useState<HumanizedError>()
 	const { workId, state, reason } = row
 	useEffect(() => {
@@ -110,11 +111,11 @@ function QueueRow({
 	const staleTarget =
 		selected &&
 		target.requestKey !== null &&
+		target.requestKey !== approved &&
 		!row.resumeRefs.some((ref) => ref.requestKey === target.requestKey)
 	const reviewKey = unknown.find(
-		({ requestKey, requestKind }) =>
-			requestKind === 'text' &&
-			(target.requestKey === null || target.requestKey === requestKey),
+		({ requestKey }) =>
+			target.requestKey === null || target.requestKey === requestKey,
 	)?.requestKey
 	const locateWork =
 		selected && !reviewKey ? { ref: target.work, tabIndex: -1 } : undefined
@@ -130,7 +131,9 @@ function QueueRow({
 	const stopped = state === 'paused' || row.manualStop
 	const failed = state === 'needs_attention' || state === 'waiting_confirm'
 	const status = stopped ? t('已停止') : label[state]
-	const reasonText = reason && t(display(reason))
+	const reasonText = row.issueKind
+		? humanizeError(row.issueKind).message
+		: reason && t(display(reason))
 	const rawDetail = unknown.length
 		? null
 		: [
@@ -190,32 +193,39 @@ function QueueRow({
 						<span className={styles.warn}>
 							{[
 								display(ref.requestLabel),
-								ref.requestDetail ?? (text ? t('回复中断') : t('没有拿到结果')),
+								text
+									? t('回复中断')
+									: humanizeError('image_delivery_unknown').message,
+								display(ref.requestDetail),
+								ref.manualImage
+									? t('允许后，请回原会话重新发起绘制。')
+									: !text && stopped && t('允许后，继续制作才会重画。'),
 							]
 								.filter(Boolean)
 								.join(' · ')}
 						</span>
-						{text && (
-							<Button
-								ref={
-									selected && reviewKey === requestKey
-										? target.button
-										: undefined
-								}
-								disabled={busy}
-								onClick={() =>
-									run(() =>
-										queueCommand('crew.request.retry', {
-											workId,
-											executionId,
-											requestKey,
-										}),
-									)
-								}
-							>
-								{t('继续这条回复')}
-							</Button>
-						)}
+						<Button
+							ref={
+								selected && reviewKey === requestKey ? target.button : undefined
+							}
+							disabled={busy}
+							onClick={() =>
+								run(async () => {
+									await queueCommand('crew.request.retry', {
+										workId,
+										executionId,
+										requestKey,
+									})
+									if (target.requestKey === requestKey) setApproved(requestKey)
+								})
+							}
+						>
+							{text
+								? t('继续这条回复')
+								: ref.manualImage || stopped
+									? t('允许重画这张')
+									: t('重新生成这张')}
+						</Button>
 					</div>
 				)
 			})}

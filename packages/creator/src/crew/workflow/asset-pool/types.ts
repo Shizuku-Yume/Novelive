@@ -77,6 +77,7 @@ export type AssetPoolPaintOutcome =
 			unsupported?: boolean
 			requestUncertain?: boolean
 			retryExhausted?: boolean
+			imagePause?: boolean
 			invalidImage?: boolean
 			contentPolicyRevisionRequired?: boolean
 			errorMessage?: string
@@ -117,6 +118,7 @@ export interface AssetPoolTaskResult {
 	versionId?: string
 	filePath?: string
 	lastFeedback?: string
+	imagePause?: boolean
 	baseAssetId?: string
 	contentPolicyRevisionRequired?: boolean
 	painterSessionId?: string
@@ -146,6 +148,7 @@ export type ImageEvent =
 			itemId: string
 	  }
 export interface AssetPoolRunOptions {
+	readImagePause?: () => Promise<string | undefined>
 	executionId?: string
 	planRevision?: (task: AssetPoolTask) => string
 	onImageEvent?: (event: ImageEvent) => void

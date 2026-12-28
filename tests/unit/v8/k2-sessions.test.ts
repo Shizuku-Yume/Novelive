@@ -4,7 +4,10 @@ import { join } from 'node:path'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { persistUiCard } from '../../../packages/creator/src/agent-runtime'
+import {
+	persistUiCard,
+	RoleSessionRuntime,
+} from '../../../packages/creator/src/agent-runtime'
 import { createCrewAppRuntime } from '../../../packages/creator/src/app'
 import type {
 	Command,
@@ -16,14 +19,20 @@ import type {
 import { findOrCreateAssetSessions } from '../../../packages/creator/src/crew/workflow/asset-pool/sessions'
 import { ExecutionStore } from '../../../packages/creator/src/domain/execution'
 import {
+	finishItem,
+	upsertItem,
+} from '../../../packages/creator/src/domain/items'
+import {
 	CREW_ROLES,
 	DomainProject,
 	listAttachments,
 } from '../../../packages/creator/src/domain/project'
+import { readBatch } from '../../../packages/creator/src/domain/rework'
 import { recordAnchorRedirect } from '../../../packages/creator/src/domain/sessions'
 import { createRegistry } from '../../../packages/creator/src/registry'
 import { createReplayFetch } from '../../../packages/creator/src/replay'
-import { kernelSse, textSse } from '../../fixtures/kernel-sse'
+import { bindDecision } from '../../fixtures/crew-decisions'
+import { kernelSse, kernelSseTurn, textSse } from '../../fixtures/kernel-sse'
 import {
 	scope,
 	series,
@@ -113,27 +122,70 @@ async function prepareProject(path: string, id = workId) {
 	return project
 }
 
+type Reply = number | 'report' | { name: string; args: unknown }[]
+const sceneId = '12345678'
+const sceneFile = projectFiles.scene({ ...chapter, volumeId }, sceneId)
+const original =
+	'scene 庭院\nsource p0001-p0001\n\n: 雨落下。 #aaaa\n: 邻句。 #bbbb\n'
+const selected = {
+	label: '庭院',
+	excerpt: '雨落下。',
+	startOffset: 0,
+	endOffset: 4,
+	target: { kind: 'sentence', id: 'aaaa', chapterId, sceneId, revision: 7 },
+}
+async function seedScene(project: DomainProject) {
+	await project.write(projectFiles.chapter({ ...chapter, volumeId }), {
+		formatVersion,
+		chapterId,
+		title: '庭院',
+		sceneIds: [sceneId],
+		paragraphIds: ['p0001'],
+		cg: [],
+	})
+	await project.writeFile(sceneFile, original)
+}
+const edit = (newLine: string, lineId = 'aaaa') => ({
+	name: 'edit_scene',
+	args: {
+		chapterId,
+		sceneId,
+		mode: 'replace_lines',
+		edits: [{ lineId, newLine }],
+	},
+})
+
 async function start(
 	mode: 'record' | 'strict',
-	statuses: (number | 'report')[],
-	holdFirst: boolean,
+	statuses: Reply[],
+	holdRequest: number,
 ) {
 	const project = await prepareProject(join(root, mode))
 	const other = await prepareProject(join(root, `${mode}-other`), workB)
 	const requests: string[] = []
+	let imageCalls = 0
 	const events: EventEnvelope['event'][] = []
 	const release = Promise.withResolvers<void>()
 	const entering = Promise.withResolvers<void>()
 	let idle = Promise.withResolvers<void>()
 	const observe = async (request: Request) => {
 		requests.push(await request.clone().text())
-		if (holdFirst && requests.length === 1) {
+		if (requests.length === holdRequest) {
 			entering.resolve()
 			await release.promise
 		}
 	}
 	const app = createCrewAppRuntime({
 		cacheDir: join(root, `${mode}-cache`),
+		toolContextFactory: (context) => ({
+			...context,
+			imageEngine: {
+				async renderImage() {
+					imageCalls++
+					throw new Error('本次对话不应出图')
+				},
+			},
+		}),
 		resolveProjectDir: async (id) => (id === workB ? other.root : project.root),
 		publishEvent: (envelope) => events.push(envelope.event),
 		resolveModel: async () => ({
@@ -160,6 +212,7 @@ async function start(
 				if (mode === 'strict') throw new Error('严格回放不应接触网络')
 				await observe(new Request(input, init))
 				const status = statuses[requests.length - 1] ?? 200
+				if (Array.isArray(status)) return kernelSseTurn('', status)
 				if (status === 'report')
 					return kernelSse('crew_sync_report', {
 						summary: '已核对庭院演出。',
@@ -193,6 +246,9 @@ async function start(
 		release,
 		entering,
 		settled: () => idle.promise,
+		get imageCalls() {
+			return imageCalls
+		},
 		async close() {
 			release.resolve()
 			await app.shutdown()
@@ -204,11 +260,11 @@ async function start(
 type Harness = Awaited<ReturnType<typeof start>>
 async function exercise(
 	perform: (app: Harness) => Promise<void>,
-	statuses: (number | 'report')[] = [],
-	holdFirst = false,
+	statuses: Reply[] = [],
+	holdRequest = 0,
 ) {
 	for (const mode of ['record', 'strict'] as const) {
-		const app = await start(mode, statuses, holdFirst)
+		const app = await start(mode, statuses, holdRequest)
 		try {
 			await perform(app)
 		} finally {
@@ -217,7 +273,1047 @@ async function exercise(
 	}
 }
 
+function deliverPreview(
+	project: DomainProject,
+	sessionId: string,
+	taskId: string,
+) {
+	const executions = new ExecutionStore(project)
+	executions.create({
+		workId,
+		sessionId,
+		executionId: taskId,
+		taskId,
+		inputRef: { chapterId, upstreamResultRefs: [] },
+	})
+	executions.start(taskId)
+	executions.deliver(taskId)
+}
+
 describe('K2 | 注册表、真实工程、会话运行时与模型严格回放', () => {
+	it('同章同输入的试写恢复后，侧栏和推送不再报错，历史仍能打开', async () => {
+		await exercise(async ({ project, call, settled }) => {
+			const writer = async () =>
+				(await call('crew.overview', { workId })).roles.find(
+					(row) => row.role === 'writer',
+				)
+			const preview = (id: string, status: 'error' | 'done', now: number) => {
+				const session = project.store.createSession({
+					workId,
+					role: 'writer',
+					anchorKind: 'chapter',
+					anchorId: `preview:${chapterId}:${id}`,
+					title: '编剧试写',
+					origin: 'user',
+					status,
+					progress: {
+						taskId: id,
+						semanticKey: 'same-input',
+						phase: status === 'done' ? 'preview' : 'preparing',
+					},
+					now,
+				})
+				if (status === 'done') deliverPreview(project, session.sessionId, id)
+				return session
+			}
+			const failed = preview('first', 'error', 1)
+			expect(await writer()).toMatchObject({
+				status: 'error',
+				activeSessionId: failed.sessionId,
+			})
+			const retry = preview('retry', 'done', 2)
+			expect(await writer()).toMatchObject({
+				status: 'idle',
+				activeSessionId: null,
+				activities: [{ sessionId: retry.sessionId, status: 'done' }],
+			})
+			const runtime = new RoleSessionRuntime({ project })
+			const updates: string[] = []
+			runtime.streamBus.subscribeSummary(({ roles }) =>
+				updates.push(roles.writer.status),
+			)
+			runtime.publishWorkRoleSummary(workId)
+			runtime.streamBus.flushNow()
+			runtime.streamBus.dispose()
+			expect(updates).toEqual(['idle'])
+			const history = await call('session.get', {
+				workId,
+				sessionId: failed.sessionId,
+			})
+			expect(history.session.status).toBe('error')
+			upsertItem(project, {
+				workId,
+				itemId: 'retry',
+				sourceKind: 'execution',
+				sourceId: 'first',
+				sessionId: failed.sessionId,
+				status: 'open',
+				priority: 1,
+				createdAt: 2,
+				blockingScope: 'task',
+				blockedIds: ['first'],
+				target: { kind: 'chapter', id: chapterId, revision: 7 },
+				ownerRoute: { workId, view: 'studio' },
+				reason: '需要核对',
+				impact: '',
+				actions: [],
+			})
+			expect((await writer())?.activeSessionId).toBe(failed.sessionId)
+			finishItem(project, workId, 'retry', 'resolved')
+			expect((await writer())?.status).toBe('idle')
+			await call('session.send', {
+				workId,
+				sessionId: retry.sessionId,
+				text: '说说这段的处理。',
+			})
+			await settled()
+			expect(project.store.getSession(retry.sessionId)?.status).toBe('done')
+			expect((await writer())?.status).toBe('idle')
+			const later = preview('later', 'error', Date.now() + 1)
+			project.store.appendSessionEntry({
+				sessionId: retry.sessionId,
+				taskId: 'new-question',
+				kind: 'message',
+				actor: 'user',
+				content: { text: '还有哪些细节？' },
+				now: later.updatedAt + 1,
+			})
+			expect(await writer()).toMatchObject({
+				status: 'error',
+				activeSessionId: later.sessionId,
+			})
+			project.store.appendSessionEntry({
+				sessionId: later.sessionId,
+				taskId: 'follow-up',
+				kind: 'message',
+				actor: 'user',
+				content: { text: '请解释这里的处理。' },
+				now: 4,
+			})
+			preview('another', 'done', 5)
+			expect((await writer())?.activeSessionId).toBe(later.sessionId)
+		})
+	})
+
+	it('试写成功不覆盖其他章节、不同任务或未完成对话，侧栏仍定位待处理会话', async () => {
+		await exercise(async ({ project, call }) => {
+			const base = {
+				workId,
+				role: 'writer',
+				anchorKind: 'chapter',
+				origin: 'user',
+				title: '编剧试写',
+			} as const
+			const progress = { semanticKey: 'excerpt', phase: 'writing' }
+			const other = project.store.createSession({
+				...base,
+				anchorId: 'preview:ch-2:first',
+				progress,
+				status: 'error',
+				now: 1,
+			})
+			const scene = project.store.createSession({
+				...base,
+				anchorId: `preview:${chapterId}:scene`,
+				progress: { ...progress, semanticKey: 'rewrite-scene' },
+				status: 'error',
+				now: 2,
+			})
+			const chat = project.store.createSession({
+				...base,
+				anchorId: chapterId,
+				status: 'interrupted',
+				now: 3,
+			})
+			const retry = project.store.createSession({
+				...base,
+				anchorId: `preview:${chapterId}:retry`,
+				progress: { ...progress, phase: 'preview', taskId: 'sample' },
+				status: 'done',
+				now: 4,
+			})
+			deliverPreview(project, retry.sessionId, 'sample')
+			const active = async () =>
+				(await call('crew.overview', { workId })).roles.find(
+					(row) => row.role === 'writer',
+				)?.activeSessionId
+			expect(await active()).toBe(scene.sessionId)
+			project.store.updateSessionStatus(scene.sessionId, 'done')
+			expect(await active()).toBe(other.sessionId)
+			project.store.updateSessionStatus(other.sessionId, 'done')
+			expect(await active()).toBe(chat.sessionId)
+		})
+	})
+
+	it('只改选段：按实际句号、章节、场次和修订校验，保留邻句；本轮能接着改自己写的句子', async () => {
+		const allowed = edit(': 雨停了。')
+		const invalid = [
+			{ ...allowed.args, chapterId: 'ch-2' },
+			{ ...allowed.args, sceneId: '87654321' },
+			{ ...allowed.args, mode: 'remove_scene' },
+			{ ...allowed.args, mode: 'replace_scene', script: original },
+			{ ...allowed.args, edits: [{ lineId: 'aaaa', remove: true }] },
+			{
+				...allowed.args,
+				edits: [{ lineId: 'aaaa', insertAfter: [': 乱入。'] }],
+			},
+			edit(': 改邻句。', 'bbbb').args,
+			edit(': 新句。\n: 乱入。').args,
+			edit('@wait').args,
+		]
+		await exercise(
+			async ({ call, project, settled, requests }) => {
+				await seedScene(project)
+				const {
+					session: { sessionId },
+				} = await call('session.open', {
+					workId,
+					role: 'writer',
+					anchorKind: 'chapter',
+					anchorId: chapterId,
+					origin: 'pipeline',
+				})
+				const address = { workId, sessionId }
+				const content = {
+					text: '改好选句',
+					authority: 'selected_lines' as const,
+					citations: [selected],
+				}
+				for (const ref of [
+					{ ...selected, excerpt: '雨', endOffset: 1 },
+					{ ...selected, excerpt: '雪落下。' },
+					{ ...selected, target: { ...selected.target, revision: 6 } },
+					{ ...selected, target: { ...selected.target, id: 'bbbb' } },
+				])
+					await expect(
+						call('session.send', { ...address, ...content, citations: [ref] }),
+					).rejects.toThrow()
+				const { draft } = await call('crew.draft.put', {
+					workId,
+					ownerId: sessionId,
+					kind: 'session',
+					baseRevision: 1,
+					content,
+				})
+				const sent = await call('session.send', {
+					...address,
+					draft: { draftId: draft.draftId, baseRevision: 1 },
+				})
+				expect(sent.entry.authority).toBe('selected_lines')
+				await settled()
+				expect(requests[0]).toContain('#aaaa')
+				expect(requests[1]).toContain('不能插入或删除')
+				expect(requests[1]).toContain('实际改动')
+				expect((await project.readFile(sceneFile)).toString()).toBe(
+					original.replace('雨落下。', '雨歇了。'),
+				)
+				expect(project.store.getChapter(workId, chapterId)?.revision).toBe(9)
+			},
+			[
+				[
+					...invalid.map((args) => ({ name: 'edit_scene', args })),
+					allowed,
+					edit(': 雨歇了。'),
+				],
+			],
+		)
+	})
+	describe('制片重画只派发明确指定的范围', () => {
+		const outfits = ['rin/coat/neutral', 'rin/dress/neutral']
+		const titles = ['雨中庭院', '山间夜色']
+		const repaint = {
+			actionKind: 'repaint',
+			characterId: 'rin',
+			scopeLabel: '第一章',
+			reason: '只改第一章立绘',
+		}
+		async function prepare({ project, call }: Harness) {
+			for (const [i, assetId] of outfits.entries()) {
+				const id = `ch-${i + 1}`
+				const { revision } = project.store.upsertChapter({
+					workId,
+					volumeId,
+					chapterId: id,
+					seq: i + 1,
+					title: titles[i],
+					published: true,
+				})
+				project.store.upsertAsset({
+					workId,
+					assetId,
+					kind: 'character',
+					scopeLevel: 'work',
+					scopeId: workId,
+					filePath: `assets/${assetId}.webp`,
+					status: 'drawn',
+					metadata: { characterId: 'rin' },
+				})
+				project.database
+					.prepare('INSERT INTO chapter_asset_ref VALUES (?,?,?,?,?,1,?)')
+					.run(workId, id, revision, sceneId, assetId, 'show')
+			}
+			await call('crew.stop', { workId })
+			const {
+				session: { sessionId },
+			} = await call('session.open', producer)
+			return { workId, sessionId }
+		}
+		it.each([true, false])(
+			'章节缺失、范围冲突或跨作品不留确认卡、批次或任务，asked=%s',
+			async (asked) => {
+				const invalid = [
+					{ targetKind: 'chapter', targetId: 'ch-11' },
+					{ targetId: 'ch-11' },
+					{ targetKind: 'work', targetId: workB },
+					{ targetKind: 'work', targetId: chapterId },
+					{ targetKind: 'chapter', targetId: workId },
+					{ targetKind: 'asset', targetId: chapterId },
+					{ targetKind: 'chapter', targetId: chapterId, characterId: '' },
+				]
+				await exercise(
+					async (app) => {
+						const address = await prepare(app)
+						await app.call('session.send', { ...address, text: repaint.reason })
+						await app.settled()
+						const { entries, proposals } = await app.call(
+							'session.get',
+							address,
+						)
+						expect(app.requests[1]).toContain('没有可以重画的图')
+						expect(proposals).toEqual([])
+						expect(
+							entries.filter((e) => e.card?.status === 'pending_confirm'),
+						).toEqual([])
+						const { database, store } = app.project
+						expect(
+							database.prepare('SELECT * FROM rework_batch').all(),
+						).toEqual([])
+						expect(
+							database
+								.prepare("SELECT * FROM task_execution WHERE task_kind='batch'")
+								.all(),
+						).toEqual([])
+						expect(
+							outfits.map((id) => store.getAsset(workId, id)?.status),
+						).toEqual(['drawn', 'drawn'])
+					},
+					[
+						invalid.map((target) => ({
+							name: 'workflow_dispatch',
+							args: { ...repaint, ...target, asked },
+						})),
+					],
+				)
+			},
+		)
+		it.each([
+			{ targetKind: 'chapter', targetId: chapterId, asked: true },
+			{ targetKind: undefined, targetId: chapterId, asked: false },
+			{ targetKind: 'work', targetId: workId, asked: false },
+			{ targetKind: undefined, targetId: workId, asked: true },
+		])(
+			'冻结范围与卡片及暂停任务一致：$targetId，asked=$asked',
+			async ({ targetKind, targetId, asked }) => {
+				const whole = targetId === workId
+				const expected = whole ? outfits : outfits.slice(0, 1)
+				const args = {
+					...repaint,
+					targetKind,
+					targetId,
+					asked,
+					reason: '更换立绘',
+					scopeLabel: '仅第三章',
+				}
+				await exercise(
+					async (app) => {
+						const address = await prepare(app)
+						await app.call('session.send', { ...address, text: args.reason })
+						await app.settled()
+						const { entries, proposals } = await app.call(
+							'session.get',
+							address,
+						)
+						expect(proposals).toHaveLength(1)
+						const { proposalId } = proposals[0]
+						const { plan } = readBatch(app.project, workId, proposalId)
+						expect(plan.repaintIds).toEqual(expected)
+						expect(plan.frozenTargets).toMatchObject(
+							expected.map((id, i) => ({
+								targetId: `ch-${i + 1}`,
+								repaintIds: [id],
+							})),
+						)
+						const proposal = app.project.store.getProposal(proposalId)
+						expect(JSON.stringify(proposal?.summary)).not.toContain(
+							args.scopeLabel,
+						)
+						const card = entries.find(
+							(e) => e.card?.cardId === proposalId,
+						)?.card
+						const label = card?.fields?.find(
+							(f) => f.label === '作用范围',
+						)?.value
+						expect(label).toContain(titles[0])
+						expect(label?.includes(titles[1])).toBe(whole)
+						expect(label).not.toContain(args.scopeLabel)
+						const held = app.project.database
+							.prepare(
+								"SELECT status, json_extract(input_ref,'$.chapterId') AS chapter FROM task_execution WHERE task_kind='batch' ORDER BY chapter",
+							)
+							.all()
+						expect(held).toEqual(
+							asked
+								? expected.map((_, i) => ({
+										status: 'held',
+										chapter: `ch-${i + 1}`,
+									}))
+								: [],
+						)
+						expect(
+							outfits.map(
+								(id) => app.project.store.getAsset(workId, id)?.status,
+							),
+						).toEqual(
+							outfits.map((id) =>
+								asked && expected.includes(id) ? 'stale' : 'drawn',
+							),
+						)
+					},
+					[[{ name: 'workflow_dispatch', args }]],
+				)
+			},
+		)
+	})
+	it('下游重画拒绝外部作品和不完整的清单，只冻结有效的指定素材', async () => {
+		const assetId = 'rin/coat/neutral'
+		const action = {
+			actionKind: 'batch_redraw',
+			targetKind: 'asset',
+			targetId: assetId,
+			reason: '换成深色外套',
+		}
+		const tool = (args: unknown) => ({ name: 'crew_propose_downstream', args })
+		await exercise(
+			async ({ project, call, settled }) => {
+				project.store.upsertAsset({
+					workId,
+					assetId,
+					kind: 'character',
+					scopeLevel: 'work',
+					scopeId: workId,
+					filePath: `assets/${assetId}.webp`,
+					metadata: { name: '蓝外套' },
+				})
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				const send = async () => {
+					await call('session.send', { workId, sessionId, text: action.reason })
+					await settled()
+				}
+				await send()
+				expect(
+					project.store.findSessionByAnchor(workId, 'producer', 'work', workId),
+				).toBeUndefined()
+				expect(
+					project.database.prepare('SELECT * FROM proposal').all(),
+				).toEqual([])
+				await send()
+				const [batch] = project.database
+					.prepare('SELECT batch_id FROM rework_batch')
+					.all()
+				const { plan } = readBatch(project, workId, String(batch.batch_id))
+				expect(plan.frozenTargets).toMatchObject([{ targetId: assetId }])
+				expect(
+					project.store.getProposal(String(batch.batch_id))?.summary.fields,
+				).toContainEqual({ label: '影响范围', value: '蓝外套' })
+			},
+			[
+				[
+					tool({
+						...action,
+						actionKind: 'repaint',
+						targetKind: 'work',
+						targetId: workB,
+					}),
+					tool({ ...action, affectedTargets: [assetId, 'missing'] }),
+				],
+				200,
+				[tool(action)],
+			],
+		)
+	})
+	it('冻结清单写入失败时，确认卡和提案一起回滚', async () => {
+		await exercise(
+			async ({ project, call, settled }) => {
+				const {
+					session: { sessionId },
+				} = await call('session.open', producer)
+				project.database.exec(
+					"CREATE TRIGGER reject_batch BEFORE INSERT ON rework_target BEGIN SELECT RAISE(ABORT, '冻结失败'); END",
+				)
+				await call('session.send', { workId, sessionId, text: '重排本章' })
+				await settled()
+				const { entries, proposals } = await call('session.get', {
+					workId,
+					sessionId,
+				})
+				expect(proposals).toEqual([])
+				expect(
+					entries.filter((e) => e.card?.status === 'pending_confirm'),
+				).toEqual([])
+				expect(
+					project.database.prepare('SELECT * FROM rework_batch').all(),
+				).toEqual([])
+			},
+			[
+				[
+					{
+						name: 'workflow_dispatch',
+						args: {
+							actionKind: 'restage_chapter',
+							targetId: chapterId,
+							reason: '重排本章',
+							asked: true,
+						},
+					},
+				],
+			],
+		)
+	})
+	it('不出图：允许改稿，但不能直接画、调度、发提案或同意制作', async () => {
+		await exercise(
+			async (app) => {
+				await seedScene(app.project)
+				const {
+					session: { sessionId },
+				} = await app.call('session.open', producer)
+				await app.call('session.send', {
+					workId,
+					sessionId,
+					text: '改稿，批准画图',
+					authority: 'no_images',
+				})
+				await app.settled()
+				expect(app.requests[1].match(/本轮未授权此操作/g)).toHaveLength(4)
+				expect(app.requests[1]).toContain('实际改动')
+				expect(app.imageCalls).toBe(0)
+				expect((await app.project.readFile(sceneFile)).toString()).toBe(
+					original.replace('雨落下。', '雨停了。'),
+				)
+				expect(
+					(
+						await app.call('session.get', { workId, sessionId })
+					).proposals.filter((p) => p.status === 'pending'),
+				).toEqual([])
+			},
+			[
+				[
+					{
+						name: 'art_paint',
+						args: {
+							assetId: 'cg-rain',
+							kind: 'cg',
+							subject: '雨',
+							pose: '人',
+							mood: '静',
+						},
+					},
+					...[true, false].map((asked) => ({
+						name: 'workflow_dispatch',
+						args: {
+							actionKind: 'repaint',
+							targetId: chapterId,
+							reason: '重画庭院',
+							asked,
+						},
+					})),
+					{
+						name: 'workflow_control',
+						args: { action: 'approve', proposalId: 'rain' },
+					},
+					edit(': 雨停了。'),
+				],
+			],
+		)
+	})
+	it('运行中只可收窄，接续保留只读，新的普通引用不限制新委托', async () => {
+		await exercise(
+			async ({ call, project, settled, requests, entering, release }) => {
+				await seedScene(project)
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				const address = { workId, sessionId }
+				await call('session.send', {
+					...address,
+					text: '先改稿',
+					authority: 'no_images',
+				})
+				await entering.promise
+				await call('session.send', {
+					...address,
+					text: '只核对',
+					authority: 'read_only',
+				})
+				await expect(
+					call('session.send', {
+						...address,
+						text: '扩大',
+						authority: 'no_images',
+					}),
+				).rejects.toThrow()
+				expect((await call('session.get', address)).session).toMatchObject({
+					manualTurn: true,
+					authority: 'read_only',
+				})
+				release.resolve()
+				await settled()
+				const { session } = await call('session.get', address)
+				await call('session.retry', {
+					...address,
+					tailEntryId: session.tailEntryId ?? '',
+					instruction: '继续',
+				})
+				await settled()
+				expect(requests[2]).toContain('本轮未授权此操作')
+				expect(requests[2]).toContain('邻句。')
+				expect((await project.readFile(sceneFile)).toString()).toBe(original)
+				await call('session.send', {
+					...address,
+					text: '自由改稿',
+					citations: [selected],
+				})
+				await settled()
+				expect((await project.readFile(sceneFile)).toString()).toBe(
+					original.replace('邻句。', '另改邻句。'),
+				)
+			},
+			[
+				401,
+				[
+					edit(': 不要改。'),
+					{ name: 'script_read_chapter', args: { chapterId } },
+				],
+				200,
+				[edit(': 另改邻句。', 'bbbb')],
+			],
+			1,
+		)
+	})
+	it('无附言重试时，首条回复到达前也能用会话摘要的执行号插话', async () => {
+		await exercise(
+			async ({ call, entering, release, settled, requests }) => {
+				const {
+					session: { sessionId },
+				} = await call('session.open', producer)
+				const address = { workId, sessionId }
+				const sent = await call('session.send', {
+					...address,
+					authority: 'no_images',
+					text: '先核对庭院',
+				})
+				await settled()
+				const resumed = await call('session.retry', {
+					...address,
+					tailEntryId: sent.entry.entryId,
+				})
+				await entering.promise
+				const { session, entries } = await call('session.get', address)
+				expect(session).toMatchObject({
+					status: 'running',
+					executionId: resumed.executionId,
+					authority: 'no_images',
+					taskId: sent.entry.entryId,
+				})
+				expect(
+					entries.find((entry) => entry.entryId === sent.entry.entryId)
+						?.executionId,
+				).toBe(sent.entry.executionId)
+				const correction = await call('session.send', {
+					...address,
+					expectedExecutionId: session.executionId,
+					mode: 'steer',
+					authority: 'read_only',
+					text: '改为只核对第二句',
+				})
+				expect(correction.mode).toBe('steered')
+				expect(correction.entry.executionId).toBe(resumed.executionId)
+				release.resolve()
+				await settled()
+				expect(requests[2]).toContain('改为只核对第二句')
+			},
+			[401],
+			2,
+		)
+	})
+	it('插话绑定正在执行的委托，错轮和过期都不消费草稿或另起一轮', async () => {
+		await exercise(
+			async ({ call, entering, release, settled, requests }) => {
+				const {
+					session: { sessionId },
+				} = await call('session.open', producer)
+				const address = { workId, sessionId }
+				const sent = await call('session.send', {
+					...address,
+					text: '只核对',
+					authority: 'read_only',
+				})
+				await entering.promise
+				const key = {
+					workId,
+					kind: 'session' as const,
+					ownerId: sessionId,
+					baseRevision: 1,
+				}
+				const { draft } = await call('crew.draft.put', {
+					...key,
+					content: { text: '沿用限制' },
+				})
+				const correction = {
+					...address,
+					draft: { draftId: draft.draftId, baseRevision: 1 },
+					mode: 'steer' as const,
+				}
+				await expect(
+					call('session.send', { ...correction, expectedExecutionId: 'wrong' }),
+				).rejects.toThrow()
+				const expectedExecutionId = sent.entry.executionId
+				expect(
+					(
+						await call('session.send', {
+							...address,
+							text: '核对第二句',
+							expectedExecutionId,
+						})
+					).mode,
+				).toBe('steered')
+				release.resolve()
+				await settled()
+				const count = requests.length
+				await expect(
+					call('session.send', { ...correction, expectedExecutionId }),
+				).rejects.toThrow()
+				expect((await call('crew.draft.get', key)).draft).toEqual(draft)
+				expect(requests).toHaveLength(count)
+			},
+			[],
+			1,
+		)
+	})
+	it('之后再做沿用范围，拒绝改变权限而不干扰当前改稿', async () => {
+		await exercise(
+			async ({ call, project, settled, entering, release }) => {
+				await seedScene(project)
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				const address = { workId, sessionId }
+				const sent = await call('session.send', {
+					...address,
+					text: '改第一句',
+					authority: 'selected_lines',
+					citations: [selected],
+				})
+				await entering.promise
+				const later = {
+					...address,
+					expectedExecutionId: sent.entry.executionId,
+					mode: 'follow_up' as const,
+					text: '之后核对',
+				}
+				await expect(
+					call('session.send', { ...later, authority: 'read_only' }),
+				).rejects.toMatchObject({
+					message: expect.stringContaining('之后再做'),
+				})
+				expect((await call('session.send', later)).effectiveAt).toBe(
+					'after_turn',
+				)
+				release.resolve()
+				await settled()
+				expect((await project.readFile(sceneFile)).toString()).toBe(
+					original.replace('雨落下。', '雨停了。'),
+				)
+			},
+			[[edit(': 雨停了。')], 200, [edit(': 不应改变。', 'bbbb')]],
+			1,
+		)
+	})
+	it('选段不能改变未登记说话人的显示名并影响相邻句', async () => {
+		await exercise(
+			async ({ call, project, settled, requests }) => {
+				await seedScene(project)
+				const script = original
+					.replace(': 雨落下。', 'extra as 老人: 雨落下。')
+					.replace(': 邻句。', 'extra: 邻句。')
+				await project.writeFile(sceneFile, script)
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				await call('session.send', {
+					workId,
+					sessionId,
+					text: '改第一句',
+					authority: 'selected_lines',
+					citations: [selected],
+				})
+				await settled()
+				expect(requests[1]).toContain('不能改变说话人')
+				expect((await project.readFile(sceneFile)).toString()).toBe(
+					script.replace('雨落下。', '雨停了。'),
+				)
+				expect(project.store.getChapter(workId, chapterId)?.revision).toBe(8)
+			},
+			[[edit('extra as 少年: 雨歇了。'), edit('extra as 老人: 雨停了。')]],
+		)
+	})
+	it('等待模型期间的外部修改使选段过期，工具不能以新修订继续写入', async () => {
+		await exercise(
+			async ({ call, project, settled, requests, entering, release }) => {
+				await seedScene(project)
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				await call('session.send', {
+					workId,
+					sessionId,
+					text: '改第一句',
+					authority: 'selected_lines',
+					citations: [selected],
+				})
+				await entering.promise
+				project.store.bumpChapterRevision(workId, chapterId)
+				release.resolve()
+				await settled()
+				expect(requests[1]).toContain('请重新选句')
+				expect((await project.readFile(sceneFile)).toString()).toBe(original)
+			},
+			[[edit(': 不可写入。')]],
+			1,
+		)
+	})
+	it('自动制作接受普通插话，但不能在运行中改成受限委托', async () => {
+		await exercise(
+			async ({ app, call, entering, release }) => {
+				const {
+					session: { sessionId },
+				} = await call('session.open', {
+					workId,
+					role: 'writer',
+					anchorKind: 'chapter',
+					anchorId: chapterId,
+					origin: 'pipeline',
+				})
+				const runtime = app['runtimes'].get(workId)
+				const deps = app['deps']
+				if (!runtime || !deps.resolveModel) throw new Error('未启动运行时')
+				const model = await deps.resolveModel('writer', { workId, sessionId })
+				const production = runtime.runSession({
+					...model,
+					sessionId,
+					systemPrompt: '改编本章',
+					prompt: '开始写作',
+					tools: [],
+					fetch: deps.fetch,
+				})
+				try {
+					await entering.promise
+					await expect(
+						call('session.send', {
+							workId,
+							sessionId,
+							text: '改成只读',
+							authority: 'read_only',
+						}),
+					).rejects.toThrow()
+					expect(
+						(
+							await call('session.send', {
+								workId,
+								sessionId,
+								text: '先写庭院',
+							})
+						).mode,
+					).toBe('steered')
+				} finally {
+					release.resolve()
+					await production
+				}
+			},
+			[],
+			1,
+		)
+	})
+	it('受限委托不能通过有效的口头决定启动整批重画', async () => {
+		await exercise(async ({ call, project, settled, requests }) => {
+			const {
+				session: { sessionId },
+			} = await call('session.open', producer)
+			const address = { workId, sessionId }
+			project.store.createProposal({
+				...address,
+				proposalId: 'rain-batch',
+				actionKind: 'batch_redraw',
+				targetKind: 'chapter',
+				targetId: chapterId,
+				targetRevision: 7,
+				summary: { title: '重画庭院', payload: { batchId: 'rain-batch' } },
+			})
+			const { decisionRef } = await call('crew.item', {
+				workId,
+				itemId: 'rain-batch',
+			})
+			expect(decisionRef?.decisionKind).toBe('execute_batch')
+			await call('session.send', {
+				...address,
+				authority: 'no_images',
+				text: '同意执行这批返工',
+				decisionRef,
+			})
+			await settled()
+			expect(requests[0]).toContain('同意执行这批返工')
+			expect(project.store.getProposal('rain-batch')?.status).toBe('pending')
+		})
+	})
+	it.each(['approve', 'reject'] as const)(
+		'规则建议 %s 不是新委托，处理后仍能重试被中断的尾轮',
+		async (decision) => {
+			await exercise(
+				async ({ call, settled, project, requests }) => {
+					const {
+						session: { sessionId },
+					} = await call('session.create', { workId, role: 'writer' })
+					const address = { workId, sessionId }
+					await call('session.send', {
+						...address,
+						text: '先建议一条规则，再核对庭院。',
+					})
+					await settled()
+					const { session } = await call('session.get', address)
+					const [p] = project.store.listProposals(workId, {
+						sessionId,
+						status: 'pending',
+					})
+					const { decisionRef } = await call('crew.item', {
+						workId,
+						itemId: p.proposalId,
+					})
+					if (!decisionRef) throw new Error('找不到建议')
+					await call('session.proposal.resolve', {
+						...bindDecision(decisionRef),
+						decision,
+						...(decision === 'reject' ? { reason: '仅限这一场。' } : {}),
+					})
+					await call('session.retry', {
+						...address,
+						tailEntryId: session.tailEntryId ?? '',
+						instruction: '接着核对庭院。',
+					})
+					await settled()
+					expect(requests.at(-1)).toContain('接着核对庭院。')
+					expect((await call('session.get', address)).session.status).toBe(
+						'done',
+					)
+				},
+				[
+					[
+						{
+							name: 'rules_write',
+							args: { action: 'add', text: '沿用师父的称谓。' },
+						},
+					],
+					401,
+				],
+			)
+		},
+	)
+	it('插话改成只改选段时，下一轮才带上选中章的规则', async () => {
+		await exercise(
+			async ({ call, project, settled, requests, entering, release }) => {
+				await seedScene(project)
+				project.store.addRoleRule({
+					workId,
+					role: 'writer',
+					scopeChapterId: chapterId,
+					text: '只在庭院用敬称。',
+				})
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				await call('session.send', {
+					workId,
+					sessionId,
+					text: '先核对这句话。',
+				})
+				await entering.promise
+				await call('session.send', {
+					workId,
+					sessionId,
+					text: '只改这句。',
+					authority: 'selected_lines',
+					citations: [selected],
+				})
+				release.resolve()
+				await settled()
+				expect(requests[0]).not.toContain('只在庭院用敬称。')
+				expect(requests[1]).toContain('只在庭院用敬称。')
+			},
+			[[{ name: 'script_read_chapter', args: { chapterId } }]],
+			1,
+		)
+	})
+	it('选段委托重试只接续自己保存的修订，不允许改邻句', async () => {
+		await exercise(
+			async ({ call, project, settled, requests }) => {
+				await seedScene(project)
+				project.store.addRoleRule({
+					workId,
+					role: 'writer',
+					scopeChapterId: chapterId,
+					text: '庭院只用敬称。',
+				})
+				project.store.addRoleRule({
+					workId,
+					role: 'writer',
+					scopeChapterId: 'ch-2',
+					text: '码头只用昵称。',
+				})
+				const {
+					session: { sessionId },
+				} = await call('session.create', { workId, role: 'writer' })
+				const address = { workId, sessionId }
+				await call('session.send', {
+					...address,
+					text: '改第一句',
+					authority: 'selected_lines',
+					citations: [selected],
+				})
+				await settled()
+				const { session } = await call('session.get', address)
+				expect(session.authority).toBe('selected_lines')
+				await call('session.retry', {
+					...address,
+					tailEntryId: session.tailEntryId ?? '',
+					instruction: '继续改完',
+				})
+				await settled()
+				for (const sent of [requests[0], requests[2]]) {
+					expect(sent).toContain('庭院只用敬称。')
+					expect(sent).not.toContain('码头只用昵称。')
+				}
+				expect(requests[3]).toContain('只能替换选中的句子')
+				expect((await project.readFile(sceneFile)).toString()).toBe(
+					original.replace('雨落下。', '雨歇了。'),
+				)
+			},
+			[
+				[edit(': 雨停了。')],
+				401,
+				[edit(': 越界。', 'bbbb'), edit(': 雨歇了。')],
+			],
+		)
+	})
 	it('58：草稿与发送都拒收重复原段锚点，保留对象引用', async () => {
 		await exercise(async ({ call, requests, settled }) => {
 			const {
@@ -1235,7 +2331,7 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 				})
 			},
 			[],
-			true,
+			1,
 		)
 	})
 
@@ -1305,7 +2401,7 @@ describe('K2 | 注册表、真实工程、会话运行时与模型严格回放',
 	it('R:620 停止真实在途会话，迟到回复不能把未交付任务记为完成', async () => {
 		// 先录完离线响应。严格回放暂停在请求已发、响应尚未交给运行时的位置。
 		for (const mode of ['record', 'strict'] as const) {
-			const app = await start(mode, [], mode === 'strict')
+			const app = await start(mode, [], mode === 'strict' ? 1 : 0)
 			try {
 				const { call, requests, entering, release, settled } = app
 				const {

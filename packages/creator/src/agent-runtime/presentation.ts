@@ -90,6 +90,8 @@ export interface CrewTool<
 	readonly parameters: TParameters
 	readonly executionMode?: ToolExecutionMode
 	readonly replay?: 'never' | 'safe'
+	/** Resolve the actual target before saving the call. Pi still validates the arguments. */
+	prepareArguments?(args: unknown): unknown
 	/** 本次请求实际采用的能力和进入上下文的本工具成功结果；不是模型自报。 */
 	onModelInput?(
 		vision: boolean,
@@ -296,7 +298,7 @@ export function presentRuntimeErrorCard(
 	}
 }
 
-function toolFailure(
+export function toolFailure(
 	operation: string,
 	card: UiCard,
 	args: unknown,
@@ -336,7 +338,7 @@ function toolFailure(
 			`${operation}未完成，请核对目标和输入。`,
 		),
 		suggestion: uncertain
-			? '继续制作时会重新画这一张。'
+			? '请先核对结果。重新生成图片可能重复计费。'
 			: card.summary.includes('请')
 				? ''
 				: '请核对操作目标和输入内容后再处理。',

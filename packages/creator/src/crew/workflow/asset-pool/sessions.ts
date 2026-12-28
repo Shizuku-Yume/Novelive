@@ -2,7 +2,7 @@ import { anchorDisplayLabel } from '../../../domain/assets'
 import type { DomainProject } from '../../../domain/project'
 import { defaultSessionTitle } from '../../../domain/session-title'
 import { resolveAssetAnchor } from '../../../domain/sessions'
-import { toDbAssetKind } from './shared'
+import { readExpressionInput, toDbAssetKind } from './shared'
 import type {
 	AssetPoolSessionAnchor,
 	AssetPoolSessions,
@@ -22,14 +22,18 @@ export async function findOrCreateAssetSessions(
 	task: AssetPoolTask,
 	signal?: AbortSignal,
 	busyPainters?: Set<string>,
+	expressionLabels?: Map<string, Promise<string>>,
 ): Promise<AssetPoolSessions> {
 	signal?.throwIfAborted()
 	const anchor = resolveAssetSessionAnchor(task, workId)
-	const anchorLabel = await anchorDisplayLabel(
-		project,
-		workId,
-		anchor.anchorKind,
-		anchor.anchorId,
+	const anchorLabel = await readExpressionInput(
+		expressionLabels,
+		task,
+		expressionLabels && anchor.anchorKind === 'character' && task.baseAssetId
+			? project.store.getAsset(workId, task.baseAssetId)
+			: undefined,
+		() =>
+			anchorDisplayLabel(project, workId, anchor.anchorKind, anchor.anchorId),
 	)
 	signal?.throwIfAborted()
 	// 同锚点不等于同一画面。角色轮次以会话为锁；重试优先续用这张图的原会话。

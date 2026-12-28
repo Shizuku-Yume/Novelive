@@ -13,6 +13,7 @@ import { display } from '../../format/display'
 import { formatLanguage } from '../../format/language'
 import { Button, Collapse, CREW_ROLE_META, ZoomTile } from '../../kit'
 import s from './Activity.module.css'
+import { activityRow, activityTitle } from './activity-copy'
 import { imageUrl } from './api'
 import { useSessions } from './host'
 import { compactChapterLabel } from './presentation'
@@ -29,6 +30,8 @@ export type ActivityPart = {
 	| {
 			kind: Result['kind'] | 'tool'
 			layout: Result['layout']
+			outcome?: Result['outcome']
+			publication?: Result['publication']
 			rows: Row[]
 			extra?: ReactNode
 	  }
@@ -281,18 +284,23 @@ function Operation({
 }) {
 	const { t } = useTranslation('sessions')
 	const Icon = icons[part.kind]
-	const title = compactChapterLabel(display(part.title))
+	const title = compactChapterLabel(
+		display(part.kind === 'thinking' ? part.title : activityTitle(part)),
+	)
 	let body: ReactNode
 	let empty = false
 	if (part.kind === 'thinking') {
 		if (part.summary) body = <div className={s.thought}>{part.summary}</div>
 	} else {
 		const rows = part.rows
-			.map((row) => ({
-				...row,
-				label: compactChapterLabel(display(row.label)),
-				value: display(row.value),
-			}))
+			.map((row, index) => {
+				const localized = activityRow(row, part.outcome, index)
+				return {
+					...localized,
+					label: compactChapterLabel(display(localized.label)),
+					value: display(localized.value),
+				}
+			})
 			.filter(
 				(row) =>
 					row.label || row.value || row.citation || row.cachePath || row.step,

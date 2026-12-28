@@ -6,7 +6,7 @@ import {
 	setChapterPriority,
 	stopIntent,
 } from '../../domain/execution'
-import { DomainProjectError } from '../../domain/project'
+import { type DomainProject, DomainProjectError } from '../../domain/project'
 import { requestFailedRetries } from './assets'
 import { toCrewQueueSnapshotDto } from './dto'
 import { readPreflight, requireProductionReady } from './preflight'
@@ -66,12 +66,23 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				const existingRuntime = ctx.runtimes.get(workId)
 				const activeRuns = existingRuntime?.registry.listActive(workId) ?? []
 				const stop = (async () => {
-					const project = await ctx.openProjectForWork(workId)
-					stopIntent(project, workId, reason)
+					let halted: Promise<boolean>
+					let project: DomainProject
+					try {
+						project = await ctx.openProjectForWork(workId)
+						stopIntent(project, workId, reason)
+						// 先停制作流程，再停各成员：流程要知道是整部停下，不是某一步没做成。
+						halted = ctx
+							.ensureScheduler(workId, project)
+							.hardStopWork(workId, reason)
+					} finally {
+						for (const turn of turns) turn.controller.abort()
+						existingRuntime?.abortWork(workId)
+					}
 					const scheduler = ctx.ensureScheduler(workId, project)
 					const runtime = ctx.getRoleRuntime(workId, project)
 					const [stoppedQueue] = await Promise.all([
-						scheduler.hardStopWork(workId, reason),
+						halted,
 						Promise.allSettled([
 							...turns.map((turn) => turn.settled),
 							...activeRuns.map((entry) => entry.runPromise),
@@ -92,8 +103,6 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					} satisfies CommandOutput<'crew.stop'>
 				})()
 				ctx.workStops.set(workId, stop)
-				for (const turn of turns) turn.controller.abort()
-				existingRuntime?.abortWork(workId)
 				try {
 					return await stop
 				} finally {
@@ -112,6 +121,9 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 				}
 				// 指定章节只决定优先顺序，不限制这轮制作的其他章节。
 				await requireProductionReady(ctx, project, input, { wholeWork: true })
+				controller.signal.throwIfAborted()
+				// 只在创作者点继续时放行；调度器内部接续、切换作品都不解除暂停。
+				await ctx.deps.resumeImageQuota?.()
 				controller.signal.throwIfAborted()
 				const scheduler = ctx.ensureScheduler(input.workId, project)
 				if (input.retryFailed) requestFailedRetries(ctx, project, input.workId)
@@ -213,6 +225,13 @@ export const queueHandlerModule: CapabilityHandlerModule<CrewHandlerContext> = {
 					ctx.deps.verifyModelRequest,
 				)
 				if (result === 'retry') {
+					if (
+						project.database
+							.prepare(`SELECT 1 FROM model_request r JOIN task_execution e USING(execution_id)
+								WHERE r.request_key=? AND json_extract(e.input_ref,'$.assetId')=r.target_id`)
+							.get(input.requestKey)
+					)
+						await ctx.deps.resumeImageQuota?.()
 					scheduler.queue.restore(workId)
 					if (!intent(project, workId).manualStop) scheduler.queue.advance()
 				}

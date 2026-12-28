@@ -294,7 +294,12 @@ type Options = {
 	offlineTurn?: (requestNumber: number, body: string) => Response | undefined
 	imageEngine?: import('../../packages/creator/src/crew').ArtImageEngine
 	beforeModel?: (workId: string, role: string) => Promise<void>
+	modelId?: (role: string) => string
 	verify?: CrewAppDependencies['verifyModelRequest']
+	toolContextFactory?: CrewAppDependencies['toolContextFactory']
+	readCrewConfig?: CrewAppDependencies['readCrewConfig']
+	readImagePause?: CrewAppDependencies['readImagePause']
+	resumeImageQuota?: CrewAppDependencies['resumeImageQuota']
 }
 /** 制片主动说明是旁路请求，不计入流程请求，也不进录制。 */
 export const isProducerUpdate = (body: string) =>
@@ -346,6 +351,10 @@ export function crewHarness(
 			resolveProjectDir: async (id) => projects.get(id)?.root ?? null,
 			listBoundWorkIds: async () => [...projects.keys()],
 			verifyModelRequest: options.verify,
+			readImagePause: options.readImagePause,
+			resumeImageQuota: options.resumeImageQuota,
+			toolContextFactory: options.toolContextFactory,
+			readCrewConfig: options.readCrewConfig,
 			...(options.imageEngine
 				? {
 						toolContextFactory: ({ project, workId, volumeId }) => ({
@@ -367,14 +376,18 @@ export function crewHarness(
 			},
 			resolveModel: async (_role, context) => {
 				await options.beforeModel?.(context.workId, _role)
+				const id = options.modelId?.(_role) ?? 'decision-replay'
 				return {
 					model: {
-						id: 'decision-replay',
-						name: 'decision-replay',
+						id,
+						name: id,
 						api: 'openai-completions',
 						provider: 'custom',
 						baseUrl: 'https://offline.invalid/v1',
-						input: options.imageEngine ? ['text', 'image'] : ['text'],
+						input:
+							options.imageEngine || options.toolContextFactory
+								? ['text', 'image']
+								: ['text'],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						reasoning: false,
 						contextWindow: 128000,

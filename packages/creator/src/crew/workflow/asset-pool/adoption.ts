@@ -11,7 +11,7 @@ import {
 	getAttempt,
 	registerInspectionFailure,
 	registerPainterCandidate,
-	rejectAssetCandidate,
+	rejectInspectedCandidate,
 	requireCurrentAttempt,
 } from '../../../domain/assets'
 import type {
@@ -193,29 +193,8 @@ export async function recordInspectionRejection(input: {
 	await withAssetWriteLock(project, workId, task.assetId, () => {
 		signal?.throwIfAborted()
 		const candidate = getAssetCandidate(project, versionId)
-		if (candidate?.workId === workId && candidate.assetId === task.assetId) {
-			rejectAssetCandidate(project, versionId, feedback)
-		}
-		const existingAsset = project.store.getAsset(workId, task.assetId)
-		if (existingAsset) {
-			project.store.upsertAsset({
-				workId,
-				assetId: existingAsset.assetId,
-				kind: existingAsset.kind,
-				scopeLevel: existingAsset.scopeLevel,
-				scopeId: existingAsset.scopeId,
-				baseAssetId: existingAsset.baseAssetId ?? undefined,
-				filePath: existingAsset.filePath,
-				status: existingAsset.status,
-				currentContent: existingAsset.currentContent,
-				revision: existingAsset.revision,
-				depicts: existingAsset.depicts ?? undefined,
-				metadata: {
-					...existingAsset.metadata,
-					inspectionSummary: feedback,
-				},
-			})
-		}
+		if (candidate?.workId === workId && candidate.assetId === task.assetId)
+			rejectInspectedCandidate(project, candidate, feedback)
 	})
 }
 

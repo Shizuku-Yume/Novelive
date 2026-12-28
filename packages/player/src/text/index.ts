@@ -50,10 +50,12 @@ export function mountText(
 			if (part.name === 'ruby') element.dataset.reading = part.argument ?? ''
 			const marks = options.customMarks
 			const mark =
-				marks && Object.hasOwn(marks, part.name) ? marks[part.name] : undefined
+				marks && part.argument === undefined && Object.hasOwn(marks, part.name)
+					? marks[part.name]
+					: undefined
 			if (mark && !styles.has(part.name))
 				styles.set(part.name, markDeclarations(part.name, mark.css))
-			const styled = !!styles.get(part.name)?.length
+			const styled = mark && !!styles.get(part.name)?.length
 			if (styled) {
 				if (mark?.perChar) element.dataset.markInheritance = part.name
 				else element.dataset.markStyle = part.name
@@ -202,9 +204,10 @@ export function mountText(
 		if (disposed) return
 		const anchor = ends[page - 1] ?? 0
 		const lineHeight = Number.parseFloat(getComputedStyle(layout).lineHeight)
-		const availableHeight = styledMetrics
-			? Math.max(0, options.viewport?.textHeight() ?? Infinity)
-			: Infinity
+		const availableHeight = Math.max(
+			0,
+			options.viewport?.textHeight() ?? Infinity,
+		)
 		const top = layout.getBoundingClientRect().top
 		const lines: { start: number; top: number; bottom: number }[] = []
 		const range = styledMetrics ? document.createRange() : undefined
@@ -250,9 +253,8 @@ export function mountText(
 		}
 		for (let line = 0; line < lines.length; ) {
 			let next = Math.min(line + 3, lines.length)
-			if (styledMetrics)
-				while (next > line + 1 && edge(next) - edge(line) > availableHeight)
-					next--
+			while (next > line + 1 && edge(next) - edge(line) > availableHeight)
+				next--
 			if (
 				next < lines.length &&
 				next > line + 1 &&
@@ -280,10 +282,10 @@ export function mountText(
 		)
 		schedule()
 	}
+	host.addEventListener('novelive:player-settings', measure)
 	const observer = new ResizeObserver(measure)
 	observer.observe(layout)
-	if (styledMetrics && options.viewport)
-		observer.observe(options.viewport.element)
+	if (options.viewport) observer.observe(options.viewport.element)
 	void document.fonts.ready.then(measure)
 	measure()
 	return {
@@ -318,6 +320,7 @@ export function mountText(
 			disposed = true
 			clearTimeout(timer)
 			observer.disconnect()
+			host.removeEventListener('novelive:player-settings', measure)
 			layout.remove()
 			window.remove()
 			resolveDone()

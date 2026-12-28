@@ -45,6 +45,17 @@ export async function installProgressIpc(
 			!playerProgressRequest.check(input)
 		)
 			throw new Error('无效的播放器存档请求')
+		if ('rect' in input) {
+			const [width, height] = player.getContentSize()
+			const { rect } = input
+			if (rect.x + rect.width > width || rect.y + rect.height > height)
+				throw new Error('无效的舞台截图范围')
+			if (input.operation === 'captureStage') {
+				const frame = await player.webContents.capturePage(rect)
+				if (frame.isEmpty()) throw new Error('没有截取到舞台画面')
+				return frame.toDataURL()
+			}
+		}
 		const packageKey = /^package:(\d+):([a-f0-9-]+)$/.exec(input.workId)
 		const installedId = packageKey?.[2]
 		if (
@@ -96,12 +107,6 @@ export async function installProgressIpc(
 			})
 			return
 		}
-		const [width, height] = player.getContentSize()
-		if (
-			input.rect.x + input.rect.width > width ||
-			input.rect.y + input.rect.height > height
-		)
-			throw new Error('无效的舞台截图范围')
 		return write(async () => {
 			const capture = await player.webContents.capturePage(input.rect)
 			const entry = await store.saveSlot(

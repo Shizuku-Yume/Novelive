@@ -1,26 +1,10 @@
 import type { IllustratedSource } from '../../../contract/items'
 import type { SourceCitation } from '../../../contract/source'
 import type { CrewRole, DomainProject } from '../../../domain/project'
+import type { SourceIndex } from '../../../domain/source'
 
 export interface SourceIndexPort {
-	search(
-		workId: string,
-		query: string,
-		options?: {
-			chapterIds?: readonly string[]
-			limit?: number
-			cursor?: string
-		},
-	): {
-		hits: Array<{
-			chapterId: string
-			paragraphId: string
-			text: string
-			snippet: string
-			rank: number
-		}>
-		cursor?: string
-	}
+	search: SourceIndex['search']
 	read(
 		workId: string,
 		chapterId: string,

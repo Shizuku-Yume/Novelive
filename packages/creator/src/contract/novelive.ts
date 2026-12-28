@@ -37,9 +37,16 @@ export interface Novelive {
 	filePathForFile?(file: File): string
 	pickFolder(): Promise<string | null>
 	pickFiles(kind: 'source' | 'txt' | 'image' | 'package'): Promise<string[]>
+	pickMusic?(
+		authorized: true,
+	): Promise<{ path: string; contentId: string } | null>
 	/** title 作为默认文件名。 */
 	pickPackageDestination?(title: string): Promise<string | null>
 	host: {
+		/** 只截取当前窗口的可见舞台，不接触读档进度和缩略图。 */
+		captureStage?(
+			rect: Parameters<DesktopProgressApi['saveSlot']>[3],
+		): Promise<string>
 		progress?: DesktopProgressApi
 		share?: DesktopShareApi
 		installed?: {
@@ -63,7 +70,10 @@ export interface Novelive {
 					}
 				}[]
 			>
-			outline(workId: string, version: number): Promise<Release>
+			outline(
+				workId: string,
+				version: number,
+			): Promise<Release & { excerpt?: string }>
 			chapter(
 				workId: string,
 				version: number,

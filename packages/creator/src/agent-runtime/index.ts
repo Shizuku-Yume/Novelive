@@ -16,6 +16,9 @@ export {
 export {
 	AgentRuntimeError,
 	classifyRuntimeError,
+	type ImageFailureInfo,
+	imageFailureInfo,
+	isAbortError,
 	isContentPolicyMessage,
 	type RuntimeErrorAction,
 	type RuntimeErrorCode,
@@ -28,6 +31,12 @@ export {
 	type WriterFinishTurnOptions,
 } from './hooks'
 export {
+	type LiveSessionEntry,
+	LiveSessionRegistry,
+	type ModelSwapTarget,
+	type RunRoleSessionResult,
+} from './live'
+export {
 	type CrewTool,
 	type CrewToolPresentationContext,
 	crewToolDisplayLabel,
@@ -37,6 +46,7 @@ export {
 	presentRuntimeErrorCard,
 	sanitizeCardText,
 	sanitizeUserFacingError,
+	toolFailure,
 	type UiCard,
 	type UiCardAction,
 	type UiCardField,
@@ -51,14 +61,7 @@ export {
 	recordExecutedAction,
 	rejectPendingProposal,
 } from './proposals'
-export {
-	type LiveSessionEntry,
-	LiveSessionRegistry,
-	type ModelSwapTarget,
-	RoleSessionRuntime,
-	type RunRoleSessionOptions,
-	type RunRoleSessionResult,
-} from './runtime'
+export { RoleSessionRuntime, type RunRoleSessionOptions } from './runtime'
 export { bindQueuedInput, forSessionModel, queuedInputId } from './session'
 export {
 	LARGE_TEXT_REF_THRESHOLD,

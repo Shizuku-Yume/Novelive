@@ -24,6 +24,12 @@
 	align-items: flex-end;
 }
 
+:global(body:has(.play-quick-bar)) .stack {
+	top: var(--space-5);
+	bottom: auto;
+	flex-direction: column;
+}
+
 .toast {
 	display: flex;
 	align-items: center;
@@ -35,6 +41,10 @@
 	font-size: var(--text-13);
 	font-weight: 500;
 	pointer-events: auto;
+}
+
+:global(body:has(.play-root)) button.toast:hover:not(:disabled) {
+	background: var(--surface-overlay);
 }
 
 .toast[data-state="enter"] {

@@ -17,6 +17,7 @@ import type {
 	SessionOriginDto as SessionOrigin,
 	SessionStatusDto as SessionStatus,
 } from '../../contract/sessions'
+import type { UsageOrigin } from '../../contract/usage'
 import type { RoleRuleDto } from '../../contract/workflow'
 
 export {
@@ -241,6 +242,9 @@ export interface RoleRuleRecord {
 }
 
 export interface UsageRecord {
+	origin: UsageOrigin | null
+	cacheWriteTokens: number | null
+	elapsedMs: number | null
 	requestKey: string
 	kind: 'text' | 'image'
 	chapterId: string | null
@@ -258,6 +262,8 @@ export interface UsageRecord {
 }
 
 export interface UsageSummaryRow {
+	cacheWriteTokens: number
+	totalInputTokens: number
 	groupKey: string
 	inputTokens: number
 	outputTokens: number

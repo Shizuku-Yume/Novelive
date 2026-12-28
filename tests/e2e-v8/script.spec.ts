@@ -1,7 +1,145 @@
 import { expect, test } from '@playwright/test'
+import { openPlay } from './support/player-paths'
 import { callCreator, publishV8Chapter } from './support/project'
 import { holdTurn } from './support/source-turn'
 import { localCrew, onStudio } from './support/studio'
+
+test('应用后从改动处重看正式稿，不覆盖读者主线或快存', async () => {
+	await onStudio(test.info(), async (page, { workId }, shot) => {
+		await publishV8Chapter(page, workId)
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		const player = page.locator('.nl-player')
+		const progress = () =>
+			page.evaluate((id) => window.novelive.host.progress?.load(id), workId)
+		await openPlay(page)
+		await expect(player).toHaveAttribute('data-sentence-id', '0001')
+		await button('快存').click()
+		await expect
+			.poll(
+				async () => (await progress())?.saves[0]?.snapshot.position.sentenceId,
+			)
+			.toBe('0001')
+		await button('返回作品页').click()
+		await button('剧本').click()
+		const before = await progress()
+		expect(before?.mainline?.sentenceId).toBe('0001')
+		const replay = button('从改动处重看')
+		await expect(replay).toHaveCount(0)
+		const revised = '你终于肯来了。'
+		await page
+			.getByRole('textbox', { name: '第 2 行', exact: true })
+			.fill(revised)
+		await button('应用修改').click()
+		await button('确认应用').click()
+		await expect(replay).toBeVisible()
+		const changed = page.locator('[data-testid="script-line"][data-playing]')
+		await expect(
+			changed.getByRole('textbox', { name: '第 2 行', exact: true }),
+		).toHaveValue(revised)
+		await expect(changed).toBeInViewport()
+		await shot('script-applied')
+		await replay.click()
+		await expect(player).toHaveAttribute('data-sentence-id', '0002')
+		await expect(player.locator('.nl-text-display')).toContainText(revised)
+		await expect(button('快存')).toBeDisabled()
+		await page.keyboard.press('F5')
+		await button('返回剧本').click()
+		await expect(page.getByTestId('draft-stage')).toContainText(revised)
+		expect(await progress()).toEqual(before)
+	})
+})
+
+test('从改动处重看先播放句前停顿，再显示目标句并能继续', async () => {
+	await onStudio(test.info(), async (page, { workId }) => {
+		await publishV8Chapter(page, workId)
+		const chapterId = 'ch0001'
+		const { chapter } = await callCreator(page, 'editor.snapshot', {
+			workId,
+			chapterId,
+		})
+		const { sceneId, sourceIds, nvs } = chapter.scenes[0]
+		const revised = nvs.replace(
+			'alice: 你终于来了。',
+			'@zoom 1.15 target center duration 0.2\n@wait 2 #a001\nalice: 你终于来了。',
+		)
+		await callCreator(page, 'crew.draft.put', {
+			workId,
+			ownerId: chapterId,
+			kind: 'script',
+			baseRevision: (await callCreator(page, 'crew.chapters', { workId }))
+				.rows[0].revision,
+			content: {
+				scenes: [
+					{ sceneId, sourceIds, nvs: `${revised}\n: 门又关上了。 #a002` },
+				],
+			},
+		})
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		await button('剧本').click()
+		await button('应用修改').click()
+		await button('确认应用').click()
+		await button('从改动处重看').click()
+		const player = page.locator('.nl-player')
+		// A committed wait beat is idle and text-free. Startup alone is not enough.
+		await expect(
+			player.locator(
+				'.nl-player-stage[aria-busy="false"] .nl-player-overlay:empty',
+			),
+		).toBeAttached()
+		await expect(player).toHaveAttribute('data-sentence-id', '0002')
+		await expect(player.locator('.nl-player-text')).toHaveAttribute(
+			'data-text-finished',
+			'true',
+		)
+		await page.keyboard.press('PageDown')
+		await expect(player).toHaveAttribute('data-sentence-id', 'a002')
+	})
+})
+
+test('应用对照按新稿顺序列出登场、推近、台词修改和恢复全景', async () => {
+	await onStudio(test.info(), async (page, { workId }, shot) => {
+		await publishV8Chapter(page, workId)
+		const chapterId = 'ch0001'
+		const { chapter } = await callCreator(page, 'editor.snapshot', {
+			workId,
+			chapterId,
+		})
+		const { sceneId, sourceIds, nvs } = chapter.scenes[0]
+		const revised = nvs.replace(
+			'alice: 你终于来了。 #0002',
+			[
+				'@show alice/casual/neutral left',
+				'@zoom 1.15 target left duration 0.4',
+				'alice: 我等了好久。 #0002',
+				'@zoom 1 target stage duration 0.4',
+			].join('\n'),
+		)
+		await callCreator(page, 'crew.draft.put', {
+			workId,
+			ownerId: chapterId,
+			kind: 'script',
+			baseRevision: (await callCreator(page, 'crew.chapters', { workId }))
+				.rows[0].revision,
+			content: { scenes: [{ sceneId, sourceIds, nvs: revised }] },
+		})
+		await page.getByRole('button', { name: '剧本', exact: true }).click()
+		await page.getByRole('button', { name: '应用修改', exact: true }).click()
+		const review = page.getByTestId('script-apply')
+		await expect(
+			review.locator('[data-kind="before"], [data-kind="after"]'),
+		).toHaveText([
+			/新增.*登场.*爱丽丝.*左侧/s,
+			/新增.*镜头焦点.*左侧 1\.15×.*0\.4 秒/s,
+			/原稿.*你终于来了。/s,
+			/修改.*我等了好久。/s,
+			/新增.*镜头焦点.*全景 1×.*0\.4 秒/s,
+		])
+		await expect(review).not.toContainText(/@show|@zoom|#0002|alice\/casual/)
+		await shot('script-mixed-diff')
+	})
+})
 
 test('C16 / B10 / R617：文档编辑、独立字段合并、应用与可玩发布', async () => {
 	test.setTimeout(360000)

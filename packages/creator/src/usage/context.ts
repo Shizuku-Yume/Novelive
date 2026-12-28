@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { UsageOrigin } from '../contract/usage'
 import { type UsagePhase, usageContext } from '../infra/usage'
 import type { Project } from '../project'
 import { scopedUsage } from './record.js'
@@ -6,10 +7,11 @@ import { scopedUsage } from './record.js'
 export type { UsagePhase } from '../infra/usage'
 
 export function withUsage<T>(
-	project: Project,
+	project: Pick<Project, 'database'>,
 	workId: string,
 	phase: UsagePhase,
 	action: () => T,
+	origin: UsageOrigin = phase === 'chat' ? 'chat' : 'editor',
 ): T {
 	if (
 		!project.database
@@ -18,7 +20,7 @@ export function withUsage<T>(
 	)
 		return action()
 	return usageContext.run(
-		scopedUsage(project.database, workId, randomUUID(), phase),
+		scopedUsage(project.database, workId, randomUUID(), phase, origin),
 		action,
 	)
 }

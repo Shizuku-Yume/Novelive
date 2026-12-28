@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { deserialize, serialize } from 'node:v8'
 import type { CommandInput, CommandOutput } from '../../contract'
+import { inspectPictureRange } from '../../domain/usage'
 import { isFsError } from '../../fs-error'
 import { detectTxtEncoding } from '../../infra/import'
 import { combineStructures, fileStem, parseOneSource } from './sources'
@@ -117,6 +118,8 @@ export async function inspectSources(
 		files,
 		chapterCount: files.reduce((n, f) => n + f.chapterCount, 0),
 		imageCount: files.reduce((n, f) => n + f.imageCount, 0),
+		// 新建和加入系列都按卷建作；本次只启动返回的第一部作品。
+		pictures: inspectPictureRange(structure.volumes[0].chapters),
 		volumes: structure.volumes.map((v) => ({
 			title: v.title,
 			chapters: v.chapters.map((c) => c.title),

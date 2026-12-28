@@ -22,6 +22,7 @@ import {
 	type Usage,
 } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/compat'
+import type { UsageReceipt } from '../infra/usage'
 import type { BoundTextModel } from '../models'
 import { AgentRuntimeError, classifyRuntimeError } from './errors.js'
 import {
@@ -198,6 +199,7 @@ export interface CoreAgentRunOptions {
 	prepareNextTurnWithContext?: AgentOptions['prepareNextTurnWithContext']
 	onEvent?: (event: AgentEvent) => void | Promise<void>
 	onStallNudge?: (reason: string) => void
+	beginUsage?: (requestKey: string) => UsageReceipt
 	onRequestUsage?: (usage: Usage) => void
 }
 
@@ -271,20 +273,19 @@ export async function runCoreAgent(
 	let stallAbortError: AgentRuntimeError | undefined
 	let lastAssistantMessage: AssistantMessage | undefined
 	const usages: Usage[] = []
-	const completedToolCalls = new Set<string>()
-	const onRequestUsage = options.onRequestUsage
+	const trackUsage = options.beginUsage || options.onRequestUsage
 	let streamFailure: AgentRuntimeError | undefined
-	const streamFn = onRequestUsage
+	const streamFn = trackUsage
 		? recoverTextStream({
 				send,
 				fetch: options.fetch,
 				custom: !!options.streamFn,
 				keepSystemDepth: false,
 				contextWindow: () => options.model.contextWindow,
-				keepToolResult: (id) => completedToolCalls.has(id),
+				beginUsage: options.beginUsage,
 				recordUsage: (usage) => {
 					usages.push(usage)
-					onRequestUsage(usage)
+					options.onRequestUsage?.(usage)
 				},
 				failure: (error) => {
 					streamFailure = error
@@ -332,12 +333,9 @@ export async function runCoreAgent(
 	})
 
 	const unsubscribe = agent.subscribe(async (event) => {
-		if (onRequestUsage && event.type === 'tool_execution_end') {
-			completedToolCalls.add(event.toolCallId)
-		}
 		if (event.type === 'message_end' && event.message.role === 'assistant') {
 			lastAssistantMessage = event.message
-			if (!onRequestUsage && event.message.usage) {
+			if (!trackUsage && event.message.usage) {
 				usages.push(event.message.usage)
 			}
 		}

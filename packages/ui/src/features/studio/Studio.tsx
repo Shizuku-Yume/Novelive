@@ -6,6 +6,7 @@ import {
 import {
 	Brush,
 	CircleStop,
+	Info,
 	Play,
 	RotateCcw,
 	Settings,
@@ -16,7 +17,11 @@ import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { actionLabel } from '../../format/action'
 import { display } from '../../format/display'
-import { type HumanizedError, humanizeError } from '../../format/errors'
+import {
+	type HumanizedError,
+	humanizeError,
+	placeholderIssue,
+} from '../../format/errors'
 import { formatPreflightSummary } from '../../hooks/usePreflight'
 import {
 	Banner,
@@ -25,6 +30,7 @@ import {
 	CREW_ROLE_META,
 	ErrorNotice,
 	FlowRail,
+	IconButton,
 	ModelPreflightBanner,
 	NeedGrid,
 	Pane,
@@ -35,6 +41,8 @@ import {
 	Skeleton,
 	StatusWord,
 	Tile,
+	Tooltip,
+	useToast,
 	VolumeList,
 	WorkbenchPage,
 } from '../../kit'
@@ -74,9 +82,54 @@ function Studio({
 	onSelectWork: (value: CurrentWork) => void
 }) {
 	return work && !work.imported ? (
-		<BoardPage work={work} back={back} onSelectWork={onSelectWork} />
+		<BoardPage
+			key={work.workId}
+			work={work}
+			back={back}
+			onSelectWork={onSelectWork}
+		/>
 	) : (
 		<Navigate to="/" replace />
+	)
+}
+
+function PictureCount({ pictures }: { pictures: Board['pictures'] }) {
+	const { t } = useTranslation('studio')
+	const { drawn, initial, initialDrawn, outline, direction, min, max } =
+		pictures
+	const history = [t('含未采用和重画的图片，不含原文插图和复用的图片。')]
+	if (initialDrawn !== undefined)
+		history.push(
+			t('导入时按原文粗估 {{min}}–{{max}} 张，已画 {{drawn}} 张。', {
+				...initial,
+				drawn: initialDrawn,
+			}),
+		)
+	if (outline)
+		history.push(
+			t(
+				'确认目录后按人物、造型和地点估计 {{min}}–{{max}} 张，已画 {{drawn}} 张。',
+				outline,
+			),
+		)
+	if (direction)
+		history.push(
+			t(
+				'分镜完成后按去重的待画清单估计 {{min}}–{{max}} 张，已画 {{drawn}} 张。',
+				direction,
+			),
+		)
+	const hint = history.join('\n')
+	const parts = [t('已画 {{drawn}} 张', { drawn })]
+	if (max > initial.max) parts.push(t('最初预计 {{min}}–{{max}} 张', initial))
+	if (max > drawn) parts.push(t('预计共 {{min}}–{{max}} 张', { min, max }))
+	return (
+		<span className={`${s.pictures} ${s.preparation} tabular-nums`}>
+			<span data-testid="studio-pictures">{parts.join(' · ')}</span>
+			<Tooltip text={hint}>
+				<IconButton icon={Info} size="sm" label={hint} title={undefined} />
+			</Tooltip>
+		</span>
 	)
 }
 
@@ -96,6 +149,20 @@ function BoardPage({
 	const roles = useCrewRoles(workId)?.roles
 	const reading = roles?.find(({ role }) => role === 'archivist')?.reading
 	const [data, setData] = useState<Board>()
+	const toast = useToast()
+	const pictures = data?.pictures
+	useEffect(() => {
+		if (!pictures?.overrun || pictures.max <= pictures.drawn) return
+		const key = `novelive.pictureOverrun.${workId}`
+		if (localStorage.getItem(key)) return
+		toast(
+			t('已画 {{drawn}} 张，超过最初预计的 {{min}}–{{max}} 张。制作会继续。', {
+				drawn: pictures.drawn,
+				...pictures.initial,
+			}),
+		)
+		localStorage.setItem(key, '1')
+	}, [pictures, workId, toast, t])
 	const [error, setError] = useState<HumanizedError>()
 	const [loadError, setLoadError] = useState<HumanizedError>()
 	const [version, setVersion] = useState(0)
@@ -132,10 +199,15 @@ function BoardPage({
 			if (
 				event.type === 'config.changed' ||
 				event.type === 'crew.queueChanged' ||
+				(event.type === 'usage.recorded' &&
+					(!event.payload.workId || event.payload.workId === workId)) ||
 				((event.type === 'crew.boardChanged' ||
 					event.type === 'crew.itemsChanged' ||
 					event.type === 'workflow.assetChanged' ||
 					event.type === 'asset.changed' ||
+					event.type === 'asset.candidatesChanged' ||
+					event.type === 'bible.changed' ||
+					event.type === 'chapter.changed' ||
 					event.type === 'crew.decisionChanged' ||
 					event.type === 'crew.settingsChanged' ||
 					event.type === 'crew.reworkChanged') &&
@@ -199,15 +271,17 @@ function BoardPage({
 			</WorkbenchPage>
 		)
 	const { overview, series, stages, rows, preflight } = data
-	// 点一次「继续制作」就能接上的，合成一条提示，不逐项列卡。
+	// 中断和待核实请求分别汇总，不重复列出同一请求的素材卡。
 	const unknownRefs =
 		overview.queue.entries
 			.find((row) => row.workId === workId)
 			?.resumeRefs.filter((ref) => ref.resultUnknown) ?? []
 	const resumable = (item: CrewItem) =>
 		item.sourceKind === 'interruption' ||
-		(item.sourceKind === 'asset_failure' &&
-			unknownRefs.some((ref) => ref.sessionId === item.sessionId)) ||
+		(!!item.imageDeliveryUnknown &&
+			unknownRefs.some(
+				(ref) => ref.requestKey === item.imageDeliveryUnknown?.requestKey,
+			)) ||
 		(item.sourceKind === 'request' && item.actions.includes('retry'))
 	const needs = data.needs.filter((item) => !resumable(item))
 	// 同一章因为同一个原因停下的图只列一张卡，不重复刷屏。
@@ -217,6 +291,7 @@ function BoardPage({
 					(other) =>
 						other.sourceKind === 'asset_failure' &&
 						other.chapterId === item.chapterId &&
+						other.issueKind === item.issueKind &&
 						other.reason === item.reason,
 				)
 			: [item]
@@ -237,11 +312,18 @@ function BoardPage({
 			publishedCount: chapters.filter((c) => c.published).length,
 			pendingCount:
 				volume.volumeId === overview.volumeId ? needs.length : undefined,
+			pendingLabel:
+				volume.volumeId === overview.volumeId &&
+				needs.some(
+					(item) => !item.proposalId || item.sourceKind === 'review_recovery',
+				)
+					? t('{{count}} 项待处理', { count: needs.length })
+					: undefined,
 		}
 	})
 	const volume = volumes.find((v) => v.volumeId === overview.volumeId)
-	const chapters =
-		volume?.works.find((w) => w.workId === workId)?.chapters ?? []
+	const currentWork = volume?.works.find((w) => w.workId === workId)
+	const chapters = currentWork?.chapters ?? []
 	function select(id: string) {
 		const vol = volumes.find((v) => v.works.some((w) => w.workId === id))
 		const next = vol?.works.find((w) => w.workId === id)
@@ -282,24 +364,34 @@ function BoardPage({
 		{ value: 'issues', label: t('需要处理') },
 		{ value: 'waiting', label: t('等待') },
 	]
-	const filtered = rows.filter(
+	const showFilters = rows.some(
 		(row) =>
-			filter === 'all' ||
-			(filter === 'published'
-				? row.published
-				: filter === 'issues'
-					? row.itemIds.length || row.status === 'needs_attention'
-					: filter === 'working'
-						? row.steps.some((s) => s.status === 'running')
-						: row.status === 'pending'),
+			row.status !== rows[0].status ||
+			row.published !== rows[0].published ||
+			Boolean(row.itemIds.length) !== Boolean(rows[0].itemIds.length),
 	)
+	const filtered =
+		!showFilters || filter === 'all'
+			? rows
+			: rows.filter((row) =>
+					filter === 'published'
+						? row.published
+						: filter === 'issues'
+							? row.itemIds.length || row.status === 'needs_attention'
+							: filter === 'working'
+								? row.steps.some((s) => s.status === 'running')
+								: row.status === 'pending',
+				)
 	const queued = overview.queue.entries.find((row) => row.workId === workId)
 	const onlyText =
 		unknownRefs.length > 0 &&
 		unknownRefs.every((ref) => ref.requestKind === 'text')
 			? unknownRefs[0]
 			: undefined
-	const lostImages = onlyText ? 0 : unknownRefs.length
+	const picturesToReview = unknownRefs.filter(
+		(ref) => ref.requestKind === 'image',
+	)
+	const lostImages = picturesToReview.length
 	const reviewRecovery = needs.find(
 		(item) => item.sourceKind === 'review_recovery',
 	)
@@ -322,21 +414,27 @@ function BoardPage({
 	const stopped =
 		overview.controls.stopped ||
 		overview.controls.resumeRequired ||
-		lostImages > 0 ||
 		Boolean(reviewRecovery)
 	const stop = overview.controls.requested && !stopped
 	// 没有要人处理的事、流程又在跑：缺的图正在补，不是出了错。
 	const redrawing = stop && !needs.length && queued?.state === 'running'
+	// 没画成、先用别的图顶着的章节：能玩，但还欠着图。
+	const substituted = rows.filter((row) => row.placeholderCount > 0)
 	// 报错停下的图和章节：一次全部重来，不用一张张点。
 	const errors =
 		!reviewRecovery &&
 		!redrawing &&
 		(needs.some(
 			(item) =>
-				item.sourceKind === 'asset_failure' && item.actions.includes('same'),
+				item.sourceKind === 'asset_failure' &&
+				!item.imageDeliveryUnknown &&
+				item.actions.includes('same'),
 		) ||
-			(stopped && roles?.some(({ status }) => status === 'error')) ||
-			failed.length > 0)
+			(stopped &&
+				!lostImages &&
+				roles?.some(({ status }) => status === 'error')) ||
+			failed.length > 0 ||
+			(!stop && substituted.length > 0))
 	const resume = async (retryFailed = false) => {
 		const result = await call('crew.resume', {
 			workId,
@@ -432,11 +530,18 @@ function BoardPage({
 			: overview.title
 	const applicableStages = stages.filter((stage) => stage.applicable)
 	const rowsById = new Map(rows.map((row) => [row.chapterId, row]))
-	const showAssets = needs.some((item) => item.sourceKind === 'asset_failure')
+	const showAssets = data.needs.some(
+		(item) => item.sourceKind === 'asset_failure',
+	)
+	const currentStage = applicableStages.find(
+		(stage) => stage.status === 'current',
+	)
 	const preparing =
+		!stopped &&
 		overview.preparation.some(({ status }) =>
 			['running', 'failed', 'waiting'].includes(status),
-		) && applicableStages.find((stage) => stage.status === 'current')
+		) &&
+		currentStage
 	// 停在确认点时没有可停的任务，也不能绕过确认重新开始。
 	const awaiting =
 		queued?.state === 'waiting_confirm' && !queued.activeTaskIds.length
@@ -445,6 +550,44 @@ function BoardPage({
 		total > 0 && published === total && overview.totals.outdated === 0
 	const showProductionControl =
 		!awaiting && (stop || stopped || (preflight.ok && !finished))
+	const firstSteps =
+		!stop &&
+		!stopped &&
+		!awaiting &&
+		!errors &&
+		!needs.length &&
+		!published &&
+		chapters.some((chapter) => chapter.participatesInAdaptation) &&
+		(preflight.ok || (issue && !brokenRoles.has('writer')))
+	const hasPictures =
+		currentWork?.cover || currentWork?.hasArtwork || showAssets
+	const stoppedBanner = stopped && !lostImages
+	const productionControl = showProductionControl && (stop || !errors) && (
+		<Button
+			variant={stop || firstSteps ? 'secondary' : 'primary'}
+			icon={stop ? CircleStop : Play}
+			disabled={busy || (!stop && !preflight.ok)}
+			size="sm"
+			data-testid="production-control"
+			onClick={() =>
+				void run(() =>
+					stop
+						? call('crew.stop', { workId })
+						: stopped
+							? resume()
+							: call('crew.start', { workId, autoStart: true }),
+				)
+			}
+		>
+			{stop
+				? t('立即停止')
+				: reviewRecovery
+					? t('继续复审')
+					: stopped || published > 0
+						? t('继续制作')
+						: t('开始制作')}
+		</Button>
+	)
 	return (
 		<WorkbenchPage
 			title={heading}
@@ -472,17 +615,21 @@ function BoardPage({
 					>
 						{t('作品设置')}
 					</Button>
-					<Button
-						variant="ghost"
-						icon={Share2}
-						size="sm"
-						onClick={() => go('/export', { state: { from: '/studio' } })}
-					>
-						{t('导出与分享')}
-					</Button>
-					<Button icon={Brush} size="sm" onClick={() => go('/redraw')}>
-						{t('重画')}
-					</Button>
+					{overview.totals.playable > 0 && (
+						<Button
+							variant="ghost"
+							icon={Share2}
+							size="sm"
+							onClick={() => go('/export', { state: { from: '/studio' } })}
+						>
+							{t('导出与分享')}
+						</Button>
+					)}
+					{hasPictures && (
+						<Button icon={Brush} size="sm" onClick={() => go('/redraw')}>
+							{t('重画')}
+						</Button>
+					)}
 					{errors && !awaiting && (
 						<Button
 							variant="primary"
@@ -495,32 +642,7 @@ function BoardPage({
 							{t('全部重试')}
 						</Button>
 					)}
-					{showProductionControl && (stop || !errors) && (
-						<Button
-							variant={stop ? 'secondary' : 'primary'}
-							icon={stop ? CircleStop : Play}
-							disabled={busy || (!stop && !preflight.ok)}
-							size="sm"
-							data-testid="production-control"
-							onClick={() =>
-								void run(() =>
-									stop
-										? call('crew.stop', { workId })
-										: stopped
-											? resume()
-											: call('crew.start', { workId, autoStart: true }),
-								)
-							}
-						>
-							{stop
-								? t('立即停止')
-								: reviewRecovery
-									? t('继续复审')
-									: stopped || published > 0
-										? t('继续制作')
-										: t('开始制作')}
-						</Button>
-					)}
+					{!firstSteps && !stoppedBanner && productionControl}
 				</div>
 			}
 			rail={
@@ -604,6 +726,9 @@ function BoardPage({
 													: undefined
 												const review = item.sourceKind === 'review_recovery'
 												const count = alike(item).length
+												const issue = item.imageDeliveryUnknown
+													? humanizeError('image_delivery_unknown')
+													: placeholderIssue(item)
 												return {
 													id: item.itemId,
 													proposalId: item.proposalId,
@@ -613,17 +738,21 @@ function BoardPage({
 														: undefined,
 													title: review
 														? reviewReason
-														: display(item.reason, t('需要处理')),
+														: (issue?.message ??
+															display(item.reason, t('需要处理'))),
 													detail: review
 														? reviewImpact
-														: count > 1
-															? t('{{count}} 张图因此停下', { count })
-															: display(
-																	item.impact,
-																	item.proposalId
-																		? t('打开会话查看提案并确认')
-																		: display(item.ownerRoute.focus?.label),
-																),
+														: item.imageDeliveryUnknown
+															? t('素材出错')
+															: count > 1
+																? t('{{count}} 张图因此停下', { count })
+																: (issue?.hint ??
+																	display(
+																		item.impact,
+																		item.proposalId
+																			? t('打开会话查看提案并确认')
+																			: display(item.ownerRoute.focus?.label),
+																	)),
 													urgent: review || Boolean(item.failedAttemptId),
 													picture:
 														count > 1
@@ -649,6 +778,28 @@ function BoardPage({
 								error={{ message: (loadError ?? error)?.message ?? '' }}
 							/>
 						)}
+						{firstSteps && (
+							<Banner
+								testId="studio-first-steps"
+								action={
+									<div className={s.actions}>
+										{productionControl}
+										<Button
+											size="sm"
+											variant="primary"
+											disabled={busy}
+											onClick={() =>
+												go(`/create?sample=${encodeURIComponent(workId)}`)
+											}
+										>
+											{t('先看样片')}
+										</Button>
+									</div>
+								}
+							>
+								{t('还没有可玩的章节。')}
+							</Banner>
+						)}
 						{!preflight.ok && (
 							<ModelPreflightBanner
 								testId="preflight"
@@ -658,7 +809,7 @@ function BoardPage({
 								action={
 									<Button
 										size="sm"
-										variant={stopped ? 'secondary' : 'primary'}
+										variant={firstSteps ? 'secondary' : 'primary'}
 										icon={Settings}
 										onClick={() => {
 											if (issue?.code === 'tool_disabled') go('/work-settings')
@@ -671,6 +822,30 @@ function BoardPage({
 									</Button>
 								}
 							/>
+						)}
+						{lostImages > 0 && (
+							<Banner
+								testId="studio-unknown"
+								action={
+									<Button
+										size="sm"
+										onClick={() =>
+											go(
+												`/queue?${new URLSearchParams({ workId, requestKey: picturesToReview[0].requestKey ?? '' })}`,
+											)
+										}
+									>
+										{t('去制作队列')}
+									</Button>
+								}
+							>
+								{t(
+									'未收到 {{count}} 张图，服务商可能已计费。请逐张确认是否重画。',
+									{
+										count: lostImages,
+									},
+								)}
+							</Banner>
 						)}
 						{onlyText?.requestKey && !stopped ? (
 							<Banner
@@ -698,12 +873,13 @@ function BoardPage({
 								{t('有一条回复中断了，已完成的内容会保留。')}
 							</Banner>
 						) : (
-							stopped && (
-								<Banner
-									testId={lostImages ? 'studio-unknown' : 'studio-stopped'}
-								>
-									{lostImages || halted.length
+							stoppedBanner && (
+								<Banner testId="studio-stopped" action={productionControl}>
+									{halted.length
 										? [
+												// 因报错停下时先说原因，再说会接着做。
+												queued?.state === 'needs_attention' &&
+													display(queued.reason),
 												halted.length &&
 													(errors
 														? t('{{chapters}}停在半路，重试会接着做。', {
@@ -712,25 +888,38 @@ function BoardPage({
 														: t('{{chapters}}停在半路，继续制作会接着做。', {
 																chapters: haltedNames,
 															})),
-												lostImages &&
-													t('{{count}} 张图没拿到结果，继续制作会重新画。', {
-														count: lostImages,
-													}),
 											]
 												.filter(Boolean)
 												.join(' ')
 										: reviewRecovery
 											? `${reviewReason} · ${reviewImpact}`
-											: display(queued?.reason, t('已停止'))}
+											: queued?.manualStop && currentStage
+												? t('停在「{{stage}}」，已完成的内容会保留。', {
+														stage: stageLabels[currentStage.stepId],
+													})
+												: display(queued?.reason, t('已停止'))}
 								</Banner>
 							)
+						)}
+						{errors && substituted.length > 0 && (
+							<Banner testId="studio-substituted">
+								{t('{{chapters}}里有图没画成，先用别的图顶着，重试会重新画。', {
+									chapters: substituted
+										.map(({ title }) => t('「{{title}}」', { title }))
+										.join(''),
+								})}
+							</Banner>
 						)}
 						{/* 停在需要处理却没有对应的卡：把原因写出来，不只在章节上标红。 */}
 						{!stopped &&
 							!needs.length &&
 							queued?.state === 'needs_attention' &&
 							queued.reason && (
-								<Banner testId="studio-reason">{display(queued.reason)}</Banner>
+								<Banner testId="studio-reason">
+									{queued.issueKind
+										? humanizeError(queued.issueKind).message
+										: display(queued.reason)}
+								</Banner>
 							)}
 						{preparing && (
 							<p className={s.preparation}>
@@ -742,6 +931,16 @@ function BoardPage({
 						<div className={s.chapters}>
 							<div className={s.title}>
 								<h2>{t('章节看板')}</h2>
+								<PictureCount pictures={data.pictures} />
+								<Button
+									size="sm"
+									variant="ghost"
+									onClick={() =>
+										go(`/usage?${new URLSearchParams({ workId })}`)
+									}
+								>
+									{t('全书用量', { ns: 'usage' })}
+								</Button>
 								{showAssets && (
 									<Button
 										icon={Brush}
@@ -751,11 +950,13 @@ function BoardPage({
 										{t('素材出错')}
 									</Button>
 								)}
-								<SegmentedTabs
-									value={filter}
-									items={tabs}
-									onChange={setFilter}
-								/>
+								{showFilters && (
+									<SegmentedTabs
+										value={filter}
+										items={tabs}
+										onChange={setFilter}
+									/>
+								)}
 							</div>
 							<ChapterNav
 								height="auto"
@@ -782,10 +983,12 @@ function BoardPage({
 														: row.status === 'illustrating' && row.paint.total
 															? `${states.illustrating} ${row.paint.done} / ${row.paint.total}`
 															: states[row.status],
-											statusTone:
-												stopped && cut.has(row.chapterId)
+											statusTone: row.published
+												? 'success'
+												: (stopped && cut.has(row.chapterId)) ||
+														(!redrawing && row.status === 'needs_attention')
 													? 'danger'
-													: undefined,
+													: 'neutral',
 											excluded:
 												chapters.find((c) => c.chapterId === row.chapterId)
 													?.participatesInAdaptation === false,

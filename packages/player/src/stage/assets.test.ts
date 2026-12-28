@@ -1,4 +1,4 @@
-import { Assets } from 'pixi.js'
+import { Assets, Texture } from 'pixi.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlaybackBeat } from '../contract/playback'
 import { AssetWindow, lookahead } from './assets'
@@ -60,6 +60,59 @@ describe('asset reference window', () => {
 		expect(unload).toHaveBeenCalledExactlyOnceWith('shared.png')
 		expect(destroy).toHaveBeenCalledExactlyOnceWith(true)
 	})
+	it('does not reuse a retiring Pixi texture when two expressions resolve to the same image', async () => {
+		const old = new Texture()
+		const fresh = new Texture()
+		const retiring = Promise.withResolvers<void>()
+		const started = Promise.withResolvers<void>()
+		// Pixi keeps its cache entry until the asynchronous unload finishes.
+		vi.spyOn(Assets, 'load').mockImplementation(
+			async () => (old.destroyed ? fresh : old) as never,
+		)
+		vi.spyOn(Assets, 'unload')
+			.mockImplementationOnce(async () => {
+				started.resolve()
+				await retiring.promise
+				old.destroy()
+			})
+			.mockResolvedValue(undefined)
+		const window = new AssetWindow(
+			{ resolveAsset: () => 'portrait.png' },
+			vi.fn(),
+		)
+		await window.sync(['neutral'], [])
+		const fade = window.sync(['smile'], [])
+		await started.promise
+		retiring.resolve()
+		await fade
+		expect(window.get('smile').destroyed).toBe(false)
+		await window.destroy()
+	})
+
+	it('does not evict a new replay while the previous window is still unloading', async () => {
+		const retiring = Promise.withResolvers<void>()
+		const started = Promise.withResolvers<void>()
+		vi.spyOn(Assets, 'load').mockImplementation(
+			async () => new Texture() as never,
+		)
+		vi.spyOn(Assets, 'unload')
+			.mockImplementationOnce(async () => {
+				started.resolve()
+				await retiring.promise
+			})
+			.mockResolvedValue(undefined)
+		const window = new AssetWindow({ resolveAsset: (id) => id }, vi.fn())
+		await window.sync(['old-bg', 'old-portrait'], [])
+		const reset = window.sync([], [])
+		await started.promise
+		await window.sync(['new-bg', 'new-portrait'], [])
+		retiring.resolve()
+		await reset
+		expect(window.get('new-bg').destroyed).toBe(false)
+		expect(window.get('new-portrait').destroyed).toBe(false)
+		await window.destroy()
+	})
+
 	it('degrades a failed load to placeholder, retries it on the next sync and disposes in-flight loads after teardown', async () => {
 		const failure = new Error('decode failed')
 		const load = vi.spyOn(Assets, 'load').mockRejectedValueOnce(failure)

@@ -1,9 +1,9 @@
+import { emptyStage } from '@novelive/format/playback'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { StageSnapshot } from '../contract'
 import { AssetWindow } from './assets'
 import { mountStage } from './index'
 import { PixiStage } from './renderer'
-import { emptyStage } from './state'
 import { captureThumbnail } from './thumbnail'
 
 vi.mock('./renderer', () => ({

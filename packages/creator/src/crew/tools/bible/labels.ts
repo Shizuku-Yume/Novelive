@@ -25,11 +25,13 @@ export function entryLabelResolvers(
 	ctx: BibleToolsContext,
 	resolved: ResolvedBible,
 ): EntryLabelResolvers {
-	const namedEntries = [...resolved.character, ...resolved.location]
+	const names = new Map<string, string>()
+	for (const e of resolved.location) names.set(e.id, e.name)
+	for (const e of resolved.character) names.set(e.id, e.name)
 	return {
 		chapterLabel: (chapterId) =>
 			chapterDisplayLabel(ctx.project, ctx.workId, chapterId),
-		entityName: (entityId) => namedEntries.find((e) => e.id === entityId)?.name,
+		entityName: (entityId) => names.get(entityId),
 	}
 }
 
@@ -152,8 +154,11 @@ export function entryChange(
 export function collectSearchText(
 	collection: BibleCollectionName,
 	entry: BibleEntryByCollection[BibleCollectionName],
+	label: string,
 ): string {
 	const parts: string[] = [entry.id]
+	if ('changes' in entry)
+		for (const change of entry.changes ?? []) parts.push(change.value)
 	switch (collection) {
 		case 'character': {
 			const c = entry as Character
@@ -166,6 +171,7 @@ export function collectSearchText(
 				c.speech ?? '',
 				c.appearance?.description ?? '',
 				c.voice?.notes ?? '',
+				...(c.knows?.map((k) => k.fact) ?? []),
 			)
 			break
 		}
@@ -181,7 +187,7 @@ export function collectSearchText(
 		}
 		case 'relation': {
 			const r = entry as Relation
-			parts.push(r.from, r.to, r.description)
+			parts.push(label, r.from, r.to, r.description)
 			break
 		}
 		case 'timeline': {

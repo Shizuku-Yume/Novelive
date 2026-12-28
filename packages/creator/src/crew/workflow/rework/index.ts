@@ -1,5 +1,6 @@
 import type { ReworkPreview, ReworkTarget } from '../../../contract/rework'
 import {
+	attemptForTask,
 	chapterHeading,
 	createAssetCandidateGroup,
 	createAttempt,
@@ -15,6 +16,7 @@ import {
 	unverifiedImageRequests,
 } from '../../../domain/execution'
 import { outlineActions } from '../../../domain/impact'
+import { finishItem } from '../../../domain/items'
 import type { DomainProject } from '../../../domain/project'
 import { currentPublicationId } from '../../../domain/publication'
 import {
@@ -25,6 +27,7 @@ import {
 } from '../../../domain/rework'
 import { freezeChain } from '../../../domain/script'
 import { findOrCreateAssetSessions } from '../asset-pool'
+import { latestDirectionEntries } from '../plan/dispatch'
 import { executeProjected } from '../projection'
 import type { WorkRunOutcome } from '../queue'
 import {
@@ -73,44 +76,58 @@ async function redraw(
 	p.database
 		.prepare('UPDATE rework_target SET group_id=? WHERE task_id=?')
 		.run(groupId, taskId)
-	const prior = p.database
-		.prepare(
-			"SELECT candidate_id FROM asset_candidate WHERE group_id=? AND asset_id=? AND work_id=? AND state='pending'",
-		)
-		.all(groupId, assetId, workId)
-	const outputs = prior.map((c) => String(c.candidate_id))
+	// A user declining an option does not authorize an extra generation.
+	const delivered = p.database.prepare(
+		`SELECT candidate_id FROM asset_candidate WHERE group_id=? AND asset_id=? AND work_id=?
+		 AND (state <> 'rejected' OR inspection_summary LIKE '用户放弃%') ORDER BY rowid`,
+	)
+	const outputs = new Set<string>()
+	// 普通批次使用独立的调度编号；逐张核对的任务指向被批准的原图。
+	const retry =
+		d.targetId === assetId
+			? (attemptForTask(p, workId, taskId) ?? invalid('找不到原图的绘制记录。'))
+			: undefined
+	if (retry) task.promptSummary = retry.input.description
 	const { sessionId } = painterSession
-	await withAssetCandidateGroup(p, workId, groupId, async () => {
-		while (outputs.length < plan.count) {
+	return withAssetCandidateGroup(p, workId, groupId, async () => {
+		for (;;) {
+			for (const row of delivered.all(groupId, assetId, workId))
+				outputs.add(String(row.candidate_id))
+			if (outputs.size >= plan.count) return JSON.stringify([...outputs])
 			signal.throwIfAborted()
 			if (unverifiedImageRequests(p, workId).has(assetId))
 				invalid('这张图还有一次绘制没有结果，请先继续制作。')
 			const controller = new AbortController()
-			const attempt = createAttempt(p, {
-				workId,
-				taskId,
+			const attempt =
+				retry ??
+				createAttempt(p, {
+					workId,
+					taskId,
+					executionId,
+					groupId,
+					sessionId,
+					assetId,
+					input: {
+						...inputRef,
+						sourceCandidateId: t.candidateId,
+						referenceIds: plan.referenceIds,
+						sceneId: t.uses[0]?.sceneId,
+						usage: t.uses[0]?.usage ?? task.kind,
+						description: task.promptSummary ?? plan.reason,
+						planRevision: plan.previewRef,
+					},
+				})
+			const painting = transition(p, attempt, 'painting', {
 				executionId,
-				groupId,
 				sessionId,
-				assetId,
-				input: {
-					...inputRef,
-					sourceCandidateId: t.candidateId,
-					referenceIds: plan.referenceIds,
-					sceneId: t.uses[0]?.sceneId,
-					usage: t.uses[0]?.usage ?? task.kind,
-					description: task.promptSummary ?? plan.reason,
-					planRevision: plan.previewRef,
-				},
 			})
-			const painting = transition(p, attempt, 'painting')
 			const get = () => getAttempt(p, workId, attempt.attemptId)
 			try {
 				const next = await duringAttempt(p, painting, controller, () =>
 					defaultPaintAsset(ctx, workId, volumeId, {
 						task: { ...task, currentAttemptId: attempt.attemptId },
 						fresh: true,
-						attempt: outputs.length + 1,
+						attempt: outputs.size + 1,
 						maxAttempts: plan.count,
 						painterSession,
 						signal: AbortSignal.any([signal, controller.signal]),
@@ -126,27 +143,34 @@ async function redraw(
 					candidate.groupId !== groupId ||
 					candidate.assetId !== assetId ||
 					candidate.workId !== workId ||
-					outputs.includes(candidate.candidateId)
+					candidate.state !== 'pending' ||
+					outputs.has(candidate.candidateId)
 				)
 					invalid('未收到本轮的新候选。')
 				transition(p, get(), 'candidate', {
 					candidateId: candidate.candidateId,
 					groupId,
 				})
-				outputs.push(candidate.candidateId)
+				outputs.add(candidate.candidateId)
+				if (retry) finishItem(p, workId, retry.itemId, 'resolved')
 			} catch (e) {
 				const why = e instanceof Error ? e.message : String(e)
 				if (unverifiedImageRequests(p, workId).has(assetId))
-					failAttempt(p, get(), why, 'unknown')
-				else
+					failAttempt(p, get(), why, 'unknown', 'candidate')
+				else {
 					transition(p, get(), signal.aborted ? 'interrupted' : 'failed', {
 						error: why,
 					})
+					if (retry && !signal.aborted)
+						finishItem(p, workId, retry.itemId, 'resolved')
+				}
 				throw e
 			}
+			// 一次核对只授权重发这一张，不追加其他候选。
+			if (retry && outputs.size < plan.count)
+				invalid('已补回这张图，其他候选尚未绘制。')
 		}
 	})
-	return JSON.stringify(outputs)
 }
 
 async function roleWork(
@@ -182,7 +206,10 @@ async function roleWork(
 				"UPDATE task_execution SET session_id=? WHERE execution_id=? AND status='running'",
 			)
 			.run(session.sessionId, ctx.executionId)
-	const before = p.store.listSessionEntries(session.sessionId).at(-1)?.seq ?? 0
+	const before =
+		role === 'director'
+			? 0
+			: (p.store.listSessionEntries(session.sessionId).at(-1)?.seq ?? 0)
 	if (role === 'writer') {
 		if (!chapter) invalid('找不到返工章节。')
 		const writer = await prepareWriterExecution(ctx, workId, chapter, session, {
@@ -224,7 +251,11 @@ async function roleWork(
 		inputRef: t.inputRef,
 	})
 	signal.throwIfAborted()
-	for (const entry of p.store.listSessionEntries(session.sessionId)) {
+	const entries =
+		role === 'director'
+			? latestDirectionEntries(p, session.sessionId)
+			: p.store.listSessionEntries(session.sessionId)
+	for (const entry of entries) {
 		if (entry.seq <= before || entry.kind !== 'tool') continue
 		const msg = entry.content.message as {
 			toolName: string
@@ -338,6 +369,11 @@ export async function runRework(
 	const t =
 		plan.frozenTargets.find((x) => x.targetId === row.target_id) ??
 		invalid('冻结清单中找不到该返工目标。')
+	// 每次领单（含续作）都只授权这一章冻结的图片，不能借用整批或全章的待画清单。
+	if (plan.actionKind === 'repaint')
+		ctx.repaintIds = new Set(
+			t.repaintIds ?? invalid('本章缺少冻结的重画清单，请重新预览。'),
+		)
 	// 上次停在后续步骤里：成果已经有了，从后续接着走。
 	if (row.status === 'success')
 		return { outcome: { status: 'done' }, next: followUp(p, plan, t) }
@@ -360,8 +396,22 @@ export async function runRework(
 		: controller.signal
 	try {
 		emit()
+		// 已写回的场次会推进这次返工的冻结版本；外部修改仍由 stillCurrent 拦下。
+		if (
+			plan.actionKind === 'restage_chapter' &&
+			d.inputRef.chapterSnapshotRef &&
+			d.inputRef.chapterId === t.inputRef.chapterId
+		)
+			t.inputRef = d.inputRef
 		if (!stillCurrent(p, plan, t)) {
-			finish.run('stale', null, '依据已变更，请重新预览。', taskId)
+			const error = '依据已变更，请重新预览。'
+			finish.run('stale', null, error, taskId)
+			if (d.targetId === t.inputRef.assetId && t.inputRef.assetId) {
+				const retry =
+					attemptForTask(p, workId, taskId) ?? invalid('找不到原图的绘制记录。')
+				transition(p, retry, 'superseded', { error })
+				finishItem(p, workId, retry.itemId, 'superseded')
+			}
 			return {
 				outcome: { status: 'needs_attention', disposition: 'superseded' },
 			}

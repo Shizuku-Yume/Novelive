@@ -1,0 +1,209 @@
+.play-reading-options {
+	flex-wrap: wrap;
+	row-gap: var(--space-2);
+	padding-block: var(--space-2);
+}
+
+/* 正文和隐藏的分页测量层共用同一套字形，菜单沿用应用主题。 */
+[data-reading-theme] {
+	--reading-serif:
+		Georgia, "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun,
+		var(--font-body);
+}
+
+[data-reading-theme]:lang(zh-TW) {
+	--reading-serif:
+		Georgia, "Noto Serif CJK TC", "Source Han Serif TC", "Songti TC", PMingLiU,
+		var(--font-body);
+}
+
+[data-reading-theme]:lang(ja) {
+	--reading-serif:
+		Georgia, "Noto Serif CJK JP", "Source Han Serif JP", "Hiragino Mincho ProN",
+		"Yu Mincho", var(--font-body);
+}
+
+/* 墨青：月白宋体，衣襟色的细竖线。 */
+[data-reading-theme="ink"] {
+	--reading-face: var(--reading-serif);
+	--reading-edge: color-mix(in srgb, var(--stage-accent) 40%, var(--c2));
+	--reading-night: color-mix(in srgb, var(--stage-frame) 87%, var(--c2));
+	--reading-text: color-mix(
+		in srgb,
+		var(--stage-ink) 83%,
+		var(--stage-paper-tint)
+	);
+}
+
+/* 铜版：黄铜双线、暖色纸墨，衬托深色外套与灯火。 */
+[data-reading-theme="brass"] {
+	--reading-face: Georgia, var(--font-body);
+	--reading-weight: 400;
+	--reading-edge: color-mix(
+		in srgb,
+		var(--stage-paper-tint) 85%,
+		var(--stage-accent)
+	);
+	--reading-night: color-mix(in srgb, var(--stage-frame) 85%, var(--c5));
+	--reading-name-face: var(--reading-serif);
+	--reading-name: color-mix(
+		in srgb,
+		var(--reading-edge) 64%,
+		var(--reading-text)
+	);
+	--reading-text: color-mix(
+		in srgb,
+		var(--stage-ink) 72%,
+		var(--stage-paper-tint)
+	);
+}
+
+/* 星辉：清晰的中黑体，取冷紫色的斜切光带。 */
+[data-reading-theme="prism"] {
+	--reading-face: var(--font-display);
+	--reading-edge: color-mix(in srgb, var(--stage-accent) 40%, var(--c4));
+	--reading-night: color-mix(in srgb, var(--stage-frame) 81%, var(--c4));
+	--reading-text: var(--stage-ink);
+}
+
+[data-reading-theme][data-dialogue-style="soft"]
+	:is([data-kind="narration"], [data-kind="dialogue"], [data-kind="inner"]) {
+	--stage-frame: var(--reading-night);
+	--stage-scrim: color-mix(in srgb, var(--reading-night) 76%, transparent);
+	--stage-accent: var(--reading-edge);
+	color: var(--reading-text);
+	font-family: var(--reading-face);
+}
+
+[data-reading-theme][data-dialogue-style="soft"]
+	:is([data-kind="narration"], [data-kind="dialogue"], [data-kind="inner"])
+	> [data-text-finished] {
+	font-family: var(--reading-face);
+	font-weight: var(--reading-weight, 500);
+}
+
+[data-reading-theme][data-dialogue-style="soft"]
+	:is([data-kind="dialogue"], [data-kind="inner"])
+	> :first-child {
+	color: var(
+		--reading-name,
+		color-mix(in srgb, var(--reading-edge) 38%, var(--reading-text))
+	);
+	font-family: var(--reading-name-face, var(--reading-face));
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	text-shadow: 0 var(--space-px-1) var(--space-1) var(--stage-frame);
+}
+
+/* 画框不占正文高度，不改变舞台底栏、会话侧栏和注音的预留位置。 */
+[data-reading-theme][data-dialogue-style="soft"]
+	:is([data-kind="narration"], [data-kind="dialogue"], [data-kind="inner"]):not(
+		[data-form]
+	)::before {
+	content: "";
+	position: absolute;
+	inset: calc(var(--fade-height) - var(--space-3)) var(--dialogue-end)
+		var(--footer-height) calc(var(--dialogue-gap) - var(--space-5));
+	background: var(--reading-rule);
+	opacity: var(--player-dialogue-opacity);
+}
+
+[data-reading-theme="ink"] {
+	--reading-rule:
+		linear-gradient(var(--reading-edge), transparent) left top /
+		var(--space-px-2) 100% no-repeat;
+}
+
+[data-reading-theme="brass"] {
+	--reading-line: linear-gradient(
+		to right,
+		transparent,
+		var(--reading-edge) 8% 42%,
+		transparent
+	);
+	--reading-rule:
+		var(--reading-line) left top / 30% var(--space-px-1) no-repeat,
+		var(--reading-line) left var(--space-1) / 30% var(--space-px-1) no-repeat;
+}
+
+[data-reading-theme="brass"][data-dialogue-style="soft"]
+	[data-kind="narration"]:not([data-form])::before {
+	content: none;
+}
+
+[data-reading-theme="prism"][data-dialogue-style="soft"]
+	[data-kind="dialogue"]
+	> :first-child {
+	border-bottom-color: transparent;
+}
+
+[data-reading-theme="prism"] {
+	--reading-rule:
+		linear-gradient(115deg, var(--reading-edge) 80%, transparent 80%)
+		var(--space-5) top / var(--space-8) var(--space-1) no-repeat,
+		linear-gradient(to right, var(--reading-edge), transparent)
+		calc(var(--space-5) + var(--space-8)) top / 50% var(--space-px-1) no-repeat;
+}
+
+/* 仅显式预览时插入标题；保留原拍与分页布局。 */
+.play-root:has(> .play-reading-preview) .play-player-surface [data-kind],
+.play-root:has(> .play-reading-preview) .play-chapter-title {
+	opacity: 0;
+	visibility: hidden;
+}
+
+.play-reading-preview {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+}
+
+[data-reading-theme] > .play-reading-title {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	align-content: end;
+	justify-items: start;
+	padding: var(--space-7) 12% 14vh;
+	background: linear-gradient(to top, var(--reading-night), transparent 55%);
+	color: var(--reading-text);
+	font-family: var(--reading-face);
+	font-size: var(--text-32);
+	text-shadow: 0 var(--space-px-2) var(--space-2) var(--reading-night);
+	text-align: start;
+	cursor: pointer;
+	outline-offset: calc(-1 * var(--space-1));
+}
+
+[data-reading-theme] > .play-reading-title strong {
+	position: relative;
+	padding-block: var(--space-4);
+	min-width: 0;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+
+[data-reading-theme="ink"] > .play-reading-title strong {
+	border-inline-start: var(--space-px-2) solid var(--reading-edge);
+	padding-inline-start: var(--space-5);
+	letter-spacing: 0.24em;
+}
+
+[data-reading-theme="brass"] > .play-reading-title {
+	justify-items: center;
+	text-align: center;
+	font-family: var(--reading-serif);
+	letter-spacing: 0.08em;
+}
+
+[data-reading-theme="brass"] > .play-reading-title strong {
+	border-block: var(--space-px-3) double var(--reading-edge);
+	padding-inline: var(--space-6);
+}
+
+[data-reading-theme="prism"] > .play-reading-title strong::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 0 calc(-1 * var(--space-5));
+	background: var(--reading-rule);
+}

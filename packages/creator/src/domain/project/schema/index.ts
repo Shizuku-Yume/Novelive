@@ -78,7 +78,7 @@ export function assembleSchema(
 	return { coreTables, schemaStatements, auxiliaryStatements }
 }
 
-export const DOMAIN_DB_VERSION = 1
+export const DOMAIN_DB_VERSION = 2
 
 const assembled = assembleSchema()
 

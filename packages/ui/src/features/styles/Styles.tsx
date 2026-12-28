@@ -25,7 +25,7 @@ import {
 
 import { Analysis, Originals, ReferenceMode, Samples } from './Analysis'
 import { call, catalogCover, type Progress, useStyleCatalog } from './api'
-import { Description } from './Description'
+import { Description, useDescriptionDraft } from './Description'
 import { CatalogPicture } from './Media'
 import s from './Styles.module.css'
 import { Trial, useTrialDraft } from './Trial'
@@ -287,6 +287,7 @@ function Detail({
 		style.references.some((r) => r.origin === 'sample') ? 'samples' : 'refs',
 	)
 	const draft = useTrialDraft()
+	const description = useDescriptionDraft(style)
 	const [remove, ask] = useState(false)
 	const [name, rename] = useState<string>()
 	const [focus, select] = useState<string>()
@@ -353,7 +354,12 @@ function Detail({
 								/>
 							)}
 							{tab === 'trial' && (
-								<Trial style={style} locked={running} draft={draft} />
+								<Trial
+									style={style}
+									locked={running}
+									draft={draft}
+									unsaved={description.unsaved || description.busy}
+								/>
 							)}
 						</div>
 					</ScrollArea>
@@ -368,7 +374,7 @@ function Detail({
 						/>
 					</div>
 					<ReferenceMode style={style} locked={running} />
-					<Description style={style} locked={running}>
+					<Description draft={description} locked={running || draft.job.busy}>
 						<Button
 							size="sm"
 							variant="ghost"

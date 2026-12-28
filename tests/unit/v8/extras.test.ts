@@ -36,6 +36,7 @@ it('路人的立绘编号跟着说话人走，写下一章时把前文的路人�
 			sessionId: session.sessionId,
 		}).execute('direct', {
 			chapterId,
+			summary: '让摊主的表情随争论变化。',
 			scenes: [
 				{
 					sceneId,
@@ -144,6 +145,7 @@ it('导演漏登记常态立绘时按设定集补上，人物照常出场', () =
 			sessionId: session.sessionId,
 		}).execute('direct', {
 			chapterId,
+			summary: '关尹喜登场，随后露出笑容。',
 			scenes: [
 				{
 					sceneId,

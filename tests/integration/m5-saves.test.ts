@@ -8,6 +8,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
+import { direct, emptyStage } from '@novelive/format/playback'
 import sharp from 'sharp'
 import { afterEach, expect, test } from 'vitest'
 import { FileProgressStore } from '../../apps/desktop/src/save-data'
@@ -21,11 +22,7 @@ import type {
 	WorkProgress,
 } from '../../packages/player/src/contract'
 import { restoreSnapshot } from '../../packages/player/src/progress'
-import {
-	direct,
-	emptyStage,
-	stageAssets,
-} from '../../packages/player/src/stage/state'
+import { stageAssets } from '../../packages/player/src/stage/state'
 import { playerWorkId, seedPlayerProject } from '../fixtures/minimal-player'
 import { tempdir } from '../fixtures/tempdir'
 import { release as exportProject } from '../fixtures/work-packages/release'

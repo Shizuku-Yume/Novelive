@@ -15,7 +15,11 @@ import type {
 	Usage,
 } from '@earendil-works/pi-ai'
 import { compile, type Schema, type Static } from '@earendil-works/pi-schema'
-import { type AgentToolDefinition, runCoreAgent } from './core-runner.js'
+import {
+	type AgentToolDefinition,
+	type CoreAgentRunOptions,
+	runCoreAgent,
+} from './core-runner.js'
 import { AgentRuntimeError, isContentPolicyMessage } from './errors.js'
 import type { StallGuardOptions } from './stall-guard.js'
 
@@ -40,6 +44,7 @@ export interface StructuredRunOptions<TSchema extends Schema<unknown>> {
 	signal?: AbortSignal
 	stallGuard?: StallGuardOptions | false
 	onEvent?: (event: AgentEvent) => void | Promise<void>
+	beginUsage?: CoreAgentRunOptions['beginUsage']
 	onRequestUsage?: (usage: Usage) => void
 }
 
@@ -148,6 +153,7 @@ export async function runStructuredOutput<TSchema extends Schema<unknown>>(
 		signal: options.signal,
 		stallGuard: options.stallGuard,
 		onEvent: options.onEvent,
+		beginUsage: options.beginUsage,
 		onRequestUsage: options.onRequestUsage,
 		finishTurn: (turn) => {
 			if (submitted) {

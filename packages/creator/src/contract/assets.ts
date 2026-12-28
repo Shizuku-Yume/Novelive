@@ -17,6 +17,7 @@ import {
 import {
 	assetRegistrySchema,
 	characterSchema,
+	costumeFacingSchema,
 	entityId,
 	foreshadowingEntrySchema,
 	glossaryEntrySchema,
@@ -406,6 +407,15 @@ const formalAssetWriteOutputSchema = union([
 ])
 
 export const bibleAssetsCommands = {
+	'bibleAssets.setCostumeFacing': {
+		input: obj({
+			workId,
+			volumeId: entityId,
+			facing: costumeFacingSchema,
+			field: opt(oneOf(['direction', 'asymmetric'])),
+		}),
+		output: obj({ changed: bool() }),
+	},
 	'bibleAssets.list': {
 		input: obj({
 			workId,

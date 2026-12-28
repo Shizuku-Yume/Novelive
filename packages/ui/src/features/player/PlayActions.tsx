@@ -8,10 +8,16 @@ import { openItems, useSessions } from '../sessions'
 
 const t = scoped('player')
 
+export interface PlaytestApproval {
+	saving: boolean
+	approve(): Promise<void>
+}
+
 export interface PlaybackProject {
 	workId: string
 	chapterId: string
 	publicationId?: string | null
+	approval?: PlaytestApproval
 	ask: (
 		focus?: MessageFocusDto,
 		role?: 'producer' | 'writer' | 'director' | 'painter' | 'art_supervisor',
@@ -199,41 +205,38 @@ export function LayerPicker({
 	)
 }
 
-export function PlayActions({
-	project,
-	open,
-	close,
-	edit,
-}: {
-	project: PlaybackProject
-	open: boolean
-	close: () => void
-	edit: () => void
-}) {
-	const { workId, chapterId, publicationId, ask } = project
+export function usePlaytestApproval(
+	workId: string,
+	chapterId?: string,
+	publicationId?: string | null,
+) {
 	const toast = useToast()
-	const [gate, setGate] = useState<DecisionRef>()
+	const [gate, setGate] = useState<{
+		workId: string
+		chapterId: string
+		ref: DecisionRef
+	}>()
 	const approved = useRef<string | undefined>(undefined)
 	const [saving, setSaving] = useState(false)
 	useEffect(() => {
+		if (!chapterId) return
 		let revision = 0
 		const refresh = () => {
 			const ticket = ++revision
 			void openItems(workId).then(
 				(items) => {
-					if (ticket === revision)
-						setGate(
-							items.find(
-								({ decisionRef: ref, chapterId: id, ownerRoute }) =>
-									ref?.decisionKind === 'playtest' &&
-									`${ref.itemId}:${ref.resultRevision}` !== approved.current &&
-									ref.allowedActions.includes('approve') &&
-									(ref.target.chapterId ??
-										id ??
-										ownerRoute.chapterId ??
-										ref.target.id) === chapterId,
-							)?.decisionRef,
-						)
+					if (ticket !== revision) return
+					const ref = items.find(
+						({ decisionRef: ref, chapterId: id, ownerRoute }) =>
+							ref?.decisionKind === 'playtest' &&
+							`${ref.itemId}:${ref.resultRevision}` !== approved.current &&
+							ref.allowedActions.includes('approve') &&
+							(ref.target.chapterId ??
+								id ??
+								ownerRoute.chapterId ??
+								ref.target.id) === chapterId,
+					)?.decisionRef
+					setGate(ref && { workId, chapterId, ref })
 				},
 				(cause) => {
 					if (ticket === revision) toast(humanizeError(cause).message)
@@ -254,18 +257,22 @@ export function PlayActions({
 			off()
 		}
 	}, [workId, chapterId, toast])
-	async function approve(ref: DecisionRef) {
+	if (
+		!chapterId ||
+		!publicationId ||
+		gate?.workId !== workId ||
+		gate.chapterId !== chapterId
+	)
+		return
+	const approve = async () => {
+		const { ref } = gate
 		setSaving(true)
 		try {
 			const current = await window.novelive.call('workflow.publication', {
 				workId,
 				chapterId,
 			}).promise
-			if (
-				!current.playable ||
-				!publicationId ||
-				publicationId !== current.publicationId
-			) {
+			if (!current.playable || publicationId !== current.publicationId) {
 				toast(t('本章已经更新，请重新查看。'))
 				return
 			}
@@ -283,7 +290,12 @@ export function PlayActions({
 				decisionId: crypto.randomUUID(),
 			}).promise
 			approved.current = `${itemId}:${resultRevision}`
-			setGate(undefined)
+			setGate((current) =>
+				current?.ref.itemId === itemId &&
+				current.ref.resultRevision === resultRevision
+					? undefined
+					: current,
+			)
 			toast(t('已确认本章'))
 		} catch (error) {
 			toast(humanizeError(error).message)
@@ -292,6 +304,23 @@ export function PlayActions({
 		}
 	}
 
+	return { saving, approve }
+}
+
+export function PlayActions({
+	project,
+	open,
+	close,
+	edit,
+	ended,
+}: {
+	project: PlaybackProject
+	open: boolean
+	close: () => void
+	edit: () => void
+	ended: boolean
+}) {
+	const { ask, approval } = project
 	return (
 		<div className="play-play-actions" data-panel={open || undefined}>
 			{open ? (
@@ -324,14 +353,14 @@ export function PlayActions({
 						aria-label={t('去剧本')}
 						onClick={edit}
 					/>
-					{gate && publicationId && (
+					{approval && !ended && (
 						<Button
 							variant="unstyled"
 							size="sm"
 							icon={Check}
 							className="play-action play-approve"
-							loading={saving}
-							onClick={() => void approve(gate)}
+							loading={approval.saving}
+							onClick={approval.approve}
 						>
 							{t('确认本章')}
 						</Button>

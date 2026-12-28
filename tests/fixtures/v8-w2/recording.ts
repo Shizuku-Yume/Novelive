@@ -280,6 +280,7 @@ export function checkWriter(writer: Sent[], model: string) {
 		expect(r.tools).not.toContain('crew_delegate')
 		expect(r.tools?.every((tool) => readOnly.has(tool))).toBe(true)
 	}
+	readOnly.add('craft_read')
 	for (const r of prep) {
 		expect(r.tools).toContain('source_read')
 		expect(r.tools?.every((t) => readOnly.has(t))).toBe(true)

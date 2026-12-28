@@ -7,6 +7,7 @@ import { createArtPaintTool } from './paint'
 import type { ArtToolsContext } from './types'
 
 export function createArtTools(ctx: ArtToolsContext): CrewTool[] {
+	if (ctx.role === 'director') ctx = { ...ctx, viewedBackgrounds: new Map() }
 	const assetsRead = createAssetsReadTool(ctx)
 	const artDirect = createArtDirectTool(ctx)
 	const artPaint = createArtPaintTool(ctx)
@@ -33,12 +34,10 @@ export {
 export {
 	buildAppearanceLock,
 	buildColorLock,
+	buildPortraitNote,
 	compileArtPrompt,
 } from './prompt'
-export {
-	generatePlaceholderWebp,
-	runDeterministicImageChecks,
-} from './technical-check'
+export { runDeterministicImageChecks } from './technical-check'
 export type {
 	ArtImageEngine,
 	ArtImageRenderRequest,

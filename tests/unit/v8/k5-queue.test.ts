@@ -915,7 +915,7 @@ it('G2 B1：制作复用先打开的资料员会话；重启不自动重发，�
 	)
 })
 
-it('G2R2 N1：停止中的改画面请求没有结果，重启不重发，点继续重画一次并采用', async () => {
+it('G2R2 N1：停止中的改画面请求没有结果，重启与继续不重发，单独重试后重画并采用', async () => {
 	let entered = Promise.withResolvers<void>()
 	let release = Promise.withResolvers<void>()
 	let images: string[] = []
@@ -964,6 +964,17 @@ it('G2R2 N1：停止中的改画面请求没有结果，重启不重发，点继
 			await h.restart()
 			expect(images).toHaveLength(2)
 			await h.call('crew.resume', { workId })
+			const queue = await h.idle()
+			expect(images).toHaveLength(2)
+			const ref = queue.entries[0].resumeRefs.find(
+				(r) => r.requestKind === 'image',
+			)
+			if (!ref?.requestKey) throw new Error('没有原图请求')
+			await h.call('crew.request.retry', {
+				workId,
+				requestKey: ref.requestKey,
+				executionId: ref.executionId,
+			})
 			await h.idle()
 			expect(images).toHaveLength(3)
 			expect(
@@ -1083,7 +1094,55 @@ it('G2R2 N1：手动画师会话中的原图请求未知，只有精确授权才
 	)
 })
 
-it('G2R2 N1：批次中两张图都没有结果，重启不重发，继续后两张各重画一次', async () => {
+it('单图核对后再断线，已入队的正常制作仍能画下一章，不再重发原图', async () => {
+	let images: string[]
+	await replayScenario(
+		async (h, p) => {
+			pending(p, 'cg-storm')
+			await scene(p, '@cg cg-storm\n: 雷。 #aaaa')
+			const participate = p.database.prepare(
+				"UPDATE chapter SET participates_in_adaptation=? WHERE work_id=? AND chapter_id='ch-2'",
+			)
+			participate.run(0, workId)
+			await plan(h, p)
+			await start(h)
+			participate.run(1, workId)
+			const { item, binding } = await failure(h, 'cg-storm')
+			if (!item.imageDeliveryUnknown) throw new Error('没有原图核对入口')
+			const exact = { workId, ...item.imageDeliveryUnknown }
+			pending(p, 'cg-tree', 'ch-2')
+			await scene(p, '@cg cg-tree\n: 树。 #bbbb', 'ch-2')
+			await h.call('crew.start', { workId, autoStart: false })
+			await h.call('crew.request.retry', exact)
+			const queue = await h.idle()
+			expect(images).toHaveLength(3)
+			expect(images[2]).toContain('cg-tree')
+			expect(p.store.getAsset(workId, 'cg-tree')?.status).toBe('drawn')
+			const next = await failure(h, 'cg-storm')
+			expect(next.item.imageDeliveryUnknown?.requestKey).not.toBe(
+				exact.requestKey,
+			)
+			expect(queue.entries[0].resumeRefs).toMatchObject([
+				next.item.imageDeliveryUnknown,
+			])
+			await expect(h.call('crew.request.retry', exact)).rejects.toThrow()
+			await expect(
+				h.call('workflow.asset.retry', { ...binding, mode: 'same' }),
+			).rejects.toThrow()
+			await h.restart()
+			expect(images).toHaveLength(3)
+		},
+		(p, _, mode) => {
+			const t = artTransport(p, mode, (prompt) =>
+				prompt.includes('cg-storm') ? 'unknown' : 'draw',
+			)
+			images = t.requests
+			return { ...t, offlineTurn: assistant }
+		},
+	)
+})
+
+it('G2R2 N1：批次中两张图都没有结果，重启与继续不重发，逐张批准各重画一次', async () => {
 	let images: string[] = []
 	await replayScenario(
 		async (h, p) => {
@@ -1102,7 +1161,25 @@ it('G2R2 N1：批次中两张图都没有结果，重启不重发，继续后两
 			await h.call('crew.stop', { workId })
 			await h.restart()
 			expect(images).toHaveLength(2)
-			await h.call('crew.resume', { workId })
+			await h.call('crew.resume', { workId, retryFailed: true })
+			await h.idle()
+			expect(images).toHaveLength(2)
+			await h.call('crew.request.retry', {
+				workId,
+				requestKey: a.requestKey,
+				executionId: request.executionId,
+			})
+			await h.idle()
+			expect(images).toHaveLength(3)
+			expect(getAttempt(p, workId, b.attemptId).status).toBe('unknown')
+			if (!b.requestKey) throw new Error('没有第二张图请求')
+			const second = readModelRequest(p, b.requestKey)
+			if (!second) throw new Error('没有第二张图原始请求')
+			await h.call('crew.request.retry', {
+				workId,
+				requestKey: b.requestKey,
+				executionId: second.executionId,
+			})
 			const after = await h.idle()
 			expect(images).toHaveLength(4)
 			const current = getAttempt(p, workId, a.attemptId)
@@ -1192,7 +1269,7 @@ it('R02：明确授权旧文本后续跑制作原角色回合，不重派已有�
 	)
 })
 
-it('R02：没有制作任务在等的图，断了也不列为待办，不拦下一次绘制', async () => {
+it('R02：只拦结果不明的画面，已取回的本地文件不列为未知请求', async () => {
 	await replayScenario(async (h, p) => {
 		for (const [assetId, marker] of [
 			['main_visual', 'local-image-delivery'],
@@ -1209,8 +1286,12 @@ it('R02：没有制作任务在等的图，断了也不列为待办，不拦下�
 				.prepare('UPDATE model_request SET result_ref=? WHERE request_key=?')
 				.run(marker, request.requestKey)
 		}
-		expect((await h.restart()).entries).toEqual([])
-		expect(unverifiedImageRequests(p, workId).size).toBe(0)
+		expect((await h.restart()).entries[0].resumeRefs).toMatchObject([
+			{ requestKey: 'cg-garden' },
+		])
+		expect([...unverifiedImageRequests(p, workId).keys()]).toEqual([
+			'cg-garden',
+		])
 		expect(
 			p.database
 				.prepare(

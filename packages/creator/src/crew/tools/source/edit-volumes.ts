@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
 	arr,
 	int,
@@ -16,11 +17,11 @@ import {
 import {
 	chapterDisplayLabel,
 	paragraphDisplayLabel,
-	volumeDisplayLabel,
 } from '../../../domain/assets'
 import { currentGate } from '../../../domain/gates'
 import {
 	bumpOutlineRevision,
+	outlineOrder,
 	outlineRevision,
 	prepareOutline,
 	recordOutlineRedirects,
@@ -295,6 +296,227 @@ async function renameChapters(
 	}
 }
 
+function invalidOrder(message: string): never {
+	throw new DomainProjectError('conflict', message)
+}
+
+function planChapterOrder(
+	before: ChapterRecord[],
+	{
+		action,
+		chapterId,
+		targetVolumeId,
+		targetSeq,
+		chapterOrder,
+	}: Static<typeof sourceEditVolumesParams>,
+) {
+	if (action === 'move_chapter') {
+		if (!chapterId || !targetVolumeId || !ENTITY_ID_RE.test(targetVolumeId))
+			invalidOrder('移动章节需要提供章节与有效的目标分卷编号。')
+		if (
+			targetSeq !== undefined &&
+			(!Number.isSafeInteger(targetSeq) || targetSeq < 1)
+		)
+			invalidOrder('目标序号必须为正整数。')
+		const index = before.findIndex((c) => c.chapterId === chapterId)
+		if (index === -1) invalidOrder('找不到指定章节，无法移动。')
+		const source = before[index]
+		const target = { ...source, volumeId: targetVolumeId }
+		const seq = Math.min(targetSeq ?? index + 1, before.length)
+		const after = before.slice()
+		after.splice(index, 1)
+		after.splice(seq - 1, 0, target)
+		return { after, move: { source, target, seq } }
+	}
+	if (
+		!chapterOrder?.length ||
+		chapterOrder.length !== before.length ||
+		new Set(chapterOrder).size !== before.length
+	)
+		invalidOrder(
+			'章节排序列表必须完整包含当前作品的全部章节，且不能重复或遗漏。',
+		)
+	const byId = new Map(before.map((c) => [c.chapterId, c]))
+	const after = chapterOrder.map(
+		(id) =>
+			byId.get(id) ?? invalidOrder('章节排序列表含有不属于当前作品的章节。'),
+	)
+	return { after }
+}
+
+async function changeChapterOrder(
+	{ project, workId, sessionId, volumeId: home }: SourceToolsContext,
+	params: Static<typeof sourceEditVolumesParams>,
+	signal?: AbortSignal,
+) {
+	const { action } = params
+	const work = project.store.getWork(workId)
+	if (!work || work.volumeId !== home)
+		invalidOrder('当前作品与所属分卷不符，请重新读取目录。')
+	const base = outlineRevision(project, workId)
+	const order = outlineOrder(project, workId)
+	const { chapters: before, skipped } = order
+	const { after, move } = planChapterOrder(before, params)
+	// 编排目录的分卷共用所属作品的工作文档；实际跨卷迁移必须有两份独立的工作文档。
+	const sections = new Map(
+		project.database
+			.prepare(`SELECT section.value->>'$.volumeId' AS id, section.value->>'$.title' AS title
+		FROM work w, json_each(w.outline_sections) section, json_each(section.value,'$.workIds') owner
+		WHERE w.work_id=? AND owner.value=w.work_id`)
+			.all(workId)
+			.map((row) => [String(row.id), String(row.title)]),
+	)
+	const physical = (volumeId: string) =>
+		sections.has(volumeId) ? home : volumeId
+	const crossing = move && move.source.volumeId !== move.target.volumeId
+	if (
+		move &&
+		crossing &&
+		(sections.has(move.source.volumeId) || sections.has(move.target.volumeId))
+	)
+		invalidOrder('跨卷移动需要两卷都包含该作品的独立目录。')
+	const series = await project.read(projectFiles.series)
+	const byVolume = (chapters: ChapterRecord[]) => {
+		const groups = new Map<string, string[]>([[home, []]])
+		for (const c of chapters) {
+			const id = physical(c.volumeId)
+			let ids = groups.get(id)
+			if (!ids) {
+				ids = []
+				groups.set(id, ids)
+			}
+			if (!skipped.has(c.chapterId)) ids.push(c.chapterId)
+		}
+		return groups
+	}
+	const current = byVolume(before)
+	const next = byVolume(after)
+	const files = new Map<string, string | Uint8Array | null>()
+	const names = new Map(sections)
+	for (const id of new Set([...current.keys(), ...next.keys()])) {
+		signal?.throwIfAborted()
+		if (!series.volumeIds.includes(id))
+			invalidOrder('指定分卷不在当前系列中，请重新读取目录。')
+		const volume = await project.read(projectFiles.volume(id))
+		if (volume.volumeId !== id || !volume.workIds.includes(workId))
+			invalidOrder('指定分卷不包含当前作品，请重新读取目录。')
+		const path = projectFiles.work(id, workId)
+		const doc = await project.read(path)
+		if (
+			doc.workId !== workId ||
+			!isDeepStrictEqual(doc.chapterIds, current.get(id) ?? [])
+		)
+			invalidOrder('作品文档与当前章节目录不符，无法调整顺序。')
+		names.set(id, volume.title)
+		const chapterIds = next.get(id) ?? []
+		if (!isDeepStrictEqual(doc.chapterIds, chapterIds))
+			files.set(
+				path.path,
+				`${JSON.stringify({ ...doc, chapterIds }, null, '\t')}\n`,
+			)
+	}
+	for (const source of before) {
+		signal?.throwIfAborted()
+		const path = projectFiles.chapter(source)
+		const chapter = await project.read(path)
+		if (chapter.chapterId !== source.chapterId)
+			invalidOrder('章节文档与目录不符，无法调整顺序。')
+		if (!move || !crossing || source !== move.source) {
+			for (const sceneId of chapter.sceneIds) {
+				signal?.throwIfAborted()
+				if (!(await project.exists(projectFiles.scene(source, sceneId))))
+					invalidOrder('章节引用的场景文件缺失，无法调整顺序。')
+			}
+			continue
+		}
+		const destination = projectFiles.chapter(move.target)
+		if (await project.exists(destination.path))
+			invalidOrder('目标卷中已存在同名章节文件，无法移动。')
+		files.set(destination.path, `${JSON.stringify(chapter, null, '\t')}\n`)
+		for (const sceneId of chapter.sceneIds) {
+			signal?.throwIfAborted()
+			const oldPath = projectFiles.scene(source, sceneId)
+			const newPath = projectFiles.scene(move.target, sceneId)
+			if (await project.exists(newPath))
+				invalidOrder('目标卷中已存在同名场景文件，无法移动。')
+			files.set(newPath, await project.readFile(oldPath))
+			files.set(oldPath, null)
+		}
+		files.set(path.path, null)
+	}
+	signal?.throwIfAborted()
+	if (
+		after.every(
+			(c, i) => c.chapterId === before[i].chapterId && c.seq === i + 1,
+		) &&
+		!crossing
+	) {
+		const summaryText = '目录已经是指定顺序，没有改动。'
+		return {
+			content: [{ type: 'text' as const, text: summaryText }],
+			details: { ok: true, action, summaryText, affectedChapterIds: [] },
+		}
+	}
+	const position = (c: ChapterRecord, seq: number) =>
+		`「${names.get(c.volumeId)}」（全书第 ${seq} 章）`
+	const summaryText = move
+		? `已将章节「${move.source.title}」移动至${position(move.target, move.seq)}。`
+		: `已完成全书 ${after.length} 个章节的顺序重排。`
+	const { proposal, workRevision } = await commitDomainWrite(project, {
+		files,
+		signal,
+		precondition() {
+			const latest = project.store.getWork(workId)
+			if (
+				latest?.revision !== work.revision ||
+				latest.volumeId !== home ||
+				outlineRevision(project, workId) !== base ||
+				!isDeepStrictEqual(outlineOrder(project, workId), order)
+			)
+				invalidOrder('作品或目录已经改变，请重新读取目录后重试。')
+		},
+		record() {
+			resequenceChapters(project, workId, after, signal)
+			remapChapters(project.database, workId)
+			bumpOutlineRevision(project, workId)
+			const workRevision = project.store.bumpWorkRevision(workId)
+			const { proposal } = recordExecutedAction(project, {
+				workId,
+				sessionId,
+				actionKind: `source_edit_volumes:${action}`,
+				targetKind: 'work',
+				targetId: workId,
+				targetRevision: workRevision,
+				title: move ? '移动章节位置' : '重排章节顺序',
+				summary: summaryText,
+				change: {
+					kind: 'text',
+					before: move
+						? position(move.source, move.source.seq)
+						: before.map((c) => c.title).join('、'),
+					after: move
+						? position(move.target, move.seq)
+						: after.map((c) => c.title).join('、'),
+				},
+			})
+			return { proposal, workRevision }
+		},
+	})
+	return {
+		content: [{ type: 'text' as const, text: summaryText }],
+		details: {
+			ok: true,
+			action,
+			proposalId: proposal.proposalId,
+			workRevision,
+			affectedChapterIds: move
+				? [move.source.chapterId]
+				: after.map((c) => c.chapterId),
+			summaryText,
+		},
+	}
+}
+
 export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 	const sourceEditVolumesTool = defineCrewTool<
 		typeof sourceEditVolumesParams,
@@ -346,6 +568,8 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 							'exclude_chapters',
 							'skip_chapters',
 							'rename_chapters',
+							'move_chapter',
+							'reorder_chapters',
 						].includes(params.action)
 							? [`decision:${ctx.workId}`, `settings:${ctx.workId}`]
 							: []),
@@ -367,6 +591,11 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 								params.chapters,
 								signal,
 							)
+						if (
+							params.action === 'move_chapter' ||
+							params.action === 'reorder_chapters'
+						)
+							return changeChapterOrder(ctx, params, signal)
 						const allChapters = ctx.project.store.listChapters(ctx.workId)
 						const findChapter = (id: string) =>
 							allChapters.find((item) => item.chapterId === id)
@@ -437,177 +666,6 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 											},
 										})
 
-										return { proposal, workRevision }
-									})
-								})
-							return {
-								content: [{ type: 'text', text: summaryText }],
-								details: {
-									ok: true,
-									action: params.action,
-									proposalId: proposal.proposalId,
-									workRevision,
-									affectedChapterIds: [target.chapterId],
-									summaryText,
-								},
-							}
-						}
-
-						if (params.action === 'move_chapter') {
-							if (!params.chapterId || !params.targetVolumeId) {
-								const msg = '移动章节需要提供章节与目标分卷。'
-								return errorResult(msg, {
-									ok: false,
-									action: params.action,
-									errorMessage: msg,
-								})
-							}
-							if (!ENTITY_ID_RE.test(params.targetVolumeId)) {
-								const msg =
-									'目标卷编号格式不合法，请使用小写字母、数字、下划线或连字符。'
-								return errorResult(msg, {
-									ok: false,
-									action: params.action,
-									errorMessage: msg,
-								})
-							}
-							const target = findChapter(params.chapterId)
-							if (!target) {
-								const msg = `找不到章节「${params.chapterId}」，无法移动。`
-								return errorResult(msg, {
-									ok: false,
-									action: params.action,
-									errorMessage: '找不到指定章节，无法移动。',
-								})
-							}
-							const { targetVolumeId } = params
-							const previousVolumeId = target.volumeId
-
-							const remaining = allChapters.filter(
-								(c) => c.chapterId !== target.chapterId,
-							)
-							const insertAt =
-								params.targetSeq !== undefined
-									? Math.min(
-											Math.max(0, params.targetSeq - 1),
-											remaining.length,
-										)
-									: allChapters.indexOf(target)
-							const updatedTarget: ChapterRecord = {
-								...target,
-								volumeId: targetVolumeId,
-							}
-							const nextOrdered = [...remaining]
-							nextOrdered.splice(
-								Math.min(insertAt, remaining.length),
-								0,
-								updatedTarget,
-							)
-							const summaryText = `已将章节「${target.title}」移动至${volumeDisplayLabel(targetVolumeId)}。`
-							const { proposal, workRevision } =
-								await ctx.project.withFileRollback(signal, async (files) => {
-									if (previousVolumeId !== targetVolumeId) {
-										const oldDoc = await ctx.project.readOptional(
-											projectFiles.chapter({
-												volumeId: previousVolumeId,
-												workId: ctx.workId,
-												chapterId: target.chapterId,
-											}),
-										)
-										if (oldDoc) {
-											await files.write(
-												projectFiles.chapter({
-													volumeId: targetVolumeId,
-													workId: ctx.workId,
-													chapterId: target.chapterId,
-												}),
-												oldDoc,
-											)
-											for (const sceneId of oldDoc.sceneIds) {
-												const oldScenePath = projectFiles.scene(
-													{
-														volumeId: previousVolumeId,
-														workId: ctx.workId,
-														chapterId: target.chapterId,
-													},
-													sceneId,
-												)
-												const sceneText = await readOptionalText(
-													ctx.project,
-													oldScenePath,
-												)
-												if (sceneText !== undefined) {
-													await files.writeFile(
-														projectFiles.scene(
-															{
-																volumeId: targetVolumeId,
-																workId: ctx.workId,
-																chapterId: target.chapterId,
-															},
-															sceneId,
-														),
-														sceneText,
-													)
-													await files.removeFile(oldScenePath)
-												}
-											}
-											await files.removeFile(
-												projectFiles.chapter({
-													volumeId: previousVolumeId,
-													workId: ctx.workId,
-													chapterId: target.chapterId,
-												}).path,
-											)
-										}
-										await updateWorkChapterIdsIfPresent(
-											ctx.project,
-											previousVolumeId,
-											ctx.workId,
-											(ids) => ids.filter((id) => id !== target.chapterId),
-											signal,
-											files,
-										)
-										await updateWorkChapterIdsIfPresent(
-											ctx.project,
-											targetVolumeId,
-											ctx.workId,
-											(ids) =>
-												ids.includes(target.chapterId)
-													? [...ids]
-													: [...ids, target.chapterId],
-											signal,
-											files,
-										)
-									}
-									return ctx.project.store.runInTransaction(() => {
-										signal?.throwIfAborted()
-										resequenceChapters(ctx.project, ctx.workId, nextOrdered)
-										remapChapters(ctx.project.database, ctx.workId)
-										bumpOutlineRevision(ctx.project, ctx.workId)
-										const workRevision = ctx.project.store.bumpWorkRevision(
-											ctx.workId,
-										)
-										const { proposal } = recordExecutedAction(ctx.project, {
-											workId: ctx.workId,
-											sessionId: ctx.sessionId,
-											actionKind: 'source_edit_volumes:move_chapter',
-											targetKind: 'work',
-											targetId: ctx.workId,
-											targetRevision: workRevision,
-											title: '移动章节位置',
-											summary: summaryText,
-											change: {
-												kind: 'text',
-												before:
-													volumeDisplayLabel(previousVolumeId) +
-													' · ' +
-													target.seq,
-												after:
-													volumeDisplayLabel(targetVolumeId) +
-													' · ' +
-													(insertAt + 1),
-											},
-										})
 										return { proposal, workRevision }
 									})
 								})
@@ -1015,98 +1073,7 @@ export function createSourceEditVolumesTool(ctx: SourceToolsContext) {
 							}
 						}
 
-						// reorder_chapters
-						const chapterOrder = params.chapterOrder
-						if (!chapterOrder || chapterOrder.length === 0) {
-							const msg = '重排章节顺序需要提供完整的章节列表。'
-							return errorResult(msg, {
-								ok: false,
-								action: params.action,
-								errorMessage: msg,
-							})
-						}
-						const uniqueIds = new Set(chapterOrder)
-						if (
-							uniqueIds.size !== allChapters.length ||
-							allChapters.some((c) => !uniqueIds.has(c.chapterId))
-						) {
-							const msg =
-								'章节排序列表必须完整包含当前作品的全部章节，且不能重复或遗漏。'
-							return errorResult(msg, {
-								ok: false,
-								action: params.action,
-								errorMessage: msg,
-							})
-						}
-						const byId = new Map(allChapters.map((c) => [c.chapterId, c]))
-						const nextOrdered = chapterOrder
-							.map((id) => byId.get(id))
-							.filter((item): item is ChapterRecord => item !== undefined)
-						signal?.throwIfAborted()
-						const summaryText = `已完成全书 ${nextOrdered.length} 个章节的顺序重排。`
-
-						const { proposal, workRevision } =
-							await ctx.project.withFileRollback(signal, async (files) => {
-								await updateWorkChapterIdsIfPresent(
-									ctx.project,
-									ctx.volumeId,
-									ctx.workId,
-									(ids) => {
-										const inVolume = new Set(ids)
-										const orderedInVolume = chapterOrder.filter((id) =>
-											inVolume.has(id),
-										)
-										return orderedInVolume.length === ids.length
-											? orderedInVolume
-											: [...ids]
-									},
-									signal,
-									files,
-								)
-
-								return ctx.project.store.runInTransaction(() => {
-									resequenceChapters(
-										ctx.project,
-										ctx.workId,
-										nextOrdered,
-										signal,
-									)
-
-									remapChapters(ctx.project.database, ctx.workId)
-									bumpOutlineRevision(ctx.project, ctx.workId)
-									const workRevision = ctx.project.store.bumpWorkRevision(
-										ctx.workId,
-									)
-									const { proposal } = recordExecutedAction(ctx.project, {
-										workId: ctx.workId,
-										sessionId: ctx.sessionId,
-										actionKind: 'source_edit_volumes:reorder_chapters',
-										targetKind: 'work',
-										targetId: ctx.workId,
-										targetRevision: workRevision,
-										title: '重排章节顺序',
-										summary: summaryText,
-										change: {
-											kind: 'text',
-											before: allChapters.map((c) => c.title).join('、'),
-											after: nextOrdered.map((c) => c.title).join('、'),
-										},
-									})
-
-									return { proposal, workRevision }
-								})
-							})
-						return {
-							content: [{ type: 'text', text: summaryText }],
-							details: {
-								ok: true,
-								action: params.action,
-								proposalId: proposal.proposalId,
-								workRevision,
-								affectedChapterIds: chapterOrder,
-								summaryText,
-							},
-						}
+						throw new DomainProjectError('conflict', '无法识别目录操作。')
 					},
 				)
 			} catch (error) {

@@ -1,3 +1,4 @@
+import { direct, emptyStage } from '@novelive/format/playback'
 import type {
 	PlaybackBeat,
 	ProgressMigrationInput,
@@ -6,7 +7,6 @@ import type {
 	SentenceRef,
 	StageSnapshot,
 } from '../../contract'
-import { direct, emptyStage } from '../../stage/state'
 import { captureSnapshot, sentenceKey } from '..'
 
 function rebuildSnapshots(

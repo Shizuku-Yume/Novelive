@@ -288,7 +288,7 @@ export function dropSuperseded(before: string, after: string) {
  * 把逐句改法套到现稿并校验，返回有变化的场次。提交时先跑一遍，
  * 有错当场退给审稿改；写入时再跑一遍，以当时的现稿为准。
  */
-async function applyFixes(
+export async function checkLineFixes(
 	project: DomainProject,
 	ref: ChapterRef,
 	fixes: readonly SceneLineFix[],
@@ -324,6 +324,7 @@ async function applyFixes(
 	}
 	const before = new Map(scenes.map((s) => [s.sceneId, s.source]))
 	return {
+		scenes,
 		errors,
 		changed: rows.filter(
 			(row) =>
@@ -334,14 +335,6 @@ async function applyFixes(
 	}
 }
 
-export async function checkLineFixes(
-	project: DomainProject,
-	ref: ChapterRef,
-	fixes: readonly SceneLineFix[],
-) {
-	return (await applyFixes(project, ref, fixes)).errors
-}
-
 /** 逐条试写，挑出能写进现稿的改法。 */
 export async function writableLineFixes(
 	project: DomainProject,
@@ -350,7 +343,7 @@ export async function writableLineFixes(
 ) {
 	const writable: SceneLineFix[] = []
 	for (const fix of fixes) {
-		const { errors } = await applyFixes(project, ref, [...writable, fix])
+		const { errors } = await checkLineFixes(project, ref, [...writable, fix])
 		if (!errors.length) writable.push(fix)
 	}
 	return writable
@@ -364,7 +357,11 @@ export async function saveLineFixes(
 	actor: CrewRole,
 	signal?: AbortSignal,
 ) {
-	const { errors, changed, customMarks } = await applyFixes(project, ref, fixes)
+	const { errors, changed, customMarks } = await checkLineFixes(
+		project,
+		ref,
+		fixes,
+	)
 	if (errors.length) throw new Error(errors.join('；'))
 	for (const { sceneId, source, removed } of changed)
 		await saveSceneScript(project, {

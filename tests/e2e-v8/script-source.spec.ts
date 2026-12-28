@@ -3,6 +3,75 @@ import { callCreator, publishV8Chapter } from './support/project'
 import { holdTurn } from './support/source-turn'
 import { localCrew, onStudio } from './support/studio'
 
+test('整句旁白形式：预览、改字、纸笺大字分页和署名', async () => {
+	await onStudio(test.info(), async (page, { workId }) => {
+		await publishV8Chapter(page, workId)
+		const button = (name: string) =>
+			page.getByRole('button', { name, exact: true })
+		const tab = (name: string) => page.getByRole('tab', { name, exact: true })
+		const script = page.getByTestId('script')
+		const line = (n: number) =>
+			script.getByRole('textbox', { name: `第 ${n} 行`, exact: true })
+		const details = async (n: number) => {
+			await script
+				.getByTestId('script-line')
+				.nth(n - 1)
+				.hover()
+			await button(`编辑第 ${n} 行细节`).click()
+		}
+		await button('剧本').click()
+		await details(1)
+		await tab('书信').click()
+		await button('收起细节').click()
+		await line(1).clear()
+		await expect(script.getByText('已暂存', { exact: true })).toBeVisible()
+		await button('设定集').click()
+		await button('剧本').click()
+		await details(1)
+		await expect(tab('书信')).toHaveAttribute('aria-selected', 'true')
+		await button('收起细节').click()
+		const letter = '灯下见。手紙を読んでください。請等我。See you tonight. '
+			.repeat(4)
+			.trim()
+		await line(1).fill(letter)
+		await details(2)
+		await tab('旁白').click()
+		await tab('署名').click()
+		await button('收起细节').click()
+		await line(2).fill('小林。')
+		await line(1).click()
+		await button('预览编辑').click()
+		const draft = page.getByTestId('draft-stage')
+		await expect(
+			draft.locator('[data-form="letter"] .nl-text-display'),
+		).toHaveText(letter)
+		await button('全屏试玩').click()
+		const stage = page.locator('.nl-player .nl-player-stage')
+		const viewport = stage.locator('.nl-player-text')
+		await expect(stage.locator('[data-form="letter"]')).toBeVisible()
+		await button('设置').click()
+		await page.getByRole('slider', { name: '字号' }).press('End')
+		await page.getByRole('slider', { name: '文字速度' }).press('End')
+		await tab('浅色纸笺').click()
+		await button('返回游戏').click()
+		await expect(viewport).toHaveCSS('font-size', '48px')
+		const pages = Number(await viewport.getAttribute('data-pages'))
+		expect(pages).toBeGreaterThan(1)
+		for (let pageNumber = 1; pageNumber <= pages; pageNumber++) {
+			await expect(viewport).toHaveAttribute('data-page', String(pageNumber))
+			await expect(viewport).toBeInViewport({ ratio: 1 })
+			if (pageNumber < pages) await page.keyboard.press('PageDown')
+		}
+		await expect(viewport).toHaveAttribute('data-text-finished', 'true')
+		await page.keyboard.press('PageDown')
+		await expect(
+			stage.locator('[data-form="signature"] .nl-text-display'),
+		).toHaveText('小林。')
+		await expect(viewport).toHaveCSS('text-align', 'end')
+		await expect(stage.locator('.nl-player-name')).toHaveCount(0)
+	})
+})
+
 test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async () => {
 	test.setTimeout(240000)
 	await onStudio(test.info(), async (page, { workId }, shot) => {
@@ -55,7 +124,7 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 			await compare.getByRole('textbox').fill('提灯者')
 			await compare.getByRole('button', { name: '新增场次' }).click()
 			await expect(page.getByTestId('scene')).toHaveCount(2)
-			await expect(compare).toContainText('第 1 至 1 段')
+			await expect(compare).toContainText('改编自第 1 段')
 			await button('合并下一场').click()
 			await expect(compare).toContainText('第 1 至 2 段')
 			await button('关闭对照').click()
@@ -68,6 +137,45 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 			// 边看边改：下面改一个字，上面的画面跟着换。
 			await line(2).fill('去看看灯吧，快点。')
 			await expect(stage).toContainText('去看看灯吧，快点。')
+			const key = {
+				workId,
+				ownerId: at.chapterId,
+				kind: 'script' as const,
+				baseRevision: (await callCreator(page, 'crew.chapters', { workId }))
+					.rows[0].revision,
+			}
+			const draft = async () =>
+				(await callCreator(page, 'crew.draft.get', key)).draft?.content
+			await expect(ui.getByText('已暂存', { exact: true })).toBeVisible()
+			const saved = await draft()
+			expect(saved).toBeDefined()
+			const instruction = ui.getByRole('textbox', { name: '给导演的要求' })
+			const prompt = '视线移向走廊尽头的灯。\n停一下，再回头看向门口。'
+			await instruction.fill(prompt)
+			await instruction.press('ControlOrMeta+End')
+			await instruction.pressSequentially('x')
+			await instruction.press('ControlOrMeta+z')
+			await expect(instruction).toHaveValue(prompt)
+			await expect(line(2)).toHaveValue('去看看灯吧，快点。')
+			await instruction.press('ControlOrMeta+Shift+z')
+			await expect(instruction).toHaveValue(prompt + 'x')
+			await instruction.press('ControlOrMeta+z')
+			await shot('script-preview-undo', instruction, async () => {
+				await expect(instruction).toHaveValue(prompt)
+				await expect(line(2)).toBeInViewport()
+				await expect(stage).toContainText('去看看灯吧，快点。')
+			})
+			await line(2).dispatchEvent('keydown', {
+				key: 'z',
+				ctrlKey: true,
+				isComposing: true,
+			})
+			await line(2).press('ControlOrMeta+Shift+z')
+			await expect(line(2)).toHaveValue('去看看灯吧，快点。')
+			expect(await draft()).toEqual(saved)
+			await line(2).press('ControlOrMeta+z')
+			await expect(line(2)).toHaveValue('去看看灯吧。')
+			await expect(stage).toContainText('去看看灯吧。')
 			await line(1).click()
 			await expect(stage).toContainText('夜色沉沉')
 			await button('退出预览').click()
@@ -75,6 +183,7 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 			expect((await board()).revision).toEqual(original.revision)
 			while (await button('撤销').isEnabled()) await button('撤销').click()
 			await expect(button('应用修改')).toBeDisabled()
+			await expect.poll(draft).toBeUndefined()
 			async function rewrite() {
 				await button('改写本场').click()
 				await page
@@ -137,6 +246,7 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 				'crew.rework.preview',
 				args,
 			)
+			gate.returnTwoImages()
 			const { batchId } = await callCreator(page, 'crew.rework.propose', {
 				...args,
 				previewRef,
@@ -185,6 +295,8 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 				)
 				.toBe(true)
 			await candidates.getByRole('button', { name: /画面 1/ }).click()
+			await expect(page.getByTestId('propose-mark')).toHaveCount(0)
+			await expect(page.getByText('新建标记提案')).toHaveCount(0)
 			await shot('script-images')
 			await button('采用所选').click()
 			await expect(candidates).toHaveCount(0)
@@ -208,12 +320,13 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 				workId,
 				assetId: 'corridor/day',
 			})
+			gate.returnTwoImages()
 			const bgRegen = await callCreator(page, 'editor.regenerateImage', {
 				workId,
 				assetId: 'corridor/day',
 				expectedRevision: bgRev.revision,
 				instruction: '夜雨灯影',
-				count: 2,
+				count: 1,
 			})
 			expect(bgRegen.status).toBe('candidates')
 			const charRev = await callCreator(page, 'editor.imageRevision', {
@@ -245,7 +358,7 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 						),
 				)
 				.toBe(true)
-			await editorBg.getByRole('button', { name: /画面 1/ }).click()
+			await editorBg.getByRole('button', { name: /画面 2/ }).click()
 			await button('采用所选').click()
 			await expect(editorBg).toHaveCount(0)
 			expect(
@@ -265,20 +378,40 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 				(await callCreator(page, 'editor.pendingResults', at)).results,
 			).toHaveLength(0)
 
-			// R619 标记提案：界面提交 editor.proposeMarks、采用与拒绝并回读 customMarks
-			await ui.getByRole('button', { name: /待选结果/ }).click()
+			// R619 标记提案：从文字标记提交，不丢失正在编辑的台词和撤销记录。
 			const markForm = page.getByTestId('propose-mark')
+			async function openMarkForm() {
+				await button('编辑第 2 行细节').press('Enter')
+				await button('新建标记提案').press('Space')
+				await page.keyboard.press('Tab')
+				await expect(markForm.getByLabel('标记名')).toBeFocused()
+			}
+			const beforeMark = await line(2).inputValue()
+			await line(2).fill('灯还亮着。')
+			await openMarkForm()
 			await markForm.getByLabel('标记名', { exact: true }).fill('glow')
+			const markName = markForm.getByLabel('标记名', { exact: true })
+			await markName.press('End')
+			await markName.pressSequentially('x')
+			await markName.press('ControlOrMeta+z')
+			await expect(markName).toHaveValue('glow')
+			await expect(line(2)).toHaveValue('灯还亮着。')
 			await markForm
 				.getByLabel('标记样式', { exact: true })
 				.fill('color: #ffa;')
 			await markForm.getByLabel('逐字生效', { exact: true }).check()
+			await shot('script-mark-proposal', markForm)
 			await markForm
 				.getByRole('button', { name: '提交标记提案', exact: true })
 				.click()
 			await expect(
 				ui.getByRole('button', { name: '待选结果 · 1', exact: true }),
 			).toBeVisible()
+			await expect(line(2)).toHaveValue('灯还亮着。')
+			await expect(button('新建标记提案')).toHaveCount(0)
+			await button('撤销').click()
+			await expect(line(2)).toHaveValue(beforeMark)
+			await line(2).fill('别熄灯。')
 			await ui.getByRole('button', { name: /待选结果/ }).click()
 			const suggestion = page.getByTestId('mark-suggestion')
 			await expect(suggestion).toContainText('标记提案 · glow')
@@ -294,7 +427,11 @@ test('S14 / R618–619：原文分界、舞台、讨论、待选改写', async (
 				)
 				.toEqual({ css: 'color: #ffa;', perChar: true })
 			expect((await board()).markSuggestions).toEqual([])
-			await ui.getByRole('button', { name: /待选结果/ }).click()
+			await expect(line(2)).toHaveValue('别熄灯。')
+			await button('撤销').click()
+			await expect(line(2)).toHaveValue(beforeMark)
+			await openMarkForm()
+			await expect(button('glow')).toBeVisible()
 			await markForm.getByLabel('标记名', { exact: true }).fill('fade')
 			await markForm
 				.getByLabel('标记样式', { exact: true })
@@ -441,7 +578,7 @@ test('第 13 项：跨原段拖动相邻两场的终点和起点，重读暂存�
 			await button('拖动终点').dragTo(paragraph(1), {
 				targetPosition: { x: 45, y: 4 },
 			})
-			await expect(compare).toContainText('第 1 至 1 段')
+			await expect(compare).toContainText('改编自第 1 段')
 			await commitBoundary(2, 1)
 			await button('第 2 场 · 屋内').click()
 			await expect(compare).toContainText('第 2 至 4 段')
@@ -450,7 +587,7 @@ test('第 13 项：跨原段拖动相邻两场的终点和起点，重读暂存�
 			await button('拖动起点').dragTo(paragraph(2), {
 				targetPosition: { x: 45, y: target.height - 4 },
 			})
-			await expect(compare).toContainText('第 4 至 4 段')
+			await expect(compare).toContainText('改编自第 4 段')
 			await commitBoundary(1, 3)
 			await expect(compare).toContainText('第 1 至 3 段')
 			await compare.getByTestId('source-link').click()
@@ -458,7 +595,7 @@ test('第 13 项：跨原段拖动相邻两场的终点和起点，重读暂存�
 			await expect(marks).toHaveText(paragraphs.slice(0, 3).map((p) => p.text))
 			await page.keyboard.press('Escape')
 			await button('第 2 场 · 屋内').click()
-			await expect(compare).toContainText('第 4 至 4 段')
+			await expect(compare).toContainText('改编自第 4 段')
 			await compare.getByTestId('source-link').click()
 			await expect(marks).toHaveText([paragraphs[3].text])
 		},

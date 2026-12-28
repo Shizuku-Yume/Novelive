@@ -10,6 +10,8 @@ import {
 	BookCopy,
 	BookOpen,
 	Check,
+	ChevronDown,
+	ChevronUp,
 	Columns2,
 	FileText,
 	ListChecks,
@@ -25,6 +27,7 @@ import {
 	Button,
 	Card,
 	ChapterNav,
+	Collapse,
 	ConfirmDialog,
 	IconButton,
 	KvRow,
@@ -108,6 +111,7 @@ export function Outline({
 	const [active, select] = useState<string>()
 	const [selected, check] = useState(new Set<string>())
 	const [bulk, toggle] = useState(false)
+	const [moreActions, showMoreActions] = useState(false)
 	const [volumes, expand] = useState(false)
 	const [source, read] = useState(false)
 	const [edit, begin] = useState<Edit>()
@@ -260,6 +264,52 @@ export function Outline({
 		restoreOriginal: t('恢复原始划分'),
 	}
 	const editable = !!draft.content && !draft.busy && (revisit || !!ref)
+	const single = chapters.length === 1
+	const bulkButton = (
+		<Button
+			variant="ghost"
+			icon={ListChecks}
+			disabled={!editable}
+			onClick={() => {
+				toggle(!bulk)
+				check(new Set())
+			}}
+		>
+			{bulk ? t('取消批量') : t('批量选择')}
+		</Button>
+	)
+	const suggestButton = (
+		<Button
+			variant="ghost"
+			icon={Sparkles}
+			onClick={() =>
+				open({
+					workId,
+					role: 'archivist',
+					item,
+					sessionId: item?.sessionId,
+					decisionRef: ref,
+					focus: {
+						kind: 'chapter',
+						id: chapterId,
+						chapterId,
+						label: chapter.title,
+					},
+				})
+			}
+		>
+			{t('整理建议')}
+		</Button>
+	)
+	const sourceButton = (
+		<Button
+			variant={single ? 'secondary' : 'ghost'}
+			icon={BookOpen}
+			onClick={() => read(!source)}
+		>
+			{source ? t('返回目录') : t('查看原文')}
+		</Button>
+	)
 	const reviewTitle = imported
 		? t('回看导入')
 		: revisit
@@ -284,17 +334,7 @@ export function Outline({
 				!imported &&
 				!source && (
 					<div className={s.headerActions}>
-						<Button
-							variant="ghost"
-							icon={ListChecks}
-							disabled={!editable}
-							onClick={() => {
-								toggle(!bulk)
-								check(new Set())
-							}}
-						>
-							{bulk ? t('取消批量') : t('批量选择')}
-						</Button>
+						{!single && bulkButton}
 						{!revisit && ref && (
 							<ReturnForRevision decision={ref} draft={draft} back={back} />
 						)}
@@ -393,6 +433,24 @@ export function Outline({
 						}
 					/>
 				</div>
+				{single && !imported && !source && (
+					<div className={s.sideActions}>
+						<Button
+							variant="ghost"
+							icon={moreActions ? ChevronUp : ChevronDown}
+							aria-expanded={moreActions}
+							onClick={() => showMoreActions(!moreActions)}
+						>
+							{t('更多操作')}
+						</Button>
+						<Collapse open={moreActions}>
+							<div className={s.stack}>
+								{suggestButton}
+								{bulkButton}
+							</div>
+						</Collapse>
+					</div>
+				)}
 				{!imported && !source && (ref || draft.draftId) && (
 					<div className={s.sideActions}>
 						<ProposalLink decision={ref} item={data.item} draft={draft} />
@@ -489,27 +547,7 @@ export function Outline({
 										{t('{{count}} 段', { count: chapter.paragraphCount })}
 									</span>
 									<div className={s.lineup}>
-										<Button
-											variant="ghost"
-											icon={Sparkles}
-											onClick={() =>
-												open({
-													workId,
-													role: 'archivist',
-													item,
-													sessionId: item?.sessionId,
-													decisionRef: ref,
-													focus: {
-														kind: 'chapter',
-														id: chapterId,
-														chapterId,
-														label: chapter.title,
-													},
-												})
-											}
-										>
-											{t('整理建议')}
-										</Button>
+										{single ? sourceButton : suggestButton}
 										{!source && (
 											<Button
 												variant="ghost"
@@ -722,34 +760,38 @@ export function Outline({
 										>
 											{actions.split}
 										</Button>
-										<Button
-											icon={BookCopy}
-											disabled={!next}
-											onClick={() =>
-												structure({
-													kind: 'merge',
-													workId,
-													chapterId,
-													nextChapterId: next.chapterId,
-												})
-											}
-										>
-											{actions.merge}
-										</Button>
-										<div className={s.move}>
-											<IconButton
-												label={t('上移')}
-												icon={ArrowUp}
-												disabled={position === 0}
-												onClick={() => move(-1)}
-											/>
-											<IconButton
-												label={t('下移')}
-												icon={ArrowDown}
-												disabled={!next}
-												onClick={() => move(1)}
-											/>
-										</div>
+										{!single && (
+											<>
+												<Button
+													icon={BookCopy}
+													disabled={!next}
+													onClick={() =>
+														structure({
+															kind: 'merge',
+															workId,
+															chapterId,
+															nextChapterId: next.chapterId,
+														})
+													}
+												>
+													{actions.merge}
+												</Button>
+												<div className={s.move}>
+													<IconButton
+														label={t('上移')}
+														icon={ArrowUp}
+														disabled={position === 0}
+														onClick={() => move(-1)}
+													/>
+													<IconButton
+														label={t('下移')}
+														icon={ArrowDown}
+														disabled={!next}
+														onClick={() => move(1)}
+													/>
+												</div>
+											</>
+										)}
 									</div>
 								)}
 								{!source &&
@@ -802,13 +844,7 @@ export function Outline({
 													? t('选择下一章的起始段落')
 													: t('原文对照')}
 										</h3>
-										<Button
-											variant="ghost"
-											icon={BookOpen}
-											onClick={() => read(!source)}
-										>
-											{source ? t('返回目录') : t('查看原文')}
-										</Button>
+										{!single && sourceButton}
 									</div>
 									{paragraphs.map((p, i) => (
 										<div

@@ -29,7 +29,7 @@ export const BIBLE_WRITE_FIELDS: Record<
 	string
 > = {
 	character:
-		'name、major（主要角色 true，配角 false）、firstSeenChapter（首次登场章节编号）；identity（身份）、stature（身高相对普通成年人的比例，成年人 1、孩子约 0.75、巨汉约 1.3、掌心大小的精灵 0.1）、personality（性格）、speech（说话方式）；外貌填 appearance.description，只写长相、体型和一直不离身的配饰，会换的衣服写进所属造型，不写某一刻的姿势、动作和地点；视觉锚点和主色填在 appearance 内；造型填 costumes 数组，每项含 id、name（2–6 字短名）、description（逐件写穿戴的款式和颜色，不写中途才得到的武器道具）、fromChapter；voice.samples 仅有 2–3 条真实引文时填写，每项如 {"paragraphId":"p0001","quote":"下雨了。"}，段号必须用原文返回的字符串，不是数字',
+		'name、major（主要角色 true，配角 false）、firstSeenChapter（首次登场章节编号）；identity（身份）、stature（身高相对普通成年人的比例，成年人 1、孩子约 0.75、巨汉约 1.3、掌心大小的精灵 0.1）、personality（性格）、speech（说话方式）；外貌填 appearance.description，只写长相、体型和一直不离身的配饰，会换的衣服写进所属造型，不写某一刻的姿势、动作和地点；视觉锚点和主色填在 appearance 内；造型填 costumes 数组，每项含 id、name（2–6 字短名）、description（逐件写穿戴的款式和颜色，不写中途才得到的武器道具）、fromChapter。角色或单套造型可填 reuse：临时陪衬填 "one-off"（分镜需要时再画），正面对手、后文复现或标志性形态填 "reusable"，不能按出场次数判断。仅限特定事件且不能用常态站姿表现的造型另填 eventOnly: true（仍保留衣着供插画使用，临时坐下不算）；voice.samples 仅有 2–3 条真实引文时填写，每项如 {"paragraphId":"p0001","quote":"下雨了。"}，段号必须用原文返回的字符串，不是数字',
 	location: 'name、description',
 	relation: 'from、to（已保存的角色编号）、description',
 	timeline: 'chapterId（目录中的章节编号）、event（单个事件的文本）',
@@ -37,7 +37,8 @@ export const BIBLE_WRITE_FIELDS: Record<
 		'description、plantedChapter（埋设处章节编号）；可选 resolvedChapter',
 	style: 'description（画法，不写剧情）；可选 narration',
 	glossary: 'original、written、category；可选 pronunciation、note',
-	outline: 'overview、chapters（每章一个 {chapterId, progress}）、summary',
+	outline:
+		'overview、chapters（每章一个 {chapterId, progress, actionScenes}；actionScenes 为原文中需要连续表现动作变化的场面数，没有填 0，无法判断时省略）、summary',
 }
 
 export const BIBLE_WRITE_DESCRIPTION = [

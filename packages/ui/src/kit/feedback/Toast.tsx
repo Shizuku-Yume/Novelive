@@ -131,7 +131,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 	return (
 		<ToastContext.Provider value={push}>
 			{children}
-			<div role="status" aria-live="polite" className={styles.stack}>
+			<div
+				role="status"
+				aria-live="polite"
+				className={styles.stack}
+				data-toast-stack
+			>
 				{items.map((toast) => {
 					const Icon = toast.icon
 					if (toast.action)

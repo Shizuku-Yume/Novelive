@@ -32,6 +32,16 @@ const stepNames = styleStepNameValues
 const composeTrialPromptAsset = loadPrompt('style.compose-trial')
 const composeTrialOutput = obj({ prompt: str({ minLength: 1 }) })
 
+function trialExclusions(tags: string[] | undefined) {
+	if (!tags?.length) return ''
+	const exclusions = new Set<string>()
+	for (const tag of tags) {
+		const value = tag.trim()
+		if (value) exclusions.add(value)
+	}
+	return exclusions.size ? `画面排除要求：${[...exclusions].join('；')}` : ''
+}
+
 export function registerTrialCommands(
 	registry: CommandRegistryLike,
 	ctx: StyleCommandContext,
@@ -169,7 +179,12 @@ export function registerTrialCommands(
 					...(trimmedCharacter
 						? { characterDescriptionFallback: trimmedCharacter }
 						: {}),
-					style: effectiveDescription(style),
+					style: [
+						effectiveDescription(style),
+						trialExclusions(style.negativePrompts),
+					]
+						.filter(Boolean)
+						.join('\n'),
 					references: drawingReferences,
 					characters: [],
 					keep: [],
@@ -313,6 +328,7 @@ export function registerTrialCommands(
 				styleText
 					? `画风描述（仅作题材参考，禁止抄画风词进结果）：\n${styleText}`
 					: undefined,
+				trialExclusions(style.negativePrompts),
 				input.characterDescription?.trim()
 					? `角色描述：\n${input.characterDescription.trim()}`
 					: undefined,

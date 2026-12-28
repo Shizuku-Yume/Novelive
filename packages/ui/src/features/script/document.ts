@@ -1,5 +1,13 @@
 import type { CommandOutput, DraftContent } from '@novelive/creator/contract'
-import { compileEditorScript, editScriptLine } from '@novelive/format/script'
+import {
+	compileEditorScript,
+	editScriptLine,
+	type NarrationForm,
+	nameplate,
+	readNameplate,
+	readNarrationForm,
+	type TextLine,
+} from '@novelive/format/script'
 import { call, type Position } from '../source'
 
 export type Editor = CommandOutput<'editor.open'>
@@ -9,25 +17,60 @@ export type Line = {
 	actions: string[]
 	speaker: string
 	alias: string
+	voiceSource?: TextLine['voiceSource']
 	inner: boolean
+	form?: NarrationForm
 	kind: 'say' | 'wait' | 'caption'
 	body: string
 	continuation: boolean
 	original?: string
 }
+export function formLabel(form: NarrationForm, t: (key: string) => string) {
+	switch (form) {
+		case 'letter':
+			return t('书信')
+		case 'signature':
+			return t('署名')
+		case 'announcement':
+			return t('报幕')
+	}
+}
+
+export function sourceLabel(
+	from: number,
+	to: number,
+	t: (key: string, values: Record<string, number>) => string,
+) {
+	return from === to
+		? t('改编自第 {{n}} 段', { n: from })
+		: t('改编自第 {{from}} 至 {{to}} 段', { from, to })
+}
+
 export type Scene = {
 	sceneId: string
 	sourceIds: string[]
 	title: string
 	lines: Line[]
 	prefix: string[]
+	// Opening audio stays with the scene. Preserve its original position among visual cues.
+	audio?: { cue: string; at: number }[]
 	suffix: string[]
 	newline: string
+	// Physical separators for mixed-ending files; new rows use the first ending.
+	separators?: string[]
 }
 
 // Keep the original scene text byte-for-byte wherever possible. A stage cue travels with
 // its sentence, not with the gap left behind when a block is moved.
 const idPattern = /\s+#([\da-f]{4})\s*$/
+export function savedSentence(line: Line) {
+	return (
+		line.kind !== 'wait' &&
+		line.original &&
+		idPattern.exec(line.original)?.[1] === line.id &&
+		plain(line.body).trim().length > 0
+	)
+}
 export function readLine(raw: string, actions: string[], id: string): Line {
 	const text = raw.trim().replace(idPattern, '')
 	const [, speaker = '', before, alias = '', after] =
@@ -41,21 +84,26 @@ export function readLine(raw: string, actions: string[], id: string): Line {
 			: 'say'
 	const body = text.replace(/^(?:@(?:wait|caption)\b|[^:]*:)\s*/, '')
 	const marker = kind === 'caption' ? /\s+wait$/ : /\s+cont$/
+	const content = body.replace(marker, '')
+	const form =
+		!speaker && kind === 'say' ? readNarrationForm(content) : undefined
 	return {
 		id,
 		actions,
 		speaker,
-		alias,
+		alias: '',
+		...(before || after ? { alias } : readNameplate(alias.trim())),
 		inner: !!(before ?? after),
 		kind,
-		body: body.replace(marker, ''),
+		...(form ?? { body: content }),
 		continuation: marker.test(body),
 		original: raw,
 	}
 }
 export function readScene({ sceneId, sourceIds, nvs }: Raw): Scene {
-	const newline = nvs.includes('\r\n') ? '\r\n' : '\n'
-	const raw = nvs.split(newline)
+	const raw = nvs.split(/\r\n?|\n/)
+	const endings = nvs.includes('\r') ? nvs.match(/\r\n?|\n/g) : undefined
+	const newline = endings?.[0] ?? '\n'
 	const source = raw.findIndex((s) => /^\s*source\s/.test(s))
 	const title =
 		raw
@@ -66,9 +114,15 @@ export function readScene({ sceneId, sourceIds, nvs }: Raw): Scene {
 	let first = source + 1
 	while (first < raw.length && !raw[first].trim()) first++
 	const prefix = raw.slice(0, first)
+	let audio: Scene['audio']
 	const lines: Line[] = []
 	let actions: string[] = []
 	for (const row of raw.slice(first)) {
+		if (!lines.length && /^\s*@(sound|music)\s/.test(row)) {
+			audio ??= []
+			audio.push({ cue: row, at: actions.length + audio.length })
+			continue
+		}
 		if (
 			!/^\s*(?:@(?:wait|caption)\b|(?:[a-z0-9_-]+(?:\s+\(inner\))?(?:\s+as\s+[^:]+)?)?:)/.test(
 				row,
@@ -81,8 +135,54 @@ export function readScene({ sceneId, sourceIds, nvs }: Raw): Scene {
 		lines.push(readLine(row, actions, id))
 		actions = []
 	}
-	return { sceneId, sourceIds, title, lines, prefix, suffix: actions, newline }
+	return {
+		sceneId,
+		sourceIds,
+		title,
+		lines,
+		prefix,
+		audio,
+		suffix: actions,
+		newline,
+		separators: endings?.some((ending) => ending !== newline)
+			? endings
+			: undefined,
+	}
 }
+export function setSceneAudio(
+	scene: Scene,
+	channel: 'sound' | 'music',
+	value: string,
+): Scene {
+	const current = scene.audio ?? []
+	const previous = current.find(({ cue }) =>
+		cue.trimStart().startsWith(`@${channel}`),
+	)
+	if (previous) {
+		const cue = previous.cue.replace(
+			/^(\s*@\w+\s+)\S+/,
+			(_, start) => start + value,
+		)
+		return {
+			...scene,
+			audio: current.map((item) =>
+				item === previous ? { ...item, cue } : item,
+			),
+		}
+	}
+	const at = (current.at(-1)?.at ?? -1) + 1
+	const index = scene.prefix.length + at
+	return {
+		...scene,
+		audio: [...current, { cue: `@${channel} ${value}`, at }],
+		separators: scene.separators?.toSpliced(
+			index,
+			0,
+			scene.separators[index - 1] ?? scene.newline,
+		),
+	}
+}
+
 export function allocate(lines: Line[]) {
 	const ids = new Set(lines.map((l) => l.id))
 	for (let i = 0; i <= 65535; i++) {
@@ -104,14 +204,49 @@ export function inserted(lines: Line[], speaker: string, body = ''): Line {
 		actions: [],
 	}
 }
-export function amend(line: Line, patch: Partial<Line>): Line {
-	return { ...line, original: undefined, ...patch }
+export function amend(
+	line: Line,
+	patch: Partial<Line>,
+	speakerName?: string,
+): Line {
+	const next = { ...line, original: undefined, ...patch }
+	if (next.speaker) delete next.form
+	if (next.speaker !== line.speaker || next.inner || next.kind !== 'say')
+		delete next.voiceSource
+	else if (
+		next.voiceSource &&
+		(patch.alias !== undefined || patch.voiceSource)
+	) {
+		const fallback =
+			speakerName ?? next.voiceSource.fallback ?? line.voiceSource?.fallback
+		if (!next.alias && !fallback) delete next.voiceSource
+		else
+			next.voiceSource = {
+				source: next.voiceSource.source,
+				...(!next.alias && { fallback }),
+			}
+	}
+	return next
 }
 export const changeSpeaker = (line: Line, speaker: string) =>
-	amend(line, { speaker, alias: '', kind: 'say', inner: false })
+	amend(line, {
+		speaker,
+		alias: '',
+		kind: 'say',
+		inner: false,
+		voiceSource: undefined,
+	})
+export function speakerLabel(line: Line, name?: string) {
+	return nameplate(
+		{ alias: line.alias || undefined, voiceSource: line.voiceSource },
+		name,
+	)
+}
 export function lineText(line: Line) {
 	if (line.original !== undefined) return line.original
-	const { speaker, inner, alias, kind, body, continuation, id } = line
+	const { speaker, inner, kind, form, continuation, id } = line
+	const alias = speakerLabel(line)
+	const body = form ? `{form ${form}}${line.body}{/form}` : line.body
 	const head =
 		kind !== 'say'
 			? '@' + kind
@@ -128,15 +263,26 @@ export function lineText(line: Line) {
 	)
 }
 export function encode(scene: Scene): Raw {
-	const { sceneId, sourceIds } = scene
+	const { sceneId, sourceIds, prefix, lines, suffix, audio } = scene
+	const rows = [...prefix]
+	if (audio) {
+		const opening = lines[0]?.actions ?? suffix
+		rows.push(...opening)
+		for (const { cue, at } of audio) rows.splice(prefix.length + at, 0, cue)
+	}
+	for (const [i, line] of lines.entries()) {
+		if (!audio || i > 0) rows.push(...line.actions)
+		rows.push(lineText(line))
+	}
+	if (!audio || lines.length) rows.push(...suffix)
+	if (scene.separators) {
+		for (let i = 0; i < rows.length - 1; i++)
+			rows[i] += scene.separators[i] ?? scene.newline
+	}
 	return {
 		sceneId,
 		sourceIds,
-		nvs: [
-			...scene.prefix,
-			...scene.lines.flatMap((line) => [...line.actions, lineText(line)]),
-			...scene.suffix,
-		].join(scene.newline),
+		nvs: rows.join(scene.separators ? '' : scene.newline),
 	}
 }
 export function withSource(scene: Scene, sourceIds: string[]) {
@@ -177,6 +323,7 @@ export function cut(scene: Scene, index: number, title: string) {
 				{
 					...scene,
 					sceneId: crypto.randomUUID().slice(0, 8),
+					audio: undefined,
 					lines: scene.lines.slice(index),
 				},
 				title,
@@ -356,9 +503,11 @@ export function removeMark(body: string, index: number): string {
 }
 
 export type CueLabels = {
+	audio: (channel: 'sound' | 'music', value: string) => string
 	bg: string
 	action: string
 	hide: string
+	shadow: (mode: string) => string
 	wait: (sec: string) => string
 	picture: (n: number) => string
 	expression: (n: number) => string
@@ -400,6 +549,8 @@ export function formatCue(
 ): string {
 	const parts = cue.trim().split(/\s+/)
 	const head = parts[0]
+	if (head === '@sound') return labels.audio('sound', parts[1])
+	if (head === '@music') return labels.audio('music', parts[1])
 	if (head === '@bg' && parts[1])
 		return assetDisplayName(editor, parts[1], labels)
 	if (head === '@show' && parts[1]) {
@@ -416,9 +567,10 @@ export function formatCue(
 		const slot = parts[2] ? labels.slots[parts[2]] : undefined
 		return [speaker, slot, expr].filter(Boolean).join(' · ')
 	}
-	if (head === '@hide' && parts[1]) {
+	if ((head === '@hide' || head === '@shadow') && parts[1]) {
 		const speaker = editor.speakerNames[parts[1]]
-		return speaker ? `${labels.hide} · ${speaker}` : labels.hide
+		const label = head === '@shadow' ? labels.shadow(parts[2]) : labels.hide
+		return speaker ? `${label} · ${speaker}` : label
 	}
 	if (head === '@wait' && parts[1]) return labels.wait(parts[1])
 	return labels.action

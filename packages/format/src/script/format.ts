@@ -1,5 +1,6 @@
 import { actionSpec } from './grammar'
 import type { Inline, Scene, ScriptLine } from './schema'
+import { nameplate } from './speakers'
 
 function formatInline(part: Inline): string {
 	switch (part.type) {
@@ -38,8 +39,9 @@ export function formatLine(line: ScriptLine) {
 	const text = line.content.map(formatInline).join('')
 	if (line.kind === 'caption')
 		return `@caption ${text}${line.click ? ' wait' : ''}${id}`
+	const label = nameplate(line)
 	const prefix = line.speaker
-		? `${line.speaker}${line.kind === 'inner' ? ' (inner)' : ''}${line.alias ? ` as ${line.alias}` : ''}`
+		? `${line.speaker}${line.kind === 'inner' ? ' (inner)' : ''}${label ? ` as ${label}` : ''}`
 		: ''
 	return `${prefix}: ${text}${line.click ? '' : ' cont'}${id}`
 }

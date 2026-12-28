@@ -17,7 +17,9 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { humanizeError } from '../../format/errors'
+import { scoped } from '../../i18n'
 import {
+	Button,
 	type ChatAttachment,
 	Composer,
 	CREW_ROLE_META,
@@ -26,6 +28,7 @@ import {
 	useToast,
 } from '../../kit'
 import { attachmentUrl, call } from './api'
+import { authorityLabel } from './authority'
 import { locate, type Target, useSessions } from './host'
 import s from './Sessions.module.css'
 
@@ -64,7 +67,9 @@ async function readDraft(
 ) {
 	const { draft } = await call('crew.draft.get', key)
 	const content =
-		draft && !wasSent(draft) && hasContent(draft.content)
+		draft &&
+		!wasSent(draft) &&
+		(hasContent(draft.content) || draft.content.authority)
 			? draft.content
 			: { page, focus, decisionRef, replyToEntryId }
 	return { draft, content }
@@ -85,28 +90,68 @@ async function saveDraft(
 	return draft
 }
 
+function uploadImage(
+	saved: DraftRecord,
+	filename: string,
+	mimeType: string,
+	url: string,
+) {
+	const { workId, ownerId: sessionId, draftId, baseRevision } = saved
+	return call('session.attachment.upload', {
+		workId,
+		filename,
+		mimeType,
+		dataBase64: url.split(',')[1],
+		draft: { workId, sessionId, ref: { draftId, baseRevision } },
+	})
+}
+
 // 在选区动作里写入，不等面板挂载。和文字、附件、发送共用同一条草稿队列。
 export async function appendCitations(
 	target: Target,
 	citations: NonNullable<DraftContent['citations']>,
-	fail: (reason: unknown) => void,
+	toast: (message: string) => void,
 ) {
+	const t = scoped('sessions')
 	const sessionId = await locate(target)
 	const key = sessionKey(target.workId, sessionId)
 	await enqueue(
 		`${target.workId}:${sessionId}`,
 		async () => {
 			const { draft, content } = await readDraft(key, target)
-			await saveDraft(
+			const selecting = target.authority === 'selected_lines'
+			// 普通引用不能变成可改的句子；重新选段则以这次选中的整组为准。
+			if (
+				selecting &&
+				content.authority !== 'selected_lines' &&
+				content.citations?.length
+			)
+				return toast(t('草稿中有普通引用。请先移除引用，再选择要修改的句子。'))
+			if (!selecting && content.authority === 'selected_lines')
+				return toast(t('只改选段时不能添加普通引用。请先切换本轮范围。'))
+			const retarget = selecting || Boolean(target.stageFrame)
+			const saved = await saveDraft(
 				key,
 				{
 					...content,
-					citations: [...(content.citations ?? []), ...citations],
+					...(retarget && {
+						page: target.page,
+						focus: target.focus,
+						decisionRef: undefined,
+						replyToEntryId: undefined,
+					}),
+					authority: target.authority ?? content.authority,
+					citations: selecting
+						? citations
+						: [...(content.citations ?? []), ...citations],
 				},
 				draft,
+				retarget,
 			)
+			if (target.stageFrame)
+				await uploadImage(saved, 'preview.png', 'image/png', target.stageFrame)
 		},
-		fail,
+		(reason) => toast(humanizeError(reason).message),
 	)
 	return sessionId
 }
@@ -137,7 +182,17 @@ export function Draft({
 	leading?: ReactNode
 	extraActions?: ReactNode
 	session: Pick<SessionSummaryDto, 'sessionId' | 'workId' | 'role' | 'status'> &
-		Partial<Pick<SessionSummaryDto, 'anchorKind' | 'anchorId' | 'scopeRefs'>>
+		Partial<
+			Pick<
+				SessionSummaryDto,
+				| 'anchorKind'
+				| 'anchorId'
+				| 'scopeRefs'
+				| 'manualTurn'
+				| 'authority'
+				| 'executionId'
+			>
+		>
 	target: Target
 	attempts: Map<string, string>
 	focusInput?: boolean
@@ -158,6 +213,7 @@ export function Draft({
 	const [timing, setTiming] = useState<'next_image' | 'interrupt_one'>(
 		'next_image',
 	)
+	const [mode, setMode] = useState<'steer' | 'follow_up'>('steer')
 	const [images, setImages] = useState(new Map<string, string>())
 	const [error, setError] = useState<string>()
 	const fail = useCallback(
@@ -226,12 +282,15 @@ export function Draft({
 	)
 	useEffect(() => {
 		if (!quote || !draft || pending) return
-		update({
-			...draft,
-			citations: [...(draft.citations ?? []), quote],
-		})
+		if (draft.authority === 'selected_lines')
+			toast(t('只改选段时不能添加普通引用。请先切换本轮范围。'))
+		else
+			update({
+				...draft,
+				citations: [...(draft.citations ?? []), quote],
+			})
 		clearQuote?.()
-	}, [quote, draft, update, clearQuote, pending])
+	}, [quote, draft, update, clearQuote, pending, toast, t])
 	if (!draft)
 		return error ? (
 			<span role="alert" className={s.error}>
@@ -249,17 +308,7 @@ export function Draft({
 				record.current = saved
 				for (const file of files) {
 					const url = await readImage(file)
-					const result = await call('session.attachment.upload', {
-						workId,
-						filename: file.name,
-						mimeType: file.type,
-						dataBase64: url.split(',')[1],
-						draft: {
-							workId,
-							sessionId,
-							ref: { draftId: saved.draftId, baseRevision: saved.baseRevision },
-						},
-					})
+					const result = await uploadImage(saved, file.name, file.type, url)
 					setImages((old) => new Map(old).set(result.relativePath, url))
 					const after = await call('crew.draft.get', key)
 					if (after.draft?.draftId !== saved.draftId)
@@ -283,6 +332,18 @@ export function Draft({
 	)?.[0]
 	const canInterrupt =
 		role === 'painter' && recipient === role && attempt && !current.decisionRef
+	const running = recipient === role && session.status === 'running'
+	const pipeline = running && !session.manualTurn
+	const inherited = running ? session.authority : undefined
+	const selected = current.authority === 'selected_lines'
+	const noScope = pipeline || canInterrupt || (running && mode === 'follow_up')
+	const onlyRead = inherited === 'read_only'
+	const cannotChooseImages = onlyRead || inherited === 'selected_lines'
+	const scopeConflict =
+		current.authority &&
+		(noScope ||
+			(onlyRead && selected) ||
+			(cannotChooseImages && current.authority === 'no_images'))
 	function send() {
 		const text = mentions
 			? current.text
@@ -290,6 +351,18 @@ export function Draft({
 					.trimStart()
 			: current.text
 		const content = { ...current, text }
+		if (scopeConflict) {
+			setError(t('当前任务不接受此范围。请沿用当前范围或等任务结束。'))
+			return
+		}
+		if (selected && !current.citations?.length) {
+			setError(t('请从剧本重新选句，或切换本轮范围。'))
+			return
+		}
+		if (selected && recipient !== 'writer' && recipient !== 'producer') {
+			setError(t('请将选段发给编剧或制片。'))
+			return
+		}
 		if (!hasContent(content)) {
 			setError(t('请填写正文、添加附件或引用。'))
 			return
@@ -326,7 +399,9 @@ export function Draft({
 						workId,
 						sessionId: id,
 						draft: { draftId: saved.draftId, baseRevision: saved.baseRevision },
-						mode: session.status === 'running' ? 'steer' : 'auto',
+						mode: running && !canInterrupt ? mode : 'auto',
+						expectedExecutionId:
+							running && !canInterrupt ? session.executionId : undefined,
 						...(canInterrupt
 							? { assetAttemptId: attempt, imageTiming: timing }
 							: {}),
@@ -360,6 +435,7 @@ export function Draft({
 				}
 				setPending(false)
 				setExpanded(false)
+				setMode('steer')
 				setDraft((value) => (value === current ? next : value))
 				setImages(new Map())
 				if (follow.current) {
@@ -402,7 +478,11 @@ export function Draft({
 		...(current.decisionRef ? [{ id: 'decision', label: t('当前决定') }] : []),
 		...(current.citations ?? []).map((citation, index) => ({
 			id: 'quote:' + index,
-			kind: 'citation' in citation ? t('选区') : t('引用'),
+			kind: selected
+				? t('可改')
+				: 'citation' in citation
+					? t('选区')
+					: t('引用'),
 			label: `${citation.label} · ${citation.excerpt}`,
 		})),
 	]
@@ -433,6 +513,96 @@ export function Draft({
 				<span role="alert" className={s.error}>
 					{error}
 				</span>
+			)}
+			{!dock &&
+				running &&
+				!canInterrupt &&
+				(session.manualTurn || role === 'writer') && (
+					<div className={s.actions}>
+						<SegmentedTabs
+							size="sm"
+							ariaLabel={t('处理时机')}
+							items={[
+								{ value: 'steer', label: t('本轮纠正'), disabled: pending },
+								{
+									value: 'follow_up',
+									label: t('之后再做'),
+									disabled: pending || !!current.authority,
+								},
+							]}
+							value={mode}
+							onChange={setMode}
+						/>
+						{mode === 'follow_up' && inherited && (
+							<span className={s.hint}>
+								{t('本轮：{{scope}}', { scope: authorityLabel(inherited) })}
+							</span>
+						)}
+					</div>
+				)}
+			{!dock && !noScope ? (
+				<div className={s.actions}>
+					<span className={s.hint}>
+						{inherited
+							? t('本轮：{{scope}}', { scope: authorityLabel(inherited) })
+							: t('本轮范围')}
+					</span>
+					<SegmentedTabs<NonNullable<DraftContent['authority']> | 'default'>
+						size="sm"
+						ariaLabel={t('本轮范围')}
+						items={[
+							{
+								value: 'default',
+								label: running ? t('沿用') : t('普通'),
+								disabled: pending,
+							},
+							{
+								value: 'read_only',
+								label: authorityLabel('read_only'),
+								disabled: pending,
+							},
+							{
+								value: 'no_images',
+								label: authorityLabel('no_images'),
+								disabled: pending || cannotChooseImages,
+							},
+							...(selected
+								? [
+										{
+											value: 'selected_lines' as const,
+											label: authorityLabel('selected_lines'),
+											disabled: pending || onlyRead,
+										},
+									]
+								: []),
+						]}
+						value={current.authority ?? 'default'}
+						onChange={(value) =>
+							update({
+								...current,
+								authority: value === 'default' ? undefined : value,
+							})
+						}
+					/>
+				</div>
+			) : (
+				current.authority && (
+					<div className={s.actions}>
+						<span className={s.hint}>
+							{t('本轮：{{scope}}', {
+								scope: authorityLabel(current.authority),
+							})}
+						</span>
+						<Button
+							size="sm"
+							variant="ghost"
+							disabled={pending}
+							onClick={() => update({ ...current, authority: undefined })}
+						>
+							{t('取消限制')}
+						</Button>
+					</div>
+				)
 			)}
 			{canInterrupt && (
 				<SegmentedTabs

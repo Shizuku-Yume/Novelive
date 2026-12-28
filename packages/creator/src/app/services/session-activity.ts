@@ -10,6 +10,7 @@ import { historicalSessionTitle } from '../../domain/session-title'
 import {
 	isChildSession,
 	isManualSession,
+	manualTurn,
 	readAnchorRedirect,
 	sessionExecution,
 } from '../../domain/sessions'
@@ -43,15 +44,22 @@ export function sessionIdentity(
 ) {
 	const entry = project.store.sessions.getEntry(session.sessionId, seq)
 	const execution = sessionExecution(project, session.sessionId)
+	// 重试不一定追加新消息。会话摘要跟随执行，历史条目保留原归属。
+	const current =
+		seq === undefined &&
+		(execution?.status === 'running' || execution?.status === 'interrupted')
+	const turn = current
+		? manualTurn(project, session.sessionId, execution.taskId)
+		: undefined
 	const focus = sanitizeFocus(entry?.focus ?? null)
 	if (focus?.label) focus.label = resolve(focus.label)
-	// 交接行属于发起它的执行。重试会话尾轮时，必须与本会话的中断记录配对。
 	const ownExecution =
-		(seq === undefined && execution?.status === 'interrupted') ||
+		current ||
 		(execution?.status === 'running' &&
 			!entry?.executionId &&
 			entry?.kind !== 'sync')
 	return {
+		...(turn ? { manualTurn: true, authority: turn.current?.authority } : {}),
 		origin: entry?.origin ?? session.origin,
 		executorRole: entry?.executorRole ?? session.role,
 		focus,

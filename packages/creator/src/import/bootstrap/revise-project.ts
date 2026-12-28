@@ -4,7 +4,17 @@ import { projectFiles } from '@novelive/format/model'
 import { ImportFailureError, importFailure } from '../../app/import-errors'
 import { createPresetWorkflowSteps } from '../../crew'
 import { contentRefForBytes } from '../../domain/assets'
-import { auditedTransaction, DomainProjectError } from '../../domain/project'
+import {
+	musicCatalogueFile,
+	readPublishedMusic,
+	workMusicPath,
+} from '../../domain/music'
+import {
+	auditedTransaction,
+	DomainProjectError,
+	withResourceLock,
+} from '../../domain/project'
+import { existing } from '../../fs-error'
 import { Project, seedImportedWorkInDomainDb } from '../../project'
 import { type WrittenVolumeLayout, writeTxtLayout } from '../txt'
 
@@ -126,98 +136,135 @@ async function reviseProject(
 	// CON-2 顺序：卷合并丢弃的作品必须在 volumes/source/chapters 搬动
 	// 之前就完成释放（blocked + invalidated + 在途加载 settle）。
 	await release?.(ids.slice(volumes.length))
-	const oldVolume = project.database.prepare(
-		'SELECT volume_id FROM work WHERE work_id=?',
-	)
-	let swapped = false
-	let writtenWorks: WrittenVolumeLayout[]
-	try {
-		for (const [path, previous] of staged) {
-			await rm(previous, { recursive: true, force: true })
-			await rename(path, previous)
-		}
-		swapped = true
-		checkAborted()
-		writtenWorks = await writeTxtLayout(project, volumes, {
-			title,
-			language: layout.language,
-			workIds: ids,
-			settings,
-			signal,
-		})
-		// 核对重写会替换整棵 volumes；沿用作品自己的已选快照，不重新查库。
-		for (const { workId, volumeId } of writtenWorks) {
-			const previousVolumeId = oldVolume.get(workId)?.volume_id
-			if (typeof previousVolumeId !== 'string') continue
-			const previous = projectFiles.work(previousVolumeId, workId)
-			const styleReference = (
-				await project.read({
-					...previous,
-					path: previous.path.replace(/^volumes\//, 'volumes.previous/'),
-				})
-			).styleReference
-			if (!styleReference) continue
-			for (const sample of styleReference.samples) {
+	await withResourceLock(
+		project,
+		ids.map((id) => `music:${id}`),
+		async () => {
+			const oldVolume = project.database.prepare(
+				'SELECT volume_id FROM work WHERE work_id=?',
+			)
+			let swapped = false
+			let writtenWorks: WrittenVolumeLayout[]
+			try {
+				for (const [path, previous] of staged) {
+					await rm(previous, { recursive: true, force: true })
+					await rename(path, previous)
+				}
+				swapped = true
 				checkAborted()
-				const { path, contentId } = sample.contentRef
-				const bytes = await project.readFile(
-					path.replace(/^volumes\//, 'volumes.previous/'),
-				)
-				if (contentRefForBytes(path, bytes).contentId !== contentId)
-					throw new DomainProjectError(
-						'conflict',
-						'作品画风样本已变化，请重新选择画风。',
-					)
-				sample.contentRef.path = `volumes/${volumeId}/works/${workId}/assets/style/samples/${contentId}.webp`
-				await project.writeFile(sample.contentRef.path, bytes)
-			}
-			const file = projectFiles.work(volumeId, workId)
-			await project.write(file, {
-				...(await project.read(file)),
-				styleReference,
-			})
-		}
-		checkAborted()
-		auditedTransaction(project.database, () => {
-			remapLayout(project.database, report.structure, layout, ids, writtenWorks)
-			for (const droppedId of ids.slice(volumes.length)) {
-				project.database
-					.prepare('DELETE FROM work WHERE work_id = ?')
-					.run(droppedId)
-			}
-			for (const item of writtenWorks) {
-				project.database
-					.prepare('DELETE FROM chapter WHERE work_id = ?')
-					.run(item.workId)
-				seedImportedWorkInDomainDb(project.database, {
-					workId: item.workId,
-					volumeId: item.volumeId,
+				writtenWorks = await writeTxtLayout(project, volumes, {
 					title,
-					chapters: item.chapters,
-					sourceFormat: report.format,
-					volumeCount: writtenWorks.length,
-					illustrationCount: selected.length,
-					workflowSteps: createPresetWorkflowSteps('default'),
+					language: layout.language,
+					workIds: ids,
+					settings,
+					signal,
 				})
-				project.database
-					.prepare(
-						"UPDATE chapter SET participates_in_adaptation=0 WHERE work_id=? AND EXISTS(SELECT 1 FROM work WHERE work_id=? AND json_extract(metadata_json,'$.participatesInAdaptation')=0)",
+				// 核对重写会替换整棵 volumes；沿用作品自己的已选快照，不重新查库。
+				for (const { workId, volumeId } of writtenWorks) {
+					const previousVolumeId = oldVolume.get(workId)?.volume_id
+					if (typeof previousVolumeId !== 'string') continue
+					const previous = projectFiles.work(previousVolumeId, workId)
+					const catalogue = musicCatalogueFile(previousVolumeId, workId)
+					const saved = await existing(() =>
+						project.read({
+							...catalogue,
+							path: catalogue.path.replace(/^volumes\//, 'volumes.previous/'),
+						}),
 					)
-					.run(item.workId, item.workId)
+					for (const track of saved?.music ?? []) {
+						checkAborted()
+						const path = workMusicPath(previousVolumeId, workId, track)
+						const bytes = await readPublishedMusic(
+							project,
+							path.replace(/^volumes\//, 'volumes.previous/'),
+							track,
+						)
+						if (!bytes)
+							throw new DomainProjectError(
+								'conflict',
+								'作品配乐已变化，请重新导入。',
+							)
+						await project.writeFile(
+							workMusicPath(volumeId, workId, track),
+							bytes,
+						)
+					}
+					if (saved)
+						await project.write(musicCatalogueFile(volumeId, workId), saved)
+					const { styleReference } = await project.read({
+						...previous,
+						path: previous.path.replace(/^volumes\//, 'volumes.previous/'),
+					})
+					if (!styleReference) continue
+					for (const sample of styleReference.samples) {
+						checkAborted()
+						const { path, contentId } = sample.contentRef
+						const bytes = await project.readFile(
+							path.replace(/^volumes\//, 'volumes.previous/'),
+						)
+						if (contentRefForBytes(path, bytes).contentId !== contentId)
+							throw new DomainProjectError(
+								'conflict',
+								'作品画风样本已变化，请重新选择画风。',
+							)
+						sample.contentRef.path = `volumes/${volumeId}/works/${workId}/assets/style/samples/${contentId}.webp`
+						await project.writeFile(sample.contentRef.path, bytes)
+					}
+					const file = projectFiles.work(volumeId, workId)
+					await project.write(file, {
+						...(await project.read(file)),
+						styleReference,
+					})
+				}
+				checkAborted()
+				auditedTransaction(project.database, () => {
+					remapLayout(
+						project.database,
+						report.structure,
+						layout,
+						ids,
+						writtenWorks,
+					)
+					for (const droppedId of ids.slice(volumes.length)) {
+						project.database
+							.prepare('DELETE FROM work WHERE work_id = ?')
+							.run(droppedId)
+					}
+					for (const item of writtenWorks) {
+						project.database
+							.prepare('DELETE FROM chapter WHERE work_id = ?')
+							.run(item.workId)
+						seedImportedWorkInDomainDb(project.database, {
+							workId: item.workId,
+							volumeId: item.volumeId,
+							title,
+							chapters: item.chapters,
+							sourceFormat: report.format,
+							volumeCount: writtenWorks.length,
+							illustrationCount: selected.length,
+							workflowSteps: createPresetWorkflowSteps('default'),
+						})
+						project.database
+							.prepare(
+								"UPDATE chapter SET participates_in_adaptation=0 WHERE work_id=? AND EXISTS(SELECT 1 FROM work WHERE work_id=? AND json_extract(metadata_json,'$.participatesInAdaptation')=0)",
+							)
+							.run(item.workId, item.workId)
+					}
+				})
+			} catch (error) {
+				// 取消与失败共享同一条搬回路径：只要 volumes/source/chapters 被
+				// 搬开过就原样搬回——取消落进这个窗口时，工程内容与核对状态都
+				// 跟重写前一致，「取消像什么都没发生」对 revise 同样成立。
+				if (swapped) {
+					for (const [path, previous] of staged) {
+						await rm(path, { recursive: true, force: true })
+						await rename(previous, path)
+					}
+				}
+				throw error
 			}
-		})
-	} catch (error) {
-		// 取消与失败共享同一条搬回路径：只要 volumes/source/chapters 被
-		// 搬开过就原样搬回——取消落进这个窗口时，工程内容与核对状态都
-		// 跟重写前一致，「取消像什么都没发生」对 revise 同样成立。
-		if (swapped) {
-			for (const [path, previous] of staged) {
-				await rm(path, { recursive: true, force: true })
-				await rename(previous, path)
-			}
-		}
-		throw error
-	}
+		},
+	)
 	for (const [, previous] of staged)
 		await rm(previous, { recursive: true, force: true })
 	const chapters = volumes.flatMap((volume) => volume.chapters)

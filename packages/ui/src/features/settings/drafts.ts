@@ -32,7 +32,7 @@ type Drafts = {
 	work: { patch: WorkSettingsV2Patch; revision: string }
 	title: { text: string; revision: number }
 	mark: string
-	rule: { role: RuleRoleDto; chapterId: string; text: string }
+	rule: { ruleId?: string; role: RuleRoleDto; chapterId: string; text: string }
 	writerSelection: string
 	writer: CommandOutput<'writer.presets.save'>
 }

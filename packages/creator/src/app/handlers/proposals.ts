@@ -63,6 +63,9 @@ export function recordProposal(
 			origin: 'pipeline',
 			content: {
 				format: 'pi-message-v1',
+				...(p.actionKind === 'rules.write'
+					? { ruleDecisionId: proposalId }
+					: {}),
 				// 同意已写在原卡片上，这条只告诉模型。
 				...(rejection ? { displaySummary: rejection } : { silent: true }),
 				message: {
@@ -83,9 +86,10 @@ export function recordProposal(
 			},
 		})
 	if (
-		!project.store.listProposals(workId, { sessionId, status: 'pending' })
-			.length &&
-		project.store.getSession(sessionId)?.status === 'waiting_confirm'
+		project.store.getSession(sessionId)?.status === 'waiting_confirm' &&
+		!project.store
+			.listProposals(workId, { sessionId, status: 'pending' })
+			.some((proposal) => proposal.actionKind !== 'rules.write')
 	)
 		project.store.updateSessionStatus(sessionId, 'idle')
 }
@@ -111,11 +115,12 @@ export function publishProposal(
 	const { workId, sessionId } = p
 	ctx.getRoleRuntime(workId, project).publishWorkRoleSummary(workId)
 	if (ctx.subscribedSessions.has(sessionId)) {
+		const session = project.store.getSession(sessionId)
 		ctx.streamBus.publishSessionDelta({
 			sessionId,
 			workId,
-			role: project.store.getSession(sessionId)?.role ?? 'producer',
-			done: true,
+			role: session?.role ?? 'producer',
+			done: session?.status !== 'running',
 			updatedAt: Date.now(),
 		})
 		ctx.streamBus.flushNow()

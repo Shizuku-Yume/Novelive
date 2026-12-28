@@ -35,6 +35,8 @@ export interface SourceSearchHit {
 
 export interface SourceSearchOptions {
 	chapterIds?: readonly string[]
+	/** 分页前按 chapterIds 的顺序分组，章内保留相关度顺序。 */
+	orderByChapterIds?: boolean
 	limit?: number
 	cursor?: string
 }

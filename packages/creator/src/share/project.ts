@@ -12,6 +12,7 @@ import {
 	type WorkPackage,
 } from '@novelive/format/package/codec'
 
+import { musicCatalogueFile } from '../domain/music'
 import { isFsError } from '../fs-error'
 import {
 	formatBinding,
@@ -147,8 +148,11 @@ export async function importProject(
 			await rename(join(projectRoot, old), join(projectRoot, next))
 			renamed.set(old, next)
 			const chapterIds = await indexRelease(project, volumeId, work, workId)
+			const { music, ...editable } = work
+			if (music?.length)
+				await project.write(musicCatalogueFile(volumeId, workId), { music })
 			const copy = {
-				...work,
+				...editable,
 				sourceWorkId: work.workId,
 				chapterIds,
 				...forkWorkIdentity(

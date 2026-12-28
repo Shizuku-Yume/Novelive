@@ -14,7 +14,12 @@ import {
 import { resolveInheritedBible } from '../bible'
 import { adaptationChapters } from '../outline'
 import { type DomainProject, validateDomainDocument } from '../project'
-import { replaceSceneRefs, sceneRefs } from '../publication'
+import {
+	compiledSceneRefs,
+	nameplateRules,
+	normalizeNameplates,
+	replaceSceneRefs,
+} from '../publication'
 import { digest, invalid } from '../rework'
 import { remapChapters } from '../source'
 import { editChapterScripts, scriptChange } from './editor'
@@ -45,7 +50,7 @@ export async function prepareScript(
 		speakers: Object.keys(
 			withExtraSpeakers(
 				Object.fromEntries(bible.character.map((c) => [c.id, c.name])),
-				scenes.flatMap((s) => parseScript(s.source, { customMarks }).scenes),
+				scenes.flatMap((s) => s.parsed),
 				(id) => plannedAssetName(p, workId, id),
 			),
 		),
@@ -57,7 +62,7 @@ export async function prepareScript(
 	const rewrite = content.rewrite
 		? await pickedRewrite(p, workId, chapterId, before, content.rewrite)
 		: undefined
-	const after =
+	const proposed =
 		rewrite?.rows ??
 		content.scenes ??
 		editChapterScripts(
@@ -72,8 +77,22 @@ export async function prepareScript(
 			},
 			String(revision),
 		)
-	if (new Set(after.map((s) => s.sceneId)).size !== after.length)
+	if (new Set(proposed.map((s) => s.sceneId)).size !== proposed.length)
 		invalid('场身份不能重复。')
+	const { rules: names } = nameplateRules(p, workId, bible)
+	const after = names.size
+		? proposed.map((scene, index) => {
+				const nvs = normalizeNameplates(
+					scene.nvs,
+					scenes[index]?.source === scene.nvs
+						? scenes[index].parsed
+						: parseScript(scene.nvs, { customMarks }).scenes,
+					names,
+					chapterRecord.seq,
+				)
+				return nvs === scene.nvs ? scene : { ...scene, nvs }
+			})
+		: proposed
 	const compiled = compileEditorScript(after, options)
 	const files = new Map<string, string | null>()
 	const sourceIds = compiled.map(({ scene: { source } }, index) => {
@@ -118,16 +137,8 @@ export async function prepareScript(
 			nvs = next.get(id)
 		if (prev === nvs) continue
 		files.set(projectFiles.scene(ref, id), nvs ?? null)
-		const change = scriptChange(
-			prev ?? '',
-			nvs ?? '',
-			scriptLabeler(p, ref.workId),
-		)
-		const actual =
-			change.before === change.after
-				? { before: prev ?? '', after: nvs ?? '' }
-				: change
-		impact.diff.push({ field: id, before: actual.before, after: actual.after })
+		const change = scriptChange(prev ?? '', nvs ?? '', 'preview')
+		impact.diff.push({ field: id, before: change.before, after: change.after })
 		impact.sceneIds.push(id)
 	}
 	if (files.size)
@@ -170,14 +181,20 @@ export async function prepareScript(
 					ref,
 					nextRevision,
 					id,
-					sceneRefs(compiled[index].scene, id),
+					compiledSceneRefs(compiled[index], id),
 				)
 				for (const paragraph of sourceIds[index])
 					if (!source.run(id, workId, chapterId, paragraph).changes)
 						invalid('原段已经移动，请重看出处。')
 			}
-			const left = impact.diff.map((d) => d.before).join('\n'),
-				right = impact.diff.map((d) => d.after).join('\n')
+			const label = scriptLabeler(p, workId)
+			const changes = impact.diff.map((item) =>
+				item.field === 'sceneIds'
+					? item
+					: scriptChange(item.before, item.after, label),
+			)
+			const left = changes.map((d) => d.before).join('\n'),
+				right = changes.map((d) => d.after).join('\n')
 			const { sessionId, entryId } = p.store.sessions.recordChange({
 				workId,
 				role: 'writer',

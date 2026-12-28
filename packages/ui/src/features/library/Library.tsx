@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { humanizeError, localizedMessage } from '../../format/errors'
 import {
 	invalidateCachedQuery,
@@ -136,6 +136,7 @@ function Library({
 	}, [store.refresh])
 	const queue = useQueue(store.status === 'ready' && store.works.length > 0)
 	const [params] = useSearchParams()
+	const navigate = useNavigate()
 	const {
 		data: installed = [],
 		error: failed,
@@ -143,13 +144,18 @@ function Library({
 		mutate: refresh,
 	} = useCachedQuery(installedKey, loadInstalled)
 	const [chosenTab, switchTo] = useState(
-		params.get('tab') === 'installed' ? 'installed' : undefined,
+		params.get('tab') === 'installed' ||
+			(selectedWork?.imported && !params.has('details'))
+			? 'installed'
+			: undefined,
 	)
 	// 只装作品包来玩的人没有工程，直接给他看装好的作品。
 	const tab =
 		chosenTab ??
 		(installed.length && !store.works.length ? 'installed' : 'projects')
 	const [details, expand] = useState(params.get('details') ?? '')
+	const focusDetails = useRef(Boolean(details))
+	const disclosure = useRef<HTMLButtonElement>(null)
 	const [multi, manage] = useState(false)
 	const [marked, mark] = useState<string[]>([])
 	const [query, search] = useState('')
@@ -173,6 +179,14 @@ function Library({
 	const [history, remember] = useState<string[]>(() =>
 		JSON.parse(localStorage.getItem('novelive.recent') ?? '[]'),
 	)
+	// 壳层先恢复书库滚动位置，再对齐从系列或最近打开指定的目录。
+	useEffect(() => {
+		const button = disclosure.current
+		if (!button || !focusDetails.current) return
+		focusDetails.current = false
+		button.focus({ preventScroll: true })
+		button.scrollIntoView({ block: 'center' })
+	})
 	const books: Book[] = [...store.works, ...installed]
 	const canSearch = books.length > 20
 	const term = canSearch ? query.trim().toLowerCase() : ''
@@ -282,6 +296,22 @@ function Library({
 		mark([])
 		manage(false)
 	}
+	const openRecent = (book: Book) => {
+		select(book)
+		if (!('version' in book)) {
+			go('/work')
+		} else if (book.playableCount) {
+			// 不指定章节，由播放器按安装版本续读。
+			navigate('/player', {
+				state: { player: { workId: book.workId, version: book.version } },
+			})
+		} else {
+			clear()
+			switchTo('installed')
+			focusDetails.current = true
+			expand(identity(book))
+		}
+	}
 	const request = (items: Book[], deleteProject = false) => {
 		if (!deleteProject) {
 			ask(
@@ -354,6 +384,7 @@ function Library({
 						: queue.entries.find((e) => e.workId === book.workId)
 				}
 				open={!multi && details === id}
+				disclosureRef={details === id ? disclosure : undefined}
 				toggle={() => expand(details === id ? '' : id)}
 				selected={
 					selectedWork?.workId === book.workId &&
@@ -386,9 +417,7 @@ function Library({
 		<Button
 			icon={Plus}
 			variant={empty && play ? 'secondary' : 'primary'}
-			onClick={() =>
-				go(hasModel ? '/create' : '/settings/models?returnTo=/create')
-			}
+			onClick={() => go('/create')}
 		>
 			{t('新建作品')}
 		</Button>
@@ -451,24 +480,35 @@ function Library({
 							))}
 						</ul>
 					}
-					title={hasModel ? t('制作组已就位') : t('接上模型，制作组就能开工')}
+					title={
+						play
+							? t('导入作品包，开始游玩')
+							: hasModel
+								? t('制作组已就位')
+								: t('先选一本要改编的书')
+					}
 					text={
-						hasModel ? undefined : t('只想游玩？导入作品包就能开始，无需模型。')
+						play
+							? t('选择 .novelive 文件，无需配置模型。')
+							: hasModel
+								? t(
+										'新建作品后，可以先选一段看样片，也可以直接制作整章。配图可选。',
+									)
+								: t('选书无需模型。选好后可以先看样片，试写时再配置。')
 					}
 					actions={
 						<>
-							{hasModel ? (
-								createButton
-							) : (
+							{play ? importButton : createButton}
+							{play ? createButton : importButton}
+							{!hasModel && !play && (
 								<Button
 									icon={Settings}
-									variant={play ? 'secondary' : 'primary'}
+									variant="ghost"
 									onClick={() => go('/settings/models')}
 								>
 									{t('前往模型设置')}
 								</Button>
 							)}
-							{importButton}
 						</>
 					}
 				/>
@@ -503,13 +543,16 @@ function Library({
 									<div className={styles.recent}>
 										{recent.map((book) => {
 											const id = identity(book)
-											const vol =
+											const source =
 												'version' in book
-													? `v${book.version}`
-													: book.project?.volumeTitle &&
-															book.project.volumeTitle !== book.title
-														? book.project.volumeTitle
-														: undefined
+													? `${t('导入的作品')} v${book.version}`
+													: t('我的工程')
+											const vol =
+												!('version' in book) &&
+												book.project?.volumeTitle &&
+												book.project.volumeTitle !== book.title
+													? book.project.volumeTitle
+													: source
 											const read = readCounts[id]
 											const progressLabel =
 												read === undefined
@@ -528,9 +571,9 @@ function Library({
 													className={styles.mini}
 													padding="none"
 													aria-label={t('最近打开 · {{title}}', {
-														title: book.title,
+														title: `${book.title} · ${source}`,
 													})}
-													onClick={() => select(book)}
+													onClick={() => openRecent(book)}
 												>
 													<WorkCover
 														seed={book.workId}

@@ -60,6 +60,7 @@ export const BIBLE_FIELD_LABELS: Record<string, string> = {
 	eyes: '瞳色',
 	clothing: '服装色',
 	costumes: '服装',
+	eventOnly: '仅用于事件插画',
 	expressions: '表情',
 	references: '参考图',
 	path: '路径',

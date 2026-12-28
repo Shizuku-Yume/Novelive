@@ -10,11 +10,11 @@ import {
 	pendingRequests,
 	readModelRequest,
 	recoveryEntries,
-	releaseStrayImages,
 	resolveModelRequest,
 } from '../../../domain/execution'
 import { finishItem, upsertItem } from '../../../domain/items'
 import { type DomainProject, DomainProjectError } from '../../../domain/project'
+import { readBatch, stillCurrent } from '../../../domain/rework'
 import { reviewRecoveryKind } from '../review-recovery'
 
 export type VerifyRequest = (input: {
@@ -59,6 +59,14 @@ function applyDelivery(
 	).run(workId, requestKey)
 	const execution = new ExecutionStore(project).get(executionId)
 	if (execution.sessionId === targetId) {
+		// 落笔回复已经付费，但可能还在等章节锁、校验或写回。交给编剧接续本地提交。
+		const session = project.store.getSession(targetId)
+		if (
+			session?.role === 'writer' &&
+			session.progress?.phase === 'writing' &&
+			session.progress.taskId === execution.taskId
+		)
+			return
 		const scope = continuationExecutionIds(project, targetId, executionId)
 		const { unconsumed } = continuationEntries(
 			project.store.listSessionEntries(targetId),
@@ -121,7 +129,6 @@ export function indexInterruptions(
 	running: ReadonlySet<string> = new Set(),
 ) {
 	const db = project.database
-	releaseStrayImages(project, workId)
 	for (const id of running) {
 		db.prepare(`UPDATE work SET resume_required=1,status=CASE WHEN manual_stop THEN 'paused' ELSE 'needs_attention' END
 		WHERE work_id=? AND EXISTS(SELECT 1 FROM task_execution WHERE work_id=? AND execution_id=? AND status='interrupted' AND task_kind IS NOT NULL)`).run(
@@ -130,6 +137,15 @@ export function indexInterruptions(
 			id,
 		)
 	}
+	// 核对后已批准重画的旧请求仍保留凭据，但其「结果未知」卡已不能操作，也不能挡住新版。
+	db.prepare(`UPDATE crew_item SET status='resolved'
+		WHERE work_id=? AND source_kind='asset_failure' AND status='open'
+		AND EXISTS (SELECT 1 FROM asset_attempt a
+			JOIN model_request r ON r.request_key=a.request_key
+			WHERE a.work_id=crew_item.work_id AND a.attempt_id=crew_item.failed_attempt_id
+			AND a.status='unknown'
+			AND r.state='unknown' AND r.retry_approved_at IS NOT NULL
+			AND r.result_ref IS NOT 'local-image-delivery')`).run(workId)
 	const pending = pendingRequests(project, workId, (id) =>
 		workAssetLabel(project, workId, id),
 	)
@@ -188,7 +204,9 @@ export function indexInterruptions(
 			? '从本次执行继续。'
 			: ref.requestKind === 'text'
 				? '继续时保留之前的成果，只补未完成的回复。'
-				: '继续制作会重新画这一张。'
+				: ref.manualImage
+					? '这张图可能已计费。确认后请回原对话重新画，可能再次收费。'
+					: '这张图可能已计费，单独重试可能再次收费。'
 		upsertItem(project, {
 			workId,
 			itemId: id,
@@ -309,7 +327,24 @@ export async function requestExplicitRetry(
 			)
 				indexInterruptions(project, workId)
 			// 批次已经结束时，只排回原尝试；没有尝试的主视觉接续原制作，孤图不新开整作。
-			if (row.attemptOwner)
+			if (row.attemptOwner) {
+				// 确认不能给旧的返工清单重新授权。只排除正在核对的这次请求。
+				const rework = db
+					.prepare(
+						`SELECT batch_id FROM rework_target WHERE work_id=? AND execution_id=? AND target_id=?`,
+					)
+					.get(workId, row.attemptOwner, row.targetId)
+				if (rework) {
+					const { plan } = readBatch(project, workId, String(rework.batch_id))
+					const target = plan.frozenTargets.find(
+						(t) => t.targetId === row.targetId,
+					)
+					if (!target || !stillCurrent(project, plan, target, requestKey))
+						throw new DomainProjectError(
+							'conflict',
+							'返工依据已改变，请重新预览。',
+						)
+				}
 				approveImageRetry(
 					project,
 					workId,
@@ -317,11 +352,12 @@ export async function requestExplicitRetry(
 					row.targetId,
 					row.attemptOwner,
 				)
+			}
 			const next = row.attemptOwner
 				? db
 						.prepare(
 							`SELECT e.execution_id FROM asset_attempt a JOIN task_execution e USING(work_id,execution_id)
-							WHERE a.work_id=? AND a.asset_id=? AND a.request_key=? AND e.task_kind='asset'
+							WHERE a.work_id=? AND a.asset_id=? AND a.request_key=? AND e.task_kind IN ('asset','batch')
 							AND e.target_id=a.asset_id AND e.status IN ('queued','held','interrupted')`,
 						)
 						.get(workId, row.targetId, requestKey)?.execution_id

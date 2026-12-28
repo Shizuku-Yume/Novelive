@@ -1,93 +1,71 @@
 import type {
-	Character,
-	ForeshadowingEntry,
-	Location,
-	Relation,
-	TimelineEntry,
-} from '@novelive/format/model'
-import type {
 	BibleCollectionName,
 	BibleEntryByCollection,
+	ResolvedBible,
 } from '../../../domain/bible'
+import { adaptationChapters } from '../../../domain/outline'
+import { boundedChapters } from '../source'
+import type { BibleToolsContext } from './types'
 
-function isChapterRevealed(
-	chapterId: string | undefined,
-	seqMap: ReadonlyMap<string, number>,
-	maxSeq: number,
-): boolean {
-	if (!chapterId) return true
-	const seq = seqMap.get(chapterId)
-	if (seq === undefined) return true
-	return seq <= maxSeq
+/** 不用章节编号的字面顺序。未注明时间的基础设定仍可用；标了时间却找不到出处的，不推断它已经发生。 */
+export function chapterWindow(
+	ctx: BibleToolsContext,
+	throughChapterId?: string,
+	maxSeq?: number,
+) {
+	if (throughChapterId === undefined && maxSeq === undefined) return
+	if (throughChapterId !== undefined && maxSeq !== undefined)
+		throw new Error('截止章节只需填 throughChapterId，不要同时指定章节序号。')
+	const chapters =
+		throughChapterId !== undefined
+			? boundedChapters(ctx, throughChapterId)
+			: adaptationChapters(ctx.project, ctx.workId).filter(
+					(c) => c.seq <= (maxSeq ?? 0),
+				)
+	return new Set(chapters.map((c) => c.chapterId))
 }
 
-export function filterEntryForSpoiler<C extends BibleCollectionName>(
-	collection: C,
-	entry: BibleEntryByCollection[C],
-	seqMap: ReadonlyMap<string, number>,
-	maxSeq: number,
-): BibleEntryByCollection[C] | undefined {
-	const gateChapter =
-		collection === 'timeline'
-			? (entry as TimelineEntry).chapterId
-			: collection === 'foreshadowing'
-				? (entry as ForeshadowingEntry).plantedChapter
-				: (entry.revealedChapter ?? entry.firstSeenChapter)
+type Entry = BibleEntryByCollection[BibleCollectionName]
 
-	if (!isChapterRevealed(gateChapter, seqMap, maxSeq)) {
-		return undefined
-	}
-
-	if (collection === 'character') {
-		const charEntry = entry as Character
-		return {
-			...charEntry,
-			...(charEntry.knows
-				? {
-						knows: charEntry.knows.filter((k) =>
-							isChapterRevealed(k.chapterId, seqMap, maxSeq),
-						),
-					}
-				: {}),
-			...(charEntry.evidence
-				? {
-						evidence: charEntry.evidence.filter((e) =>
-							isChapterRevealed(e.chapterId, seqMap, maxSeq),
-						),
-					}
-				: {}),
-			...(charEntry.changes
-				? {
-						changes: charEntry.changes.filter((c) =>
-							isChapterRevealed(c.chapterId, seqMap, maxSeq),
-						),
-					}
-				: {}),
-		} as BibleEntryByCollection[C]
-	}
-
-	if (collection === 'location' || collection === 'relation') {
-		const withChanges = entry as Location | Relation
-		if (withChanges.changes) {
+/** 在匹配文字、解析关系两端的姓名和组装返回值之前，先裁掉后文。 */
+export function visibleEntries(
+	bible: ResolvedBible,
+	chapters: Set<string> | undefined,
+) {
+	if (!chapters) return (item: Entry) => item
+	const seen = (id?: string) => !id || chapters.has(id)
+	const revealed = (item: Entry) =>
+		seen(item.revealedChapter) && seen(item.firstSeenChapter)
+	const hidden = new Set(
+		bible.character.filter((c) => !revealed(c)).map((c) => c.id),
+	)
+	const byChapter = (e: { chapterId: string }) => seen(e.chapterId)
+	return (item: Entry): Entry | undefined => {
+		if (!revealed(item)) return
+		if ('event' in item && !byChapter(item)) return
+		if ('from' in item && (hidden.has(item.from) || hidden.has(item.to))) return
+		if ('plantedChapter' in item) {
+			if (!seen(item.plantedChapter)) return
+			if (!seen(item.resolvedChapter)) {
+				const { resolvedChapter: _future, ...rest } = item
+				return rest
+			}
+		}
+		if ('aliases' in item)
 			return {
-				...withChanges,
-				changes: withChanges.changes.filter((c) =>
-					isChapterRevealed(c.chapterId, seqMap, maxSeq),
-				),
-			} as BibleEntryByCollection[C]
-		}
+				...item,
+				...(item.knows && { knows: item.knows.filter(byChapter) }),
+				...(item.evidence && { evidence: item.evidence.filter(byChapter) }),
+				...(item.costumes && {
+					costumes: item.costumes.filter((c) => seen(c.fromChapter)),
+				}),
+				...(item.addresses && {
+					addresses: item.addresses.filter((a) => !hidden.has(a.speakerId)),
+				}),
+				...(item.changes && { changes: item.changes.filter(byChapter) }),
+			}
+		if ('changes' in item && item.changes)
+			return { ...item, changes: item.changes.filter(byChapter) }
+		return item
 	}
-
-	if (collection === 'foreshadowing') {
-		const fEntry = entry as ForeshadowingEntry
-		if (
-			fEntry.resolvedChapter &&
-			!isChapterRevealed(fEntry.resolvedChapter, seqMap, maxSeq)
-		) {
-			const { resolvedChapter: _hidden, ...rest } = fEntry
-			return rest as BibleEntryByCollection[C]
-		}
-	}
-
-	return entry
 }

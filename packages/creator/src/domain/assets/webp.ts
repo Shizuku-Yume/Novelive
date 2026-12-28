@@ -27,6 +27,26 @@ export interface WebpConversionResult {
 	format: 'webp'
 }
 
+export function generatePlaceholderWebp(
+	kind: 'character' | 'location' | 'cg',
+): Promise<Buffer> {
+	const portrait = kind === 'character'
+	const width = portrait ? 1024 : 1920
+	const height = portrait ? 1536 : 1080
+	const inset = portrait ? 80 : 0
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+		<rect x="${inset}" y="${inset}" width="${width - 2 * inset}" height="${height - 2 * inset}" rx="${portrait ? 40 : 0}" fill="#5b5b5b"/>
+		<g transform="translate(${width / 2} ${height / 2})" fill="none" stroke="#ddd" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+			<rect x="-96" y="-76" width="192" height="152" rx="18"/>
+			<circle cx="40" cy="-32" r="14" fill="#ddd" stroke="none"/>
+			<path d="M-96 42l52-52 86 86"/>
+			<path d="M-106-96L106 96" stroke="#5b5b5b" stroke-width="34"/>
+			<path d="M-106-96L106 96"/>
+		</g>
+	</svg>`
+	return sharp(Buffer.from(svg)).webp({ quality: 90 }).toBuffer()
+}
+
 const MAX_INPUT_PIXELS = 64_000_000
 
 export async function convertToStandardWebp(

@@ -161,9 +161,15 @@ export function totalUsage(value: unknown) {
 	const usage = object(value)
 	const input = usage.prompt_tokens ?? usage.input_tokens
 	const output = usage.completion_tokens ?? usage.output_tokens
+	// Anthropic reports cache traffic outside input_tokens. OpenAI's nested
+	// token details, by contrast, are already included in the input count.
+	const read = usage.cache_read_input_tokens ?? 0
+	const written = usage.cache_creation_input_tokens ?? 0
 	const total =
 		usage.total_tokens ??
-		(valid(input) && valid(output) ? input + output : undefined)
+		(valid(input) && valid(output) && valid(read) && valid(written)
+			? input + read + written + output
+			: undefined)
 	return valid(total) && total > 0 ? total : undefined
 }
 

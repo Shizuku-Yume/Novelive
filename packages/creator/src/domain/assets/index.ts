@@ -3,6 +3,7 @@ export {
 	type AssetCandidate,
 	type AssetCandidateGroup,
 	abandonAssetCandidateTarget,
+	candidateGroupPage,
 	candidateNumbers,
 	candidatePage,
 	createAssetCandidateGroup,
@@ -10,11 +11,13 @@ export {
 	flaggedInspection,
 	getAssetCandidate,
 	getAssetCandidateGroup,
+	insertAssetCandidate,
 	isFlagged,
 	listAssetCandidates,
 	offerRejectedCandidates,
 	rejectAssetCandidate,
 	rejectCandidateByUser,
+	rejectInspectedCandidate,
 	withAssetCandidateGroup,
 } from './candidates'
 export {
@@ -37,6 +40,7 @@ export {
 	cardSlugLabel,
 	chapterHeading,
 } from './labels'
+export { type LocalEdit, prepareLocalEdit, validLocalEdit } from './local-edit'
 export {
 	type AssetReference,
 	listAssetReferences,
@@ -49,7 +53,6 @@ export {
 	type ResolvedWorkAsset,
 	resolveInheritedAssetRegistry,
 	resolveWorkAsset,
-	withNames,
 	withStature,
 } from './registry'
 export {
@@ -57,6 +60,7 @@ export {
 	contentRefForBytes,
 	type FormalAssetWriteResult,
 	isBaseCostumeSprite,
+	prepareNewAssetCandidateLocked,
 	registerPainterCandidate,
 	replaceAssetWithLocalUpload,
 	writeAssetPlaceholder,
@@ -70,7 +74,9 @@ export {
 } from './style'
 export { activeAssetPath } from './targets'
 export {
+	convertToStandardWebp,
 	DomainAssetError,
 	type DomainAssetErrorCode,
+	generatePlaceholderWebp,
 	type WebpConversionResult,
 } from './webp'

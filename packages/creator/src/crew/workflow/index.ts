@@ -11,6 +11,7 @@ export * from './provenance'
 export * from './queue'
 export * from './recovery'
 export {
+	indexInterruptions,
 	recoverProduction,
 	requestExplicitRetry,
 	type VerifyRequest,

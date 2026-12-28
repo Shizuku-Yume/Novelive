@@ -9,7 +9,7 @@ import type {
 	RoleModelBinding,
 	TextSlot,
 } from '@novelive/creator/contract'
-import { roleModelDefaults } from '@novelive/creator/contract'
+import { commandError, roleModelDefaults } from '@novelive/creator/contract'
 import {
 	ArrowRight,
 	Bot,
@@ -59,6 +59,7 @@ import {
 	SegmentedTabs,
 	Select,
 	StatusTag,
+	StatusWord,
 	TextInput,
 	useToast,
 } from '../../kit'
@@ -76,6 +77,7 @@ import {
 	useOperation,
 } from './Preferences'
 import s from './Preferences.module.css'
+import { type Catalog, providerCatalog } from './providerCatalog'
 
 const t = scoped('settings')
 const wireFormats = {
@@ -469,34 +471,47 @@ function Slots({
 }
 function Connection({
 	provider,
+	firstSampleProvider,
 	save,
 	close,
+	test,
+	busy,
 }: {
 	provider: ModelProvider
+	firstSampleProvider?: boolean
 	save: (next: ModelProvider) => Promise<void>
 	close?: () => void
+	test?: { run: () => void; passed: boolean; loading: boolean }
+	busy?: boolean
 }) {
 	const [stored, store] = useSettingsDraft('connection', undefined, provider.id)
 	const [adding, change] = useState<Partial<ModelProvider>>()
+	const [modelName, setModelName] = useState('')
+	const textId = modelName.trim()
+	const address = useRef<HTMLInputElement>(null)
+	useEffect(() => {
+		if (firstSampleProvider) address.current?.focus()
+	}, [firstSampleProvider])
 	const draft = close ? adding : stored
 	const set = close ? change : store
 	const v = { ...provider, ...draft }
 	const edit = (patch: Partial<ModelProvider>) => set({ ...draft, ...patch })
-	const { busy, run } = useOperation()
-	const [tested, mark] = useState(false)
-	const dirty = ['name', 'baseUrl', 'apiKey', 'format'].some(
-		(k) => v[k as keyof ModelProvider] !== provider[k as keyof ModelProvider],
-	)
-	const validUrl =
-		URL.canParse(v.baseUrl) &&
-		['http:', 'https:'].includes(new URL(v.baseUrl).protocol)
+	const dirty =
+		!!modelName ||
+		['name', 'baseUrl', 'apiKey', 'format'].some(
+			(k) => v[k as keyof ModelProvider] !== provider[k as keyof ModelProvider],
+		)
+	const url = URL.parse(v.baseUrl)
+	const hostname =
+		url && ['http:', 'https:'].includes(url.protocol) ? url.hostname : ''
+	const validUrl = !!hostname && !url?.username && !url?.password
 	return (
 		<div className={s.connectionForm}>
 			<div className={s.connectionFields}>
 				<Field label={t('供应商名称')}>
 					<TextInput
-						value={v.name}
-						placeholder={validUrl ? new URL(v.baseUrl).hostname : undefined}
+						value={firstSampleProvider ? (draft?.name ?? hostname) : v.name}
+						placeholder={hostname}
 						onChange={(name) => edit({ name })}
 					/>
 				</Field>
@@ -512,6 +527,7 @@ function Connection({
 			</div>
 			<Field label={t('接口地址')}>
 				<TextInput
+					ref={address}
 					type="url"
 					placeholder="https://…/v1"
 					aria-invalid={!!v.baseUrl && !validUrl}
@@ -528,44 +544,65 @@ function Connection({
 					onChange={(apiKey) => edit({ apiKey })}
 				/>
 			</Field>
+			{firstSampleProvider && (
+				<Field label={t('文字模型 ID')}>
+					<TextInput
+						value={modelName}
+						placeholder={t('留空则获取模型列表')}
+						onChange={setModelName}
+					/>
+				</Field>
+			)}
 			{v.baseUrl && !validUrl && (
 				<span className={s.problem} role="alert">
 					{t('请输入 HTTP 或 HTTPS 接口地址。')}
 				</span>
 			)}
 			<div className={s.connectionActions}>
-				{!close && (
+				{test && (
 					<Button
 						variant="ghost"
-						icon={tested && !dirty ? Check : Plug}
-						loading={busy}
-						disabled={dirty}
-						onClick={() =>
-							void run(async () => {
-								mark(false)
-								const { baseUrl } = await call('model.fetchProviderModels', {
-									providerId: provider.id,
-								})
-								if (baseUrl) await save({ ...provider, baseUrl })
-								mark(true)
-							})
-						}
+						icon={test.passed && !dirty ? Check : Plug}
+						loading={test.loading}
+						disabled={dirty || busy}
+						onClick={test.run}
 					>
-						{tested && !dirty ? t('连接正常') : t('测试连接')}
+						{test.passed && !dirty ? t('连接正常') : t('测试连接')}
 					</Button>
 				)}
 				<Save
 					dirty={dirty}
-					valid={validUrl}
-					reset={() => set(undefined)}
+					label={
+						firstSampleProvider
+							? textId
+								? t('保存并返回样片')
+								: t('保存并获取列表')
+							: undefined
+					}
+					valid={
+						validUrl && !busy && (!firstSampleProvider || !!v.apiKey.trim())
+					}
+					reset={() => {
+						set(undefined)
+						setModelName('')
+					}}
 					save={async () => {
 						await save({
 							...v,
-							name: v.name.trim() || new URL(v.baseUrl).hostname,
+							name: v.name.trim() || hostname,
 							baseUrl: v.baseUrl.trim(),
+							apiKey: firstSampleProvider ? v.apiKey.trim() : v.apiKey,
+							models: textId
+								? [
+										modelEntry({
+											id: crypto.randomUUID(),
+											name: textId,
+											kind: 'text',
+										}),
+									]
+								: v.models,
 						})
 						set(undefined)
-						mark(false)
 						close?.()
 					}}
 				/>
@@ -717,11 +754,13 @@ function Fetch({
 function ModelEditor({
 	provider,
 	model,
+	catalog,
 	save,
 	close,
 }: {
 	provider: MaskedModelProvider
 	model?: ProviderModel
+	catalog?: Catalog
 	save: (m: ProviderModel) => Promise<void>
 	close: () => void
 }) {
@@ -729,8 +768,14 @@ function ModelEditor({
 	const [draft, set] = useState<Partial<ProviderModel>>({})
 	const { run, busy } = useOperation()
 	const name = draft.name ?? model?.name ?? ''
+	const missing = catalog?.(name)
+	const suggestion = missing?.suggestion
+	const sameModel =
+		model &&
+		(model.name === name.trim() ||
+			catalog?.(model.name)?.suggestion === name.trim())
 	const v = modelEntry({
-		...(model?.name === name.trim() ? model : undefined),
+		...(sameModel ? model : undefined),
 		...draft,
 		id,
 		name,
@@ -781,6 +826,25 @@ function ModelEditor({
 						/>
 					</Field>
 				</div>
+				{missing && (
+					<Banner
+						kind="warning"
+						action={
+							suggestion && (
+								<Button size="sm" onClick={() => edit({ name: suggestion })}>
+									{t('使用建议名称')}
+								</Button>
+							)
+						}
+					>
+						<div role="status" className={s.grow}>
+							{t('供应商返回的列表中没有此模型名。自定义模型仍可保存。')}
+							{suggestion && (
+								<div>{t('建议名称：{{name}}', { name: suggestion })}</div>
+							)}
+						</div>
+					</Banner>
+				)}
 				<Row label={t('模型类型')}>
 					<Choice
 						label={t('模型类型')}
@@ -832,6 +896,30 @@ const defaultOutput = 65536
 function capacity(n: number) {
 	return n % 1024 === 0 ? n / 1024 + 'K' : formatTokenCount(n)
 }
+// 先添加的模型优先，只填空槽位。
+function vacantAssignments(
+	config: MaskedConfig,
+	providerId: string,
+	additions: ProviderModel[],
+) {
+	const pick = (fits: (m: ProviderModel) => boolean) => {
+		const model = additions.find(fits)
+		return model && { providerId, modelId: model.id }
+	}
+	const text = pick((m) => m.kind === 'text')
+	const fits: Record<ModelSlot, ModelRef | undefined> = {
+		fast: text,
+		main: text,
+		writing: text,
+		visual: pick((m) => m.kind === 'text' && !!m.vision),
+		image: pick((m) => m.kind === 'image'),
+	}
+	return Object.fromEntries(
+		Object.entries(fits).filter(
+			([slot, ref]) => ref && !config.assignments[slot as ModelSlot],
+		),
+	)
+}
 function ProviderDetails({
 	config,
 	onAssign,
@@ -840,8 +928,12 @@ function ProviderDetails({
 	remove,
 	fresh,
 	onFetched,
+	catalog,
+	setCatalog,
 }: {
 	config: MaskedConfig
+	catalog?: Catalog
+	setCatalog: (catalog: Catalog | undefined) => void
 	/** 刚添加的供应商：直接去拿它的模型列表。 */
 	fresh: boolean
 	onFetched: () => void
@@ -851,6 +943,8 @@ function ProviderDetails({
 	remove: () => void
 }) {
 	const [fetched, show] = useState<ModelList>()
+	const [tested, mark] = useState(false)
+	const test = useOperation()
 	const [edit, select] = useState<ProviderModel | 'add'>()
 	const [deleting, ask] = useState<ProviderModel>()
 	const { run, busy } = useOperation()
@@ -894,43 +988,36 @@ function ProviderDetails({
 	}
 	async function add(models: ProviderModel[]) {
 		const additions = await enrich(models)
-		// 还空着的位置直接用上新加的模型；已经分配过的不动。
-		const pick = (fits: (m: ProviderModel) => boolean) => {
-			const model = additions.find(fits)
-			return model && { providerId: p.id, modelId: model.id }
-		}
-		const text = pick((m) => m.kind === 'text')
-		const fits: Record<ModelSlot, ModelRef | undefined> = {
-			fast: text,
-			main: text,
-			writing: text,
-			visual: pick((m) => m.kind === 'text' && !!m.vision),
-			image: pick((m) => m.kind === 'image'),
-		}
-		const assignments = Object.fromEntries(
-			Object.entries(fits).filter(
-				([slot, ref]) => ref && !config.assignments[slot as ModelSlot],
-			),
-		)
 		await save({
 			providers: toUpdateProviders(config.providers, {
 				id: p.id,
 				provider: { ...provider, models: [...provider.models, ...additions] },
 			}),
-			assignments,
+			assignments: vacantAssignments(config, p.id, additions),
 		})
 	}
-	const openList = () =>
-		run(async () => {
-			const { models, baseUrl } = await call('model.fetchProviderModels', {
-				providerId: p.id,
-			})
-			if (baseUrl) await update({ ...provider, baseUrl })
-			show(models)
+	async function fetchCatalog() {
+		mark(false)
+		setCatalog(undefined)
+		const catalog = await call('model.fetchProviderModels', {
+			providerId: p.id,
+		}).catch((error) => {
+			if (!commandError.check(error) || error.code !== 'auth') throw error
+			// 列表权限与实际调用权限可能不同。
+			toast(t('未能获取模型列表，可手动添加模型。'), CircleAlert)
 		})
+		if (!catalog) return
+		const { models, baseUrl } = catalog
+		if (baseUrl) await update({ ...provider, baseUrl })
+		setCatalog(providerCatalog(models))
+		return models
+	}
+	const openList = () => run(async () => show(await fetchCatalog()))
+	const autoFetched = useRef(false)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 只在刚添加时自动拿一次
 	useEffect(() => {
-		if (!fresh) return
+		if (!fresh || autoFetched.current) return
+		autoFetched.current = true
 		onFetched()
 		void openList()
 	}, [fresh])
@@ -941,7 +1028,29 @@ function ProviderDetails({
 					<h3 className={s.heading}>{t('连接设置')}</h3>
 					<IconButton icon={Trash2} label={t('删除供应商')} onClick={remove} />
 				</header>
-				<Connection provider={provider} save={update} />
+				<Connection
+					provider={provider}
+					busy={busy || test.busy}
+					test={{
+						passed: tested,
+						loading: test.busy,
+						run: () =>
+							void test.run(async () => {
+								if (await fetchCatalog()) mark(true)
+							}),
+					}}
+					save={async (next) => {
+						await update(next)
+						if (
+							next.baseUrl !== provider.baseUrl ||
+							next.format !== provider.format ||
+							next.apiKey !== provider.apiKey
+						) {
+							setCatalog(undefined)
+							mark(false)
+						}
+					}}
+				/>
 			</section>
 			<section className={s.fields}>
 				<header className={s.providerHeading}>
@@ -967,7 +1076,7 @@ function ProviderDetails({
 						)}
 						<Button
 							icon={Download}
-							disabled={busy}
+							disabled={busy || test.busy}
 							loading={busy}
 							onClick={() => void openList()}
 						>
@@ -1003,6 +1112,9 @@ function ProviderDetails({
 											<Eye size={12} aria-hidden="true" />
 											{t('识图')}
 										</StatusTag>
+									)}
+									{catalog?.(m.name) && (
+										<StatusWord tone="warning">{t('供应商未列出')}</StatusWord>
 									)}
 									{assigned.map((slot) => (
 										<StatusTag key={slot}>{slots()[slot]}</StatusTag>
@@ -1068,6 +1180,7 @@ function ProviderDetails({
 			{edit && (
 				<ModelEditor
 					provider={p}
+					catalog={catalog}
 					model={edit === 'add' ? undefined : edit}
 					close={() => select(undefined)}
 					save={async (m) => {
@@ -1110,25 +1223,35 @@ export function Models({
 	tab,
 	initialProvider,
 	adding,
+	firstSampleProvider,
 	onAddingChange,
 	onTabChange,
 }: PreferencesProps & {
 	tab: 'providers' | 'slots'
 	initialProvider?: string
 	adding: boolean
+	firstSampleProvider: boolean
 	onAddingChange: (open: boolean) => void
 	onTabChange: (tab: 'slots' | 'providers') => void
 }) {
 	const [selected, select] = useState(() => {
 		if (!initialProvider) return undefined
-		const matches = config.providers.filter(
-			(provider) =>
-				provider.id === initialProvider || provider.name === initialProvider,
-		)
+		if (config.providers.some((p) => p.id === initialProvider))
+			return initialProvider
+		const matches = config.providers.filter((p) => p.name === initialProvider)
 		return matches.length === 1 ? matches[0]?.id : undefined
 	})
+	const providerTitle = useRef<HTMLElement>(null)
+	useEffect(() => {
+		if (initialProvider)
+			providerTitle.current?.closest<HTMLElement>('[role="button"]')?.focus()
+	}, [initialProvider])
 	const [remove, ask] = useState(false)
 	const [added, setAdded] = useState<string>()
+	const [savingProvider, setSavingProvider] = useState(false)
+	const [catalogs, setCatalogs] = useState(
+		() => new Map<string, Catalog | undefined>(),
+	)
 	const { run, busy } = useOperation()
 	const active =
 		config.providers.find((p) => p.id === selected) ?? config.providers[0]
@@ -1168,7 +1291,11 @@ export function Models({
 											key={p.id}
 											title={
 												<span className={s.providerName}>
-													<strong className={s.providerTitle} title={p.name}>
+													<strong
+														ref={active.id === p.id ? providerTitle : undefined}
+														className={s.providerTitle}
+														title={p.name}
+													>
 														{p.name}
 													</strong>
 													{(p.apiKeyLength === 0 || hasUrlIssue) && (
@@ -1199,6 +1326,10 @@ export function Models({
 							<ProviderDetails
 								config={config}
 								p={active}
+								catalog={catalogs.get(active.id)}
+								setCatalog={(catalog) =>
+									setCatalogs((prev) => new Map(prev).set(active.id, catalog))
+								}
 								fresh={added === active.id}
 								onFetched={() => setAdded(undefined)}
 								save={save}
@@ -1214,7 +1345,7 @@ export function Models({
 						placement="page"
 						icon={Server}
 						title={t('接入第一个供应商')}
-						text={t('先填写接口与密钥，再从多个供应商中为制作组分配模型。')}
+						text={t('添加文字模型后，会自动分配给尚未配置的角色。')}
 						actions={
 							<Button
 								variant="primary"
@@ -1232,17 +1363,27 @@ export function Models({
 					open
 					title={t('添加供应商')}
 					size="wide"
+					closeDisabled={savingProvider}
 					onClose={() => onAddingChange(false)}
 				>
 					<Connection
 						provider={draftProvider}
+						firstSampleProvider={firstSampleProvider}
 						close={() => onAddingChange(false)}
 						save={async (p) => {
-							await save({
-								providers: [...toUpdateProviders(config.providers), p],
-							})
-							select(p.id)
-							setAdded(p.id)
+							setSavingProvider(true)
+							try {
+								await save({
+									providers: [...toUpdateProviders(config.providers), p],
+									assignments: p.models.length
+										? vacantAssignments(config, p.id, p.models)
+										: undefined,
+								})
+								select(p.id)
+								if (!p.models.length) setAdded(p.id)
+							} finally {
+								setSavingProvider(false)
+							}
 						}}
 					/>
 				</Modal>

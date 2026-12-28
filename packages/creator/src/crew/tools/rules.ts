@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
 	arr,
 	bool,
@@ -11,14 +12,18 @@ import {
 import {
 	type CrewTool,
 	defineCrewTool,
+	persistUiCard,
 	recordExecutedAction,
 	sanitizeCardText,
+	type UiCard,
 	type UiCardField,
 } from '../../agent-runtime'
+import { crewRoleTitles } from '../../contract/refs'
 import {
 	chapterDisplayLabel,
 	createDisplayTextResolver,
 } from '../../domain/assets'
+import type { RuleChange } from '../../domain/decisions'
 import {
 	CREW_ROLES,
 	type CrewRole,
@@ -75,8 +80,8 @@ export interface RulesToolsContext {
 const REGEX_FLAGS_RE = /^[dgimsuvy]*$/
 const RULE_ROLES = [...CREW_ROLES, 'all'] as const satisfies readonly RuleRole[]
 
-function ruleRoleLabel(role: RuleRole): string {
-	return role === 'all' ? '全体角色' : roleDisplayName(role)
+export function ruleRoleLabel(role: RuleRole): string {
+	return role === 'all' ? '全组' : crewRoleTitles[role]
 }
 
 function validateRegexRule(find: string, flags?: string): string | null {
@@ -114,6 +119,7 @@ const rulesWriteSchema = obj({
 	targetRole: opt(oneOf(RULE_ROLES)),
 	ruleId: opt(str({ minLength: 1 })),
 	text: opt(str({ minLength: 1 })),
+	example: opt(str({ minLength: 1 })),
 	scopeChapterId: opt(nullable(str({ minLength: 1 }))),
 	enabled: opt(bool()),
 })
@@ -125,6 +131,7 @@ interface RulesWriteDetails {
 	ruleId: string
 	targetRole: RuleRole
 	summaryText: string
+	card?: UiCard
 	proposalId: string
 	enabled?: boolean
 }
@@ -328,254 +335,139 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 	const rulesWrite = defineCrewTool<typeof rulesWriteSchema, RulesWriteDetails>(
 		{
 			name: 'rules_write',
-			label: '维护角色规则',
+			label: '建议修改角色规则',
 			description:
-				'新增、更新、启停或删除角色规则。非总控制片角色仅可修改自身角色规则，不可改动全体规则或其他角色规则。',
+				'向创作者建议新增、更新、启停或删除本作规则，可用 example 举例。仅创作者在卡片上采纳后才生效，无须停下制作。默认仅限自身；制片操作其他职务或全体规则时须明确 targetRole。',
 			parameters: rulesWriteSchema,
 			executionMode: 'sequential',
 			replay: 'never',
 			async execute(_toolCallId, params: RulesWriteArgs, signal) {
-				const requestedRole: RuleRole = params.targetRole ?? ctx.role
-				if (ctx.role !== 'producer' && requestedRole !== ctx.role) {
-					return errorToolResult(
-						`越权操作已拦截：${roleDisplayName(ctx.role)}只能修改自身角色规则，无权写入「${ruleRoleLabel(requestedRole)}」规则。`,
-						{
-							action: params.action,
-							ruleId: params.ruleId ?? '',
-							targetRole: requestedRole,
-							summaryText: '',
-							proposalId: '',
-						},
-					)
-				}
-
-				if (params.action === 'add') {
-					const text = params.text?.trim()
-					if (!text) {
-						return errorToolResult('新增规则时必须提供非空的规则文本。', {
-							action: params.action,
-							ruleId: '',
-							targetRole: requestedRole,
-							summaryText: '',
-							proposalId: '',
-						})
-					}
-					signal?.throwIfAborted()
-					const created = ctx.project.store.addRoleRule({
-						workId: ctx.workId,
-						role: requestedRole,
-						scopeChapterId: params.scopeChapterId ?? undefined,
-						text,
-						enabled: params.enabled ?? true,
-						sourceSessionId: ctx.sessionId,
+				const { project, workId, sessionId, role } = ctx
+				const { action, targetRole = role } = params
+				const fail = (message: string) =>
+					errorToolResult(message, {
+						action,
+						ruleId: params.ruleId ?? '',
+						targetRole,
+						summaryText: '',
+						proposalId: '',
 					})
-					signal?.throwIfAborted()
-					const { proposal } = recordExecutedAction(ctx.project, {
-						workId: ctx.workId,
-						sessionId: ctx.sessionId,
-						actionKind: 'rules.write',
-						targetKind: 'rule',
-						targetId: created.ruleId,
-						targetRevision: 1,
-						title: `新增${ruleRoleLabel(created.role)}规则`,
-						summary: `已新增规则：${created.text}`,
-						change: { kind: 'text', before: '', after: created.text },
-					})
-					return {
-						content: [
-							{
-								type: 'text',
-								text: `已新增${ruleRoleLabel(created.role)}规则：${created.text}`,
-							},
-						],
-						details: {
-							action: 'add',
-							ruleId: created.ruleId,
-							targetRole: created.role,
-							summaryText: created.text,
-							proposalId: proposal.proposalId,
-							enabled: created.enabled,
-						},
-					}
+				const session = project.store.getSession(sessionId)
+				if (
+					session?.workId !== workId ||
+					session.role !== role ||
+					(role !== 'producer' && targetRole !== role)
+				)
+					return fail('越权操作已拦截：只能为当前作品和授权职务提出规则建议。')
+				const before =
+					action === 'add'
+						? null
+						: project.store
+								.listRoleRules(workId)
+								.find(
+									(r) => r.ruleId === params.ruleId && r.role === targetRole,
+								)
+				if (before === undefined)
+					return fail('未找到该职务的规则，请先核对规则编号和适用职务。')
+				const editing = action === 'add' || action === 'update'
+				const text = (editing ? params.text?.trim() : undefined) ?? before?.text
+				if (!text) return fail('请提供非空的规则文本。')
+				const scopeChapterId =
+					editing && params.scopeChapterId !== undefined
+						? params.scopeChapterId
+						: (before?.scopeChapterId ?? null)
+				if (
+					scopeChapterId !== null &&
+					!project.store.getChapter(workId, scopeChapterId)
+				)
+					return fail('找不到本作的指定章节，请核对适用章节。')
+				const enabled =
+					params.enabled ??
+					(action === 'toggle' ? !before?.enabled : (before?.enabled ?? true))
+				const change: RuleChange = {
+					action,
+					requestedByRole: role,
+					before,
+					after:
+						action === 'remove'
+							? null
+							: { role: targetRole, text, scopeChapterId, enabled },
 				}
-
-				if (!params.ruleId) {
-					return errorToolResult(
-						'执行更新、启停或删除操作时必须指定规则编号。',
-						{
-							action: params.action,
-							ruleId: '',
-							targetRole: requestedRole,
-							summaryText: '',
-							proposalId: '',
-						},
-					)
+				const verb = {
+					add: '新增',
+					update: '更新',
+					toggle: enabled ? '启用' : '停用',
+					remove: '删除',
+				}[action]
+				const work = project.store.getWork(workId)
+				if (!work) return fail('找不到当前作品。')
+				const chapter = (id: string | null) =>
+					id === null ? '全作' : chapterDisplayLabel(project, workId, id)
+				const fields: UiCardField[] = [
+					{ label: '作品', value: work.title },
+					{ label: '适用职务', value: ruleRoleLabel(targetRole) },
+					{
+						label: '适用章节',
+						value:
+							before && before.scopeChapterId !== scopeChapterId
+								? `${chapter(before.scopeChapterId)} → ${chapter(scopeChapterId)}`
+								: chapter(scopeChapterId),
+					},
+				]
+				if (before && before.text !== text)
+					fields.push({ label: '原规则', value: before.text })
+				fields.push({ label: '规则内容', value: text })
+				if (editing)
+					fields.push({ label: '采纳后', value: enabled ? '启用' : '停用' })
+				const example = params.example?.trim()
+				if (example) fields.push({ label: '示例', value: example })
+				const ruleId = before?.ruleId ?? randomUUID()
+				const proposalId = randomUUID()
+				const title = `建议${verb}创作规则`
+				const summary =
+					action === 'remove'
+						? '采纳后将从作品设置中删除这条规则。'
+						: '采纳后可在作品设置中管理这条规则。'
+				const card: UiCard = {
+					cardId: proposalId,
+					kind: 'proposal',
+					status: 'pending_confirm',
+					title,
+					summary,
+					fields,
 				}
-
-				const existing = ctx.project.store
-					.listRoleRules(ctx.workId)
-					.find((rule) => rule.ruleId === params.ruleId)
-				if (!existing) {
-					return errorToolResult(
-						'未找到指定的规则记录，请先查看当前规则列表确认编号。',
-						{
-							action: params.action,
-							ruleId: params.ruleId,
-							targetRole: requestedRole,
-							summaryText: '',
-							proposalId: '',
-						},
-					)
-				}
-
-				if (ctx.role !== 'producer' && existing.role !== ctx.role) {
-					return errorToolResult(
-						`越权操作已拦截：${roleDisplayName(ctx.role)}无权操作属于「${ruleRoleLabel(existing.role)}」的规则。`,
-						{
-							action: params.action,
-							ruleId: existing.ruleId,
-							targetRole: existing.role,
-							summaryText: '',
-							proposalId: '',
-						},
-					)
-				}
-
-				if (params.action === 'update') {
-					const nextText = params.text?.trim() ?? existing.text
-					if (!nextText) {
-						return errorToolResult('更新后的规则文本不能为空。', {
-							action: 'update',
-							ruleId: existing.ruleId,
-							targetRole: existing.role,
-							summaryText: '',
-							proposalId: '',
-						})
-					}
-					const nextChapter =
-						params.scopeChapterId === undefined
-							? existing.scopeChapterId
-							: params.scopeChapterId
-					const nextEnabled = params.enabled ?? existing.enabled
-					const nextRole =
-						ctx.role === 'producer' && params.targetRole
-							? params.targetRole
-							: existing.role
-					signal?.throwIfAborted()
-					ctx.project.store.deleteRoleRule(existing.ruleId)
-					signal?.throwIfAborted()
-					const updated = ctx.project.store.addRoleRule({
-						ruleId: existing.ruleId,
-						workId: ctx.workId,
-						role: nextRole,
-						scopeChapterId: nextChapter ?? undefined,
-						text: nextText,
-						enabled: nextEnabled,
-						sourceSessionId: existing.sourceSessionId ?? ctx.sessionId,
-						firstChapterEdit: existing.firstChapterEdit,
-						now: existing.createdAt,
-					})
-					signal?.throwIfAborted()
-					const { proposal } = recordExecutedAction(ctx.project, {
-						workId: ctx.workId,
-						sessionId: ctx.sessionId,
-						actionKind: 'rules.write',
-						targetKind: 'rule',
-						targetId: updated.ruleId,
-						targetRevision: 1,
-						title: `更新${ruleRoleLabel(updated.role)}规则`,
-						summary: `已更新规则为：${updated.text}`,
-						change: {
-							kind: 'text',
-							before: existing.text,
-							after: updated.text,
-						},
-					})
-					return {
-						content: [
-							{
-								type: 'text',
-								text: `已更新规则：${updated.text}`,
-							},
-						],
-						details: {
-							action: 'update',
-							ruleId: updated.ruleId,
-							targetRole: updated.role,
-							summaryText: updated.text,
-							proposalId: proposal.proposalId,
-							enabled: updated.enabled,
-						},
-					}
-				}
-
-				if (params.action === 'toggle') {
-					signal?.throwIfAborted()
-					const toggled = ctx.project.store.toggleRoleRule(
-						existing.ruleId,
-						params.enabled,
-					)
-					const stateText = toggled.enabled ? '已启用' : '已停用'
-					signal?.throwIfAborted()
-					const { proposal } = recordExecutedAction(ctx.project, {
-						workId: ctx.workId,
-						sessionId: ctx.sessionId,
-						actionKind: 'rules.write',
-						targetKind: 'rule',
-						targetId: toggled.ruleId,
-						targetRevision: 1,
-						title: `${toggled.enabled ? '启用' : '停用'}${ruleRoleLabel(toggled.role)}规则`,
-						summary: `规则「${toggled.text}」${stateText}。`,
-						change: {
-							kind: 'text',
-							before: existing.enabled ? '启用' : '停用',
-							after: toggled.enabled ? '启用' : '停用',
-						},
-					})
-					return {
-						content: [
-							{
-								type: 'text',
-								text: `规则${stateText}。`,
-							},
-						],
-						details: {
-							action: 'toggle',
-							ruleId: toggled.ruleId,
-							targetRole: toggled.role,
-							summaryText: toggled.text,
-							proposalId: proposal.proposalId,
-							enabled: toggled.enabled,
-						},
-					}
-				}
-
-				ctx.project.store.deleteRoleRule(existing.ruleId)
 				signal?.throwIfAborted()
-				const { proposal } = recordExecutedAction(ctx.project, {
-					workId: ctx.workId,
-					sessionId: ctx.sessionId,
-					actionKind: 'rules.write',
-					targetKind: 'rule',
-					targetId: existing.ruleId,
-					targetRevision: 1,
-					title: `删除${ruleRoleLabel(existing.role)}规则`,
-					summary: `已删除规则：${existing.text}`,
-					change: { kind: 'text', before: existing.text, after: '' },
+				project.store.runInTransaction(() => {
+					const entry = persistUiCard(project, sessionId, card, {
+						actor: 'assistant',
+					})
+					project.store.createProposal({
+						proposalId,
+						workId,
+						sessionId,
+						entryId: entry.entryId,
+						actionKind: 'rules.write',
+						targetKind: 'rule',
+						targetId: ruleId,
+						targetRevision: before?.createdAt ?? 0,
+						summary: { title, summary, fields, payload: change },
+					})
 				})
 				return {
 					content: [
 						{
 							type: 'text',
-							text: `已删除规则：${existing.text}`,
+							text: `已提交「${title}」，尚未生效。请继续当前任务，不要代替创作者确认。`,
 						},
 					],
 					details: {
-						action: 'remove',
-						ruleId: existing.ruleId,
-						targetRole: existing.role,
-						summaryText: existing.text,
-						proposalId: proposal.proposalId,
+						action,
+						ruleId,
+						targetRole,
+						summaryText: text,
+						proposalId,
+						enabled: change.after?.enabled,
+						card,
 					},
 				}
 			},
@@ -584,7 +476,7 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 					return {
 						kind: 'tool_result',
 						status: 'error',
-						title: '规则修改失败',
+						title: '提交规则建议失败',
 						summary: cardEcho(
 							result?.content[0]?.type === 'text'
 								? result.content[0].text
@@ -593,40 +485,14 @@ export function createRulesTools(ctx: RulesToolsContext): CrewTool[] {
 						),
 					}
 				}
-				if (!result?.details) {
-					return {
+				return (
+					result?.details?.card ?? {
 						kind: 'tool_result',
 						status: 'running',
-						title: '正在更新角色规则',
-						summary: '正在校验权限并写入规则…',
+						title: '正在整理规则建议',
+						summary: '正在核对适用范围…',
 					}
-				}
-				const { details } = result
-				const actionTitleMap: Record<RulesWriteArgs['action'], string> = {
-					add: '已新增角色规则',
-					update: '已更新角色规则',
-					toggle: details.enabled ? '已启用角色规则' : '已停用角色规则',
-					remove: '已删除角色规则',
-				}
-				return {
-					kind: 'tool_result',
-					status: 'success',
-					title: actionTitleMap[details.action],
-					summary: sanitizeCardText(
-						resolveDisplayText(
-							sanitizeCardText(
-								details.summaryText || actionTitleMap[details.action],
-							),
-						),
-					),
-					fields: [
-						{ label: '适用角色', value: ruleRoleLabel(details.targetRole) },
-						{
-							label: '规则内容',
-							value: sanitizeCardText(resolveDisplayText(details.summaryText)),
-						},
-					],
-				}
+				)
 			},
 		},
 	)

@@ -8,6 +8,7 @@ import {
 	recoverInterruptedSession,
 } from '../../agent-runtime'
 import { currentProductionExecutionId } from '../../domain/execution'
+import { lastDirectRevision } from './plan/dispatch'
 import type { StepRunRoleTurnInput } from './steps/types'
 
 function userText(message?: AgentMessage) {
@@ -48,7 +49,8 @@ export async function continuationFor(
 		FROM task_execution e JOIN lineage l ON l.id=json_extract(e.input_ref,'$.productionExecutionId')
 		WHERE e.work_id=? AND e.session_id=? AND e.task_kind IS NULL AND (e.status='interrupted' OR (e.status='superseded' AND json_extract(e.input_ref,'$.workflowRecoveryKey') IS NULL))
 		AND json_extract(e.input_ref,'$.chapterId') IS ?
-		AND json_extract(e.input_ref,'$.inputChapterRevision') IS ?
+		AND (json_extract(e.input_ref,'$.inputChapterRevision') IS ? OR json_extract(e.input_ref,'$.workflowRecoveryKey') = ?
+			OR (e.task_id=? AND json_extract(e.input_ref,'$.workflowRecoveryKey') = ?))
 		AND NOT EXISTS (SELECT 1 FROM model_request r WHERE r.execution_id=e.execution_id
 			AND r.state IN ('unknown','accepted','requested') AND r.retry_approved_at IS NULL)
 		ORDER BY e.rowid DESC`)
@@ -60,8 +62,16 @@ export async function continuationFor(
 			session.sessionId,
 			chapterId ?? null,
 			revision ?? null,
+			session.role === 'director' ? recoveryKey : null,
+			input.writing && session.progress?.writingRevision === revision
+				? (input.taskId ?? null)
+				: null,
+			recoveryKey,
 		)
 	if (!candidates.length) return
+	// 逐场保存的中断回执先归入原执行，才能用最后一次写回的版本校验接续。
+	if (session.role === 'director')
+		await recoverInterruptedSession(project, session.sessionId)
 	const text = typeof prompt === 'string' ? prompt : prompt.text
 	const sessionEntries = project.store.listSessionEntries(session.sessionId)
 	const inputOf = (raw: unknown) => {
@@ -100,10 +110,23 @@ export async function continuationFor(
 			(entry) => entry.kind === 'message' && entry.actor === 'user',
 		)
 		if (!initial) continue
-		const [first] = await loadSessionMessages(project, [initial])
-		if (userText(first) !== text) {
-			if (!matches.length) return
-			continue
+		// 导演自己的交付会改变剧本、素材清单和章节版本。只接受匹配任务最后一次写回的版本。
+		if (
+			session.role === 'director' &&
+			candidate.key === recoveryKey &&
+			chapterId
+		) {
+			const written = lastDirectRevision(
+				history.map((entry) => entry.content.message),
+				chapterId,
+			)
+			if ((written ?? candidate.refs.inputChapterRevision) !== revision) return
+		} else {
+			const [first] = await loadSessionMessages(project, [initial])
+			if (userText(first) !== text) {
+				if (!matches.length) return
+				continue
+			}
 		}
 		identity ??= candidate
 		matches.push({
@@ -120,7 +143,8 @@ export async function continuationFor(
 			.filter((turn) => turn.initialSeq !== oldestSeq)
 			.map((turn) => turn.initialSeq),
 	)
-	await recoverInterruptedSession(project, session.sessionId)
+	if (session.role !== 'director')
+		await recoverInterruptedSession(project, session.sessionId)
 	const scope = new Set(matches.flatMap((turn) => [...turn.scope]))
 	const entries = project.store
 		.listSessionEntries(session.sessionId)
@@ -157,29 +181,4 @@ export async function continuationFor(
 			...messages,
 		],
 	}
-}
-
-export function retainedDirectReceipt(
-	messages: readonly AgentMessage[],
-	chapterId: string,
-) {
-	return messages.some((message) => {
-		if (
-			message.role !== 'toolResult' ||
-			message.toolName !== 'art_direct' ||
-			message.isError
-		)
-			return false
-		const details = message.details
-		return (
-			details &&
-			typeof details === 'object' &&
-			!Array.isArray(details) &&
-			'chapterId' in details &&
-			details.chapterId === chapterId &&
-			'plannedAssetIds' in details &&
-			Array.isArray(details.plannedAssetIds) &&
-			!('errorMessage' in details && details.errorMessage)
-		)
-	})
 }

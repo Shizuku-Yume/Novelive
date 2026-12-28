@@ -54,7 +54,7 @@ test('同一窗口切页，空态、设置标题和表单行不跳位', async ()
 			await open('书库')
 			await expect(page.locator('body')).toHaveCSS('font-size', bodySize)
 			const library = page.getByRole('heading', {
-				name: '接上模型，制作组就能开工',
+				name: '先选一本要改编的书',
 			})
 			await expect(library).toBeVisible()
 			await capture('library')

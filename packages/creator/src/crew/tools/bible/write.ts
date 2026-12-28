@@ -31,6 +31,7 @@ import {
 	BIBLE_WRITE_DESCRIPTION,
 	BIBLE_WRITE_FIELDS,
 	COLLECTION_LABELS,
+	SCOPE_LABELS,
 } from './constants'
 import {
 	describeBibleValidation,
@@ -39,7 +40,7 @@ import {
 	translateBibleError,
 } from './errors'
 import {
-	buildScope,
+	bibleWriteTarget,
 	describeBibleWriteProgress,
 	entryId,
 	findEntry,
@@ -194,12 +195,10 @@ export function createBibleWriteTool(
 						digest && !isDeepStrictEqual(previousDigest, digest)
 							? digest
 							: undefined
-					const progress = describeBibleWriteProgress(
-						resolved,
-						outlineGap(ctx, skeleton, digest),
-					)
+					const gap = outlineGap(ctx, skeleton, digest)
+					const progress = describeBibleWriteProgress(resolved, gap)
 					if (!changedSkeleton && !changedDigest) {
-						const summaryText = `${volumeDisplayLabel(ctx.volumeId)}的大纲已保存且内容完全相同，未重复写入。`
+						const summaryText = `${volumeDisplayLabel(ctx.volumeId)}本次提交的大纲内容与原记录相同，未重复写入。`
 						return {
 							content: [
 								{
@@ -267,7 +266,7 @@ export function createBibleWriteTool(
 						content: [
 							{
 								type: 'text',
-								text: `已保存分卷大纲，不要重写已保存的内容。\n${progress}`,
+								text: `${gap.ready ? '已保存分卷大纲，不要重写已保存的内容。' : '已保存本次提交的部分大纲。'}\n${progress}`,
 							},
 						],
 						details: {
@@ -283,7 +282,8 @@ export function createBibleWriteTool(
 					}
 				}
 
-				const targetScope = buildScope(ctx, params.targetScope)
+				const target = bibleWriteTarget(ctx, params.targetScope)
+				const { targetScope } = target
 				const save = async (rawEntry: Record<string, unknown>) => {
 					const key = [
 						rawEntry.id,
@@ -293,39 +293,30 @@ export function createBibleWriteTool(
 						rawEntry.description,
 					].find((v): v is string => typeof v === 'string' && !!v.trim())
 					if (!key) return { error: '设定条目未保存：内容为空。' }
-					const resolved = await resolveInheritedBible(ctx.project, workScope)
+					const resolved = await resolveInheritedBible(ctx.project, targetScope)
 					const existing = findEntry(
 						getCollectionArray(resolved, collection),
 						key,
 					)
 					const entry = { ...rawEntry, id: existing?.id ?? entryId(key) }
-					if (collection === 'relation') {
-						const ends = (['from', 'to'] as const).map((end) => {
-							const value = rawEntry[end] ?? existing?.[end as never]
-							return typeof value === 'string'
-								? findEntry(resolved.character, value)?.id
-								: undefined
-						})
-						const [from, to] = ends
-						if (!from || !to || from === to)
-							return {
-								error:
-									'关系未保存：两端必须是两个已保存的角色。对方还没有角色条目时，先建角色再写关系。',
-							}
-						Object.assign(entry, { from, to })
-					}
 					signal?.throwIfAborted()
 					const result = await applyManualBibleEdit(ctx.project, {
 						collection,
 						target: { volumeId: ctx.volumeId, workId: ctx.workId },
-						entry: normalizeBibleEntryPayload(collection, entry, existing),
-						targetScope,
+						entry: normalizeBibleEntryPayload(
+							collection,
+							resolved,
+							entry,
+							existing,
+						),
+						...target,
 						actor: ctx.role,
 						sessionId: ctx.sessionId,
 						signal,
 						skipUnchanged: true,
 					} as Parameters<typeof applyManualBibleEdit>[1])
-					return { result, existing, resolved }
+					target.expectedWorkRevision = result.workRevision
+					return { result, resolved }
 				}
 
 				if (params.entries) {
@@ -372,7 +363,7 @@ export function createBibleWriteTool(
 						}
 					}
 					const failed = items.filter((item) => !item.ok).length
-					const summaryText = `${COLLECTION_LABELS[collection]}：更新 ${changed} 条，未改动 ${items.length - changed - failed} 条，失败 ${failed} 条。`
+					const summaryText = `${SCOPE_LABELS[targetScope.level]}${COLLECTION_LABELS[collection]}：更新 ${changed} 条，未改动 ${items.length - changed - failed} 条，失败 ${failed} 条。`
 					if (failed)
 						lines.push('仅修正并补交失败项，不要重复提交已保存的条目。')
 					const text = lines.join('\n')
@@ -415,30 +406,28 @@ export function createBibleWriteTool(
 					ctx.project.readOptional(projectFiles.skeleton(ctx.volumeId)),
 					ctx.project.readOptional(projectFiles.digest(ctx.volumeId)),
 				])
-				const { result, existing, resolved, error } = await save(entries[0])
+				const { result, resolved, error } = await save(entries[0])
 				if (!result) return reject(error)
 				const label = entryDisplayLabel(
 					collection,
 					result.entry,
 					entryLabelResolvers(ctx, resolved),
 				)
+				const scopeLabel = SCOPE_LABELS[result.scope.level]
 				const summaryText = result.changed
-					? ((params.summary !== undefined
-							? deps.resolveDisplayText(sanitizeCardText(params.summary))
-							: undefined) ??
-						`${existing ? '已更新' : '已添加'}${COLLECTION_LABELS[collection]}「${label}」。${result.staleAssetIds.length > 0 ? `${result.staleAssetIds.length} 张用到它的图已过时，可以重画。` : ''}`)
-					: `「${label}」已保存且内容完全相同，未重复写入。`
+					? `${result.previousEntry ? '已更新' : '已添加'}${scopeLabel}${COLLECTION_LABELS[collection]}「${label}」。${result.staleAssetIds.length > 0 ? `${result.staleAssetIds.length} 张用到它的图已过时，可以重画。` : ''}${params.summary ? deps.resolveDisplayText(sanitizeCardText(params.summary)) : ''}`
+					: `${scopeLabel}「${label}」已保存且内容完全相同，未重复写入。`
 				const progress = describeBibleWriteProgress(
 					resolved,
 					outlineGap(ctx, skeleton, digest),
-					existing ? undefined : collection,
+					result.previousEntry ? undefined : collection,
 				)
 				if (!result.changed) {
 					return {
 						content: [
 							{
 								type: 'text',
-								text: `已保存的${COLLECTION_LABELS[collection]}条目（${result.entry.id}）内容完全相同，未重复写入；无需再提交。\n${progress}`,
+								text: `${scopeLabel}：已保存的${COLLECTION_LABELS[collection]}条目（${result.entry.id}）内容完全相同，未重复写入；无需再提交。\n${progress}`,
 							},
 						],
 						details: {
@@ -453,7 +442,6 @@ export function createBibleWriteTool(
 						},
 					}
 				}
-				signal?.throwIfAborted()
 				const replaced = retiredLooks(ctx, result.previousEntry, result.entry)
 				const change = entryChange(label, result.previousEntry, result.entry)
 				const { proposal } = recordExecutedAction(ctx.project, {
@@ -472,7 +460,7 @@ export function createBibleWriteTool(
 					content: [
 						{
 							type: 'text',
-							text: `已保存${COLLECTION_LABELS[collection]}条目「${label}」（${result.entry.id}），无需再次提交。\n${
+							text: `${scopeLabel}：已保存${COLLECTION_LABELS[collection]}条目「${label}」（${result.entry.id}），无需再次提交。\n${
 								ctx.role === 'archivist'
 									? progress
 									: `实际改动：\n原：${change.before || '（无）'}\n现：${change.after}${replaced}`

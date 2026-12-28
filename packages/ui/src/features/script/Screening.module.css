@@ -1,0 +1,76 @@
+.stack,
+.finding,
+.line {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	overflow-wrap: anywhere;
+	font-size: var(--text-14);
+}
+.stack {
+	gap: var(--space-3);
+}
+.finding {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: var(--space-2);
+	align-items: center;
+}
+.accessible {
+	position: absolute;
+	width: 0;
+	height: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.finding:focus-visible {
+	outline-offset: calc(-1 * var(--focus-ring-width));
+}
+.note {
+	color: var(--color-on-surface-variant);
+	font-size: var(--text-13);
+}
+.reviewActions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.frames {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-3) var(--space-2);
+}
+.frameChoice {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-1);
+}
+.outcome {
+	scroll-margin-block: var(--scroll-fade-size);
+}
+.finding,
+.line {
+	padding: var(--space-2);
+	border-radius: var(--radius-inset);
+	text-align: start;
+}
+.finding {
+	cursor: pointer;
+	border: 0;
+	color: inherit;
+	background: var(--surface-raised);
+	font-weight: 500;
+}
+.finding:hover,
+.line[data-current="true"] {
+	background: var(--accent-wash);
+}
+.captureLayer {
+	position: absolute;
+	inset: 0;
+	z-index: 6;
+	background: var(--stage-frame);
+	cursor: wait;
+}

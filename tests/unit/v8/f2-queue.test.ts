@@ -330,20 +330,26 @@ it('F2：同一制作的两个未知请求逐个核对，释放一条不能提�
 	})
 })
 
-it('F2：没有制作任务的图断了，不进队列，也不拦下一次绘制', async () => {
+it('F2：没有制作任务的图断了，按原请求单独确认，不启动整作', async () => {
 	await replayScenario(async (h, p) => {
-		startModelRequest(p, {
+		const request = startModelRequest(p, {
 			workId,
 			targetId: 'cg-bridge',
 			inputRef: { assetId: 'cg-bridge', upstreamResultRefs: [] },
-		}).interrupt('断网')
-		expect((await h.restart()).entries).toHaveLength(0)
+		})
+		request.interrupt('断网')
+		const { requestKey, executionId } = request
+		expect((await h.restart()).entries[0].resumeRefs).toMatchObject([
+			{ requestKey, executionId, requestKind: 'image' },
+		])
+		expect(unverifiedImageRequests(p, workId).get('cg-bridge')).toBe(requestKey)
+		await h.call('crew.request.retry', { workId, requestKey, executionId })
 		expect(unverifiedImageRequests(p, workId).size).toBe(0)
-		expect((await h.call('crew.items', { workId })).items).toEqual([])
+		expect(h.requests).toHaveLength(0)
 	})
 })
 
-it('F2：批准一次后再断网，新图有新请求身份；重启和旧授权不再派发，点继续再画一次', async () => {
+it('F2：批准一次后再断网，新图有新请求身份；重启、继续和旧授权都不再派发', async () => {
 	let images: string[] = []
 	await replayScenario(
 		async (h, p) => {
@@ -358,7 +364,7 @@ it('F2：批准一次后再断网，新图有新请求身份；重启和旧授�
 			await h.call('crew.request.retry', first)
 			const [again] = (await h.idle()).entries[0].resumeRefs
 			expect(images).toHaveLength(2)
-			expect(again.requestKey).toBeTruthy()
+			if (!again.requestKey) throw new Error('没有第二次派发凭据')
 			expect(again.requestKey).not.toBe(before.requestKey)
 			expect(
 				new ExecutionStore(p).get(again.executionId).resumesExecutionId,
@@ -366,7 +372,14 @@ it('F2：批准一次后再断网，新图有新请求身份；重启和旧授�
 			await expect(h.call('crew.request.retry', first)).rejects.toThrow()
 			await h.restart()
 			expect(images).toHaveLength(2)
-			expect((await h.call('crew.resume', { workId })).resumed).toBe(true)
+			await h.call('crew.resume', { workId })
+			await h.idle()
+			expect(images).toHaveLength(2)
+			await h.call('crew.request.retry', {
+				workId,
+				requestKey: again.requestKey,
+				executionId: again.executionId,
+			})
 			await h.idle()
 			expect(images).toHaveLength(3)
 		},

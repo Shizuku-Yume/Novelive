@@ -1,5 +1,6 @@
 import {
 	arr,
+	int,
 	lit,
 	obj,
 	oneOf,
@@ -60,7 +61,16 @@ export const volumeSkeletonSchema = obj(
 		...version,
 		volumeId: entityId,
 		overview: str(),
-		chapters: arr(obj({ chapterId: entityId, progress: str() }, open)),
+		chapters: arr(
+			obj(
+				{
+					chapterId: entityId,
+					progress: str(),
+					actionScenes: opt(int({ minimum: 0 })),
+				},
+				open,
+			),
+		),
 	},
 	open,
 )

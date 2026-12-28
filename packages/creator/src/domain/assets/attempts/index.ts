@@ -13,10 +13,12 @@ import {
 	type ProductionDemand,
 	productionDemand,
 	requestTask,
+	unverifiedImageRequests,
 } from '../../execution'
 import { finishItem, upsertItem } from '../../items'
 import {
 	type AnchorKind,
+	type AssetRecord,
 	type DomainProject,
 	DomainProjectError,
 } from '../../project'
@@ -289,6 +291,22 @@ export function trackImageRequest(
 		.run(JSON.stringify(captured), attempt.executionId, attempt.taskId)
 }
 
+// 和候选、请求回执一起提交。即使画师在返回工具结果前退出，也知道该验收哪一张。
+export function recordAttemptCandidate(
+	project: DomainProject,
+	workId: string,
+	attemptId: string,
+	requestKey: string,
+	candidateId: string,
+	groupId: string,
+) {
+	project.database
+		.prepare(
+			`UPDATE asset_attempt SET candidate_id=?,batch_id=? WHERE work_id=? AND attempt_id=? AND request_key=? AND status='painting'`,
+		)
+		.run(candidateId, groupId, workId, attemptId, requestKey)
+}
+
 // 只恢复本次请求绑定的绘制；普通批次已经交付时，单独排回这张图，不重开整批。
 export function approveImageRetry(
 	project: DomainProject,
@@ -300,7 +318,10 @@ export function approveImageRetry(
 	const db = project.database
 	const row = db
 		.prepare(
-			"SELECT a.attempt_id,e.task_kind FROM asset_attempt a JOIN task_execution e ON e.execution_id=a.execution_id AND e.work_id=a.work_id WHERE a.work_id=? AND a.request_key=? AND a.asset_id=? AND a.execution_id=? AND a.status IN ('unknown','interrupted','painting')",
+			`SELECT a.attempt_id,e.task_kind,e.status,e.task_id FROM asset_attempt a
+			 JOIN task_execution e ON e.execution_id=a.execution_id AND e.work_id=a.work_id
+			 WHERE a.work_id=? AND a.request_key=? AND a.asset_id=? AND a.execution_id=?
+			 AND a.status IN ('unknown','interrupted','painting')`,
 		)
 		.get(workId, requestKey, assetId, ownerExecutionId)
 	if (!row) return
@@ -308,16 +329,36 @@ export function approveImageRetry(
 	db.prepare(
 		"UPDATE crew_item SET status='in_progress' WHERE work_id=? AND item_id=? AND failed_attempt_id=? AND source_kind='asset_failure' AND status='open'",
 	).run(workId, a.itemId, a.attemptId)
+	// 返工的候选只进原对比组，不能当成正式配图自动采用。
+	const candidateOnly = row.task_kind === 'batch' && row.task_id === a.taskId
+	const rework =
+		candidateOnly &&
+		db
+			.prepare(
+				`SELECT input_ref FROM rework_target WHERE work_id=? AND task_id=? AND target_id=? AND group_id=? AND execution_id=?`,
+			)
+			.get(workId, a.taskId, assetId, a.groupId, ownerExecutionId)
+	if (candidateOnly ? !rework : !attemptIsCurrent(project, a))
+		throw new DomainProjectError('conflict', assetInputChanged)
 	if (row.task_kind === 'asset') {
 		transition(project, a, 'interrupted')
 	} else {
-		const executionId = requestTask(project, {
+		const demand: ProductionDemand = {
 			...productionDemand(workId),
-			kind: 'asset',
+			kind: rework ? 'batch' : 'asset',
 			targetId: assetId,
 			taskId: a.taskId,
-			inputRef: a.input,
-		})
+			inputRef: rework ? JSON.parse(String(rework.input_ref)) : a.input,
+		}
+		if (rework && row.status === 'interrupted')
+			new ExecutionStore(project).supersede(ownerExecutionId)
+		const executionId = requestTask(project, demand)
+		if (executionId !== demand.executionId)
+			throw new DomainProjectError('conflict', '该图已有待交付绘制。')
+		if (rework)
+			db.prepare(
+				"UPDATE rework_target SET status='queued',error_ref=NULL,execution_id=? WHERE work_id=? AND task_id=?",
+			).run(executionId, workId, a.taskId)
 		transition(project, a, 'queued', { executionId })
 	}
 }
@@ -352,6 +393,53 @@ export function attemptIsCurrent(project: DomainProject, attempt: Attempt) {
 
 // 旧选择的回执始终指向原尝试。仍缺件时，用当前正式依据接着画，不要人再点一次。
 export const assetInputChanged = '创作依据已经更新，请重新处理这张图。'
+/** 重新画时按现在的剧本、画风和基准图来，不拿第一次的旧依据去比。 */
+function currentInput(
+	project: DomainProject,
+	asset: Pick<
+		AssetRecord,
+		'workId' | 'kind' | 'revision' | 'currentContent'
+	> & { baseAssetId?: AssetRecord['baseAssetId'] },
+	input: Attempt['input'],
+): Attempt['input'] {
+	const { workId } = asset
+	const chapter = input.chapterId
+		? project.database
+				.prepare(
+					'SELECT revision,publication_id FROM chapter WHERE work_id=? AND chapter_id=?',
+				)
+				.get(workId, input.chapterId)
+		: undefined
+	const baseAssetId = asset.baseAssetId ?? input.baseAssetId
+	const latest = (
+		frozen: ContentRef | undefined,
+		now: ContentRef | null | undefined,
+	) =>
+		frozen && frozen.contentId === now?.contentId ? frozen : (now ?? undefined)
+	const styleRef =
+		asset.kind === 'style'
+			? undefined
+			: latest(input.styleRef, primaryStyle(project, workId)?.currentContent)
+	return {
+		...input,
+		assetRevision: asset.revision,
+		inputChapterRevision: chapter ? Number(chapter.revision) : undefined,
+		publicationId: chapter?.publication_id
+			? String(chapter.publication_id)
+			: undefined,
+		contentRef: asset.currentContent ?? undefined,
+		baseAssetId,
+		baseRef: baseAssetId
+			? latest(
+					input.baseRef,
+					project.store.getAsset(workId, baseAssetId)?.currentContent,
+				)
+			: undefined,
+		styleRef,
+		styleSnapshotRef:
+			styleRef === input.styleRef ? input.styleSnapshotRef : undefined,
+	}
+}
 export function supersedeAssetTask(
 	project: DomainProject,
 	task: ProductionDemand,
@@ -369,7 +457,10 @@ export function supersedeAssetTask(
 		executionId,
 	})
 	const asset = project.store.getAsset(workId, assetId)
-	if (!asset || (asset.currentContent && asset.status !== 'stale')) {
+	// 拿别的图顶着的不算有图。
+	const missing =
+		!asset?.currentContent || ['stale', 'placeholder'].includes(asset.status)
+	if (!asset || !missing) {
 		finishItem(project, workId, itemId, 'resolved')
 		return
 	}
@@ -387,7 +478,6 @@ export function supersedeAssetTask(
 		finishItem(project, workId, itemId, 'resolved')
 		return
 	}
-	const baseAssetId = asset.baseAssetId ?? input.baseAssetId
 	const next = createAttempt(project, {
 		workId,
 		assetId,
@@ -395,25 +485,7 @@ export function supersedeAssetTask(
 		sessionId,
 		groupId,
 		executionId,
-		input: {
-			...input,
-			assetRevision: asset.revision,
-			inputChapterRevision: chapter ? Number(chapter.revision) : undefined,
-			publicationId: chapter?.publication_id
-				? String(chapter.publication_id)
-				: undefined,
-			contentRef: asset.currentContent ?? undefined,
-			baseAssetId,
-			baseRef: baseAssetId
-				? (project.store.getAsset(workId, baseAssetId)?.currentContent ??
-					undefined)
-				: undefined,
-			styleRef:
-				asset.kind === 'style'
-					? undefined
-					: (primaryStyle(project, workId)?.currentContent ?? undefined),
-			styleSnapshotRef: undefined,
-		},
+		input: currentInput(project, asset, input),
 	})
 	project.database
 		.prepare(
@@ -447,6 +519,7 @@ export function failAttempt(
 	a: Attempt,
 	reason: string,
 	status: 'failed' | 'unknown' | 'interrupted' = 'failed',
+	delivery: 'formal' | 'candidate' = 'formal',
 ) {
 	return project.store.runInTransaction(() => {
 		const attempt = transition(project, a, status, { error: reason })
@@ -468,7 +541,12 @@ export function failAttempt(
 				.get(workId, assetId)?.placeholder_ref,
 		)
 		const revision = asset?.revision ?? 0
-		if (asset && !placeholder && asset.status !== 'stale')
+		if (
+			delivery === 'formal' &&
+			asset &&
+			!placeholder &&
+			asset.status !== 'stale'
+		)
 			project.store.updateAssetStatus(workId, assetId, 'needs_attention')
 		project.database
 			.prepare(
@@ -484,9 +562,12 @@ export function failAttempt(
 			priority: 0,
 			createdAt: Date.now(),
 			reason,
-			impact: placeholder
-				? '已使用占位，仍可继续游玩。'
-				: '只处理这张图，保留本场其他成果。',
+			impact:
+				status === 'unknown'
+					? '这张图可能已计费，重试可能再次收费。'
+					: placeholder
+						? '已使用占位，仍可继续游玩。'
+						: '只处理这张图，保留本场其他成果。',
 			blockingScope: placeholder ? 'none' : 'asset',
 			blockedIds: placeholder ? [] : [assetId],
 			target: {
@@ -697,7 +778,17 @@ export function claimFailure(
 ) {
 	const a = validateFailure(project, b)
 	const { claimId = randomUUID(), proposalId, currentAttemptId } = options
-	// 选了处理方式，就不再等上次没拿到结果的请求。
+	// 普通重试没有核对原请求的身份，不能代替逐张授权。采用或上传等本地处理不再发图。
+	if (
+		(choice === 'same' ||
+			choice === 'rephrase' ||
+			choice === 'change_visual') &&
+		unverifiedImageRequests(project, b.workId).has(b.assetId)
+	)
+		throw new DomainProjectError(
+			'conflict',
+			'这张图可能已计费，请先核对原请求再单独重试。',
+		)
 	if (a.requestKey)
 		project.database
 			.prepare(
@@ -752,12 +843,7 @@ export function retryDemand(
 			: target
 	const description =
 		mode === 'change_visual' ? instruction : a.input.description
-	const input = {
-		...a.input,
-		assetRevision: asset.revision,
-		description,
-		contentRef: asset.currentContent ?? undefined,
-	}
+	const input = { ...currentInput(project, asset, a.input), description }
 	const demand: ProductionDemand = {
 		...productionDemand(workId),
 		kind: 'asset',

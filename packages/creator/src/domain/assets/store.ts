@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { type ProjectScope, projectFiles } from '@novelive/format/model'
 import sharp from 'sharp'
 import type { ContentRef } from '../../contract'
-
+import { type PortraitReview, withPortraitReview } from '../bible'
 import {
 	type AssetDepicts,
 	type AssetKind,
@@ -12,6 +12,7 @@ import {
 	DomainProjectError,
 	isProjectRelativePath,
 	type MessageFocus,
+	withWorkAssetRegistryLock,
 } from '../project'
 import { resolveAssetAnchor } from '../sessions'
 import {
@@ -23,11 +24,11 @@ import {
 	insertAssetCandidate,
 } from './candidates'
 import { workAssetLabel } from './display-names'
+import { compositeLocalEdit, type LocalPatch } from './local-edit'
 import {
 	type AssetRegistryEntry,
 	resolveInheritedAssetRegistry,
 	upsertWorkAssetRegistryEntry,
-	withWorkAssetRegistryLock,
 } from './registry'
 import { primaryStyle } from './style'
 import { activeAssetPath } from './targets'
@@ -64,7 +65,12 @@ export type RegisterPainterCandidateInput = AssetTarget & {
 	baseRef?: ContentRef | null
 	promptSummary?: string
 	inspectionSummary?: string
-	onRecord?: (candidate: AssetCandidate) => void
+	additionalImages?: readonly Uint8Array[]
+	localPatch?: LocalPatch
+	onRecord?: (
+		candidate: AssetCandidate,
+		siblings: readonly AssetCandidate[],
+	) => void
 } & (
 		| { imageData: Uint8Array; filePath?: never }
 		| { filePath: string; imageData?: never }
@@ -261,11 +267,14 @@ export async function registerPainterCandidate(
 				input.assetId,
 			)
 			const files = new Map<string, Uint8Array>()
+			const encode = async (bytes: Uint8Array) =>
+				input.localPatch
+					? compositeLocalEdit(input.localPatch, bytes)
+					: (await convertToStandardWebp(bytes)).buffer
 			let filePath: string
 			if (input.imageData !== undefined) {
-				const converted = await convertToStandardWebp(input.imageData)
 				filePath = `volumes/${input.volumeId}/works/${input.workId}/candidates/${candidateId}.webp`
-				files.set(filePath, converted.buffer)
+				files.set(filePath, await encode(input.imageData))
 			} else {
 				filePath = input.filePath
 				if (
@@ -282,6 +291,15 @@ export async function registerPainterCandidate(
 				const candidatePath = `volumes/${input.volumeId}/works/${input.workId}/candidates/${candidateId}.webp`
 				files.set(candidatePath, await project.readFile(filePath))
 				filePath = candidatePath
+			}
+			// All file intents and candidates share one transaction with the request receipt.
+			const alternatives: { candidateId: string; filePath: string }[] = []
+			for (const bytes of input.additionalImages ?? []) {
+				input.signal?.throwIfAborted()
+				const id = randomUUID()
+				const path = `volumes/${input.volumeId}/works/${input.workId}/candidates/${id}.webp`
+				files.set(path, await encode(bytes))
+				alternatives.push({ candidateId: id, filePath: path })
 			}
 			const baseRef =
 				input.baseRef === undefined
@@ -359,7 +377,17 @@ export async function registerPainterCandidate(
 						createdAt: Date.now(),
 					}
 					insertAssetCandidate(project, candidate)
-					input.onRecord?.(candidate)
+					const siblings = alternatives.map((file) => {
+						const sibling = { ...candidate, ...file, inspectionSummary: null }
+						insertAssetCandidate(project, sibling)
+						project.database
+							.prepare(
+								'INSERT INTO asset_candidate_sibling(candidate_id,primary_id) VALUES (?,?)',
+							)
+							.run(sibling.candidateId, candidateId)
+						return sibling
+					})
+					input.onRecord?.(candidate, siblings)
 					return { asset, candidate }
 				},
 			})
@@ -380,22 +408,27 @@ async function assetThumbnail(bytes: Uint8Array): Promise<string> {
 	return `data:image/webp;base64,${buffer.toString('base64')}`
 }
 
-async function writeFormalAssetLocked(
+type FormalAssetInput = AssetTarget & {
+	/** 创作者点名用旧画风的图。 */
+	anyStyle?: boolean
+	bytes: Uint8Array
+	targetRevision?: number
+	filePath?: string
+	expectedContentId?: string | null
+	origin: 'candidate' | 'replacement' | 'placeholder'
+	onRecord?: () => void
+	needsAttention?: boolean
+	note?: string
+	candidate?: AssetCandidate
+	sampleLook?: string
+	portraitReview?: PortraitReview
+}
+
+async function prepareFormalAssetLocked(
 	project: DomainProject,
-	input: AssetTarget & {
-		/** 创作者点名用旧画风的图。 */
-		anyStyle?: boolean
-		bytes: Uint8Array
-		targetRevision?: number
-		filePath?: string
-		expectedContentId?: string | null
-		origin: 'candidate' | 'replacement' | 'placeholder'
-		onRecord?: () => void
-		needsAttention?: boolean
-		note?: string
-		candidate?: AssetCandidate
-	},
-): Promise<FormalAssetWriteResult> {
+	input: FormalAssetInput,
+	newEntry?: AssetRegistryEntry,
+) {
 	const existing = project.store.getAsset(input.workId, input.assetId)
 	if (
 		input.targetRevision !== undefined &&
@@ -451,6 +484,9 @@ async function writeFormalAssetLocked(
 		? project.store.getAsset(input.workId, existing.baseAssetId)
 		: undefined
 	const metadata = { ...existing?.metadata, ...input.metadata }
+	// 流水线可能把旧素材的整份 metadata 交回来。只有此次样片采用才绑定造型身份。
+	if (input.sampleLook) metadata.sampleLook = input.sampleLook
+	else delete metadata.sampleLook
 	const owningDomain =
 		input.kind === 'character' || input.kind === 'expression'
 			? 'character'
@@ -486,25 +522,29 @@ async function writeFormalAssetLocked(
 			: anchor.anchorKind === 'location'
 				? { characters: [], location: anchor.anchorId }
 				: undefined
-	const depicts = await updateWorkRegistryForDrawnAsset(project, {
-		volumeId: input.volumeId,
-		workId: input.workId,
-		assetId: input.assetId,
-		kind: input.kind,
-		activePath,
-		depicts: input.depicts ?? existing?.depicts,
-		ownerDepicts,
-		aliases: input.aliases,
-		signal: input.signal,
-		registryStatus: assetStatus,
-		fileWriter: {
-			async write(file, value) {
-				files.set(file.path, `${JSON.stringify(value, null, '\t')}\n`)
-			},
-		},
-	})
-	return commitDomainWrite(project, {
+	// A batch appends its new entries to one registry document, never one write per image.
+	const depicts = newEntry
+		? newEntry.depicts
+		: await updateWorkRegistryForDrawnAsset(project, {
+				volumeId: input.volumeId,
+				workId: input.workId,
+				assetId: input.assetId,
+				kind: input.kind,
+				activePath,
+				depicts: input.depicts ?? existing?.depicts,
+				ownerDepicts,
+				aliases: input.aliases,
+				signal: input.signal,
+				registryStatus: assetStatus,
+				fileWriter: {
+					async write(file, value) {
+						files.set(file.path, `${JSON.stringify(value, null, '\t')}\n`)
+					},
+				},
+			})
+	const write = {
 		files,
+		currentContent,
 		record() {
 			input.signal?.throwIfAborted()
 			if (input.candidate) {
@@ -534,10 +574,13 @@ async function writeFormalAssetLocked(
 				metadata.styleRef = styleRef
 				if (candidate.styleRef && styleRef === null)
 					metadata.styleSnapshotRef = candidate.styleRef
+				const baseAsset = candidate.baseAssetId
+					? project.store.getAsset(input.workId, candidate.baseAssetId)
+					: undefined
 				if (
 					candidate.baseAssetId &&
-					project.store.getAsset(input.workId, candidate.baseAssetId)
-						?.currentContent?.contentId !== candidate.baseRef?.contentId
+					(!newEntry || baseAsset) &&
+					baseAsset?.currentContent?.contentId !== candidate.baseRef?.contentId
 				)
 					throw new DomainAssetError(
 						'candidate_stale',
@@ -602,6 +645,7 @@ async function writeFormalAssetLocked(
 					input.assetId,
 					'adopted',
 					input.candidate.candidateId,
+					input.sampleLook || newEntry ? 'sample' : 'formal',
 				)
 			}
 			const staleDependentAssetIds =
@@ -696,7 +740,32 @@ async function writeFormalAssetLocked(
 				...(claimedFailure ? { claimedFailure } : {}),
 			}
 		},
-	})
+	}
+	return write
+}
+
+async function writeFormalAssetLocked(
+	project: DomainProject,
+	input: FormalAssetInput,
+): Promise<FormalAssetWriteResult> {
+	const write = await prepareFormalAssetLocked(project, input)
+	// Another costume can be the identity reference for a new base portrait.
+	if (input.kind === 'character' && input.candidate) {
+		return withPortraitReview(
+			project,
+			{
+				workId: input.workId,
+				volumeId: input.volumeId,
+				assetId: input.assetId,
+				candidateId: input.candidate.candidateId,
+				contentId: write.currentContent.contentId,
+				portraitReview: input.portraitReview,
+			},
+			write.files,
+			() => commitDomainWrite(project, write),
+		)
+	}
+	return commitDomainWrite(project, write)
 }
 
 export async function replaceAssetWithLocalUpload(
@@ -732,82 +801,133 @@ export async function writeAssetPlaceholder(
 	)
 }
 
+type SamplePromotion = { kind: 'location' | 'character'; look: string }
+
+type AdoptCandidateInput = Omit<AssetTarget, 'kind'> & {
+	onRecord?: () => void
+	candidateId: string
+	targetRevision?: number
+	pendingOnly?: boolean
+	inspectionSummary?: string
+	portraitReview?: PortraitReview
+	anyStyle?: boolean
+}
+
 export async function adoptFormalAssetCandidate(
 	project: DomainProject,
-	input: Omit<AssetTarget, 'kind'> & {
-		onRecord?: () => void
-		candidateId: string
-		targetRevision?: number
-		inspectionSummary?: string
-		anyStyle?: boolean
-	},
+	input: AdoptCandidateInput,
+	sample?: SamplePromotion,
 ): Promise<FormalAssetWriteResult> {
 	return project.locks.withLock(`asset:${input.workId}:${input.assetId}`, () =>
 		withWorkAssetRegistryLock(project, input.workId, () =>
-			adoptFormalAssetCandidateLocked(project, input),
+			readCandidate(project, input, sample).then((material) =>
+				writeFormalAssetLocked(project, material),
+			),
 		),
 	)
 }
 
-async function adoptFormalAssetCandidateLocked(
+async function readCandidate(
 	project: DomainProject,
-	input: Omit<AssetTarget, 'kind'> & {
-		candidateId: string
-		targetRevision?: number
-		inspectionSummary?: string
-		anyStyle?: boolean
-	},
-): Promise<FormalAssetWriteResult> {
-	{
-		const candidate = getAssetCandidate(project, input.candidateId)
-		const asset = project.store.getAsset(input.workId, input.assetId)
-		if (
-			!asset ||
-			!candidate ||
-			candidate.workId !== input.workId ||
-			candidate.assetId !== input.assetId
-		) {
-			throw new DomainAssetError(
-				'candidate_not_found',
-				'找不到该资产的候选图',
-				input.candidateId,
-			)
-		}
-		const currentBase = await captureBaseContent(
-			project,
-			input.workId,
-			candidate.baseAssetId ?? undefined,
+	input: AdoptCandidateInput,
+	sample?:
+		| SamplePromotion
+		| { kind: AssetKind; look?: never; reference?: AssetRegistryEntry },
+): Promise<FormalAssetInput> {
+	const candidate = getAssetCandidate(
+		project,
+		input.candidateId,
+		sample ? 'sample' : 'formal',
+	)
+	const asset = project.store.getAsset(input.workId, input.assetId)
+	// 未采用的样片不登记正式素材，也不能被制作中的自动验收提前选中。
+	const kind = asset?.kind ?? sample?.kind
+	if (
+		!kind ||
+		!candidate ||
+		candidate.workId !== input.workId ||
+		candidate.assetId !== input.assetId
+	) {
+		throw new DomainAssetError(
+			'candidate_not_found',
+			'找不到该资产的候选图',
+			input.candidateId,
 		)
-		if (currentBase?.contentId !== candidate.baseRef?.contentId) {
-			throw new DomainAssetError(
-				'candidate_stale',
-				'基准图已变：这张是照以前那张画的，和现在的对不上。先换回以前那张，或照现在的重画。',
-				input.candidateId,
-			)
-		}
-		if (!(await project.exists(candidate.filePath))) {
-			throw new DomainAssetError(
-				'file_missing',
-				'候选图文件不存在',
-				candidate.filePath,
-			)
-		}
-		const bytes = await project.readFile(candidate.filePath)
-		return writeFormalAssetLocked(project, {
-			...input,
-			candidate,
-			bytes,
-			origin: 'candidate',
-			kind: asset.kind,
-			targetRevision: input.targetRevision,
-			baseAssetId: candidate.baseAssetId ?? undefined,
-			metadata: {
-				...input.metadata,
-				promptSummary: candidate.promptSummary,
-				baseRef: candidate.baseRef,
-				inspectionSummary:
-					input.inspectionSummary ?? candidate.inspectionSummary,
-			},
-		})
 	}
+	if (input.pendingOnly && candidate.state !== 'pending')
+		throw new DomainAssetError(
+			'candidate_closed',
+			'候选状态已变更，未采用这张图。',
+			input.candidateId,
+		)
+	const reference =
+		sample && 'reference' in sample ? sample.reference : undefined
+	const currentBase = reference
+		? contentRefForBytes(reference.path, await project.readFile(reference.path))
+		: await captureBaseContent(
+				project,
+				input.workId,
+				candidate.baseAssetId ?? undefined,
+			)
+	if (currentBase?.contentId !== candidate.baseRef?.contentId) {
+		throw new DomainAssetError(
+			'candidate_stale',
+			'基准图已变：这张是照以前那张画的，和现在的对不上。先换回以前那张，或照现在的重画。',
+			input.candidateId,
+		)
+	}
+	if (!(await project.exists(candidate.filePath))) {
+		throw new DomainAssetError(
+			'file_missing',
+			'候选图文件不存在',
+			candidate.filePath,
+		)
+	}
+	const bytes = await project.readFile(candidate.filePath)
+	return {
+		...input,
+		candidate,
+		bytes,
+		origin: 'candidate',
+		kind,
+		sampleLook: sample?.look,
+		targetRevision: input.targetRevision,
+		baseAssetId: candidate.baseAssetId ?? undefined,
+		metadata: {
+			...input.metadata,
+			promptSummary: candidate.promptSummary,
+			baseRef: candidate.baseRef,
+			inspectionSummary: input.inspectionSummary ?? candidate.inspectionSummary,
+		},
+	}
+}
+
+/** Caller holds the work registry and asset locks and commits every prepared record together. */
+export async function prepareNewAssetCandidateLocked(
+	project: DomainProject,
+	input: AdoptCandidateInput,
+	entry: AssetRegistryEntry,
+	reference?: AssetRegistryEntry,
+) {
+	const material = await readCandidate(
+		project,
+		{ ...input, pendingOnly: true, targetRevision: 0 },
+		{ kind: entry.type, reference },
+	)
+	if (
+		material.candidate?.targetRevision !== 0 ||
+		material.baseAssetId !== reference?.id ||
+		entry.type === 'character' ||
+		project.store.getAsset(input.workId, input.assetId)
+	)
+		throw new DomainAssetError(
+			'candidate_stale',
+			'素材或候选图已改变，请重新核对。',
+			input.assetId,
+		)
+	return prepareFormalAssetLocked(
+		project,
+		{ ...material, expectedContentId: null },
+		entry,
+	)
 }

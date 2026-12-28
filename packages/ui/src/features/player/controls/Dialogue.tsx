@@ -3,10 +3,9 @@ import { MessageCircle, Quote } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { scoped } from '../../../i18n'
 import { Button, SelectionToolbar, useToast } from '../../../kit'
+import { type PlayerControlsController, sentenceKey } from '../../playback'
 import { useSessions } from '../../sessions'
 import type { ControlChapter } from './control-types'
-import type { PlayerControlsController } from './controller'
-import { sentenceKey } from './minimal-controller'
 
 const t = scoped('player')
 

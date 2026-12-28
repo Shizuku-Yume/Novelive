@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mountPlayerStage } from '../../packages/player/src/stage/index'
 import { PixiStage } from '../../packages/player/src/stage/renderer'
 import { mountText } from '../../packages/player/src/text'
+import { isWorkFinale } from '../../packages/ui/src/features/player/controls/position'
 import { context } from '../fixtures/script/context'
 
 vi.mock('../../packages/player/src/text', () => ({
@@ -58,6 +59,25 @@ afterEach(() => {
 	vi.restoreAllMocks()
 	vi.clearAllMocks()
 	vi.unstubAllGlobals()
+})
+
+it('only closes a complete catalog at the end of normal reading', () => {
+	const first = { chapterId: 'first', published: true }
+	const last = { chapterId: 'last', published: true }
+	const hole = { chapterId: 'missing', published: false }
+	const current = { chapterId: 'last', mode: 'main' as const, draft: false }
+	const full = [first, last]
+	expect(isWorkFinale([last], current, false)).toBe(true)
+	expect(isWorkFinale(full, current, false)).toBe(true)
+	expect(isWorkFinale([first, hole, last], current, false)).toBe(false)
+	expect(isWorkFinale([hole, last], current, false)).toBe(false)
+	expect(isWorkFinale([last, hole], current, false)).toBe(false)
+	expect(isWorkFinale(full, { ...current, chapterId: 'first' }, false)).toBe(
+		false,
+	)
+	expect(isWorkFinale(full, { ...current, mode: 'reread' }, false)).toBe(false)
+	expect(isWorkFinale(full, current, true)).toBe(false)
+	expect(isWorkFinale(full, { ...current, draft: true }, true)).toBe(false)
 })
 
 it('reloads changed asset textures in place via reloadAssets without resetting sentenceId or text', async () => {

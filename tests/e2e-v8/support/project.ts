@@ -94,11 +94,15 @@ export async function createV8Project(
 	}
 }
 
-/** 发布首章并保留两个真实分支供后续用例复用：第二章 CG 重试耗尽、立绘有未采用候选。 */
+/** 发布两章并保留未采用的立绘候选。默认无占位；失败用例另外要求第二章插图重试耗尽。 */
 export async function publishV8Chapter(
 	page: Page,
 	workId: string,
-	options: { onPlaytest?: () => Promise<void>; artwork?: boolean } = {},
+	options: {
+		onPlaytest?: () => Promise<void>
+		artwork?: boolean
+		failCG?: boolean
+	} = {},
 ) {
 	return withOfflineModels(async (urls) => {
 		const text = { providerId: 'v8-offline', modelId: 'w4-text-model' }
@@ -207,15 +211,20 @@ export async function publishV8Chapter(
 					},
 				)
 				.toMatchObject({
-					status: 'needs_attention',
+					status: options.failCG ? 'needs_attention' : 'done',
 					chapters: [
-						{ chapterId: 'ch0001', status: 'published', published: true },
+						{
+							chapterId: 'ch0001',
+							status: 'published',
+							published: true,
+							placeholderCount: 0,
+						},
 						{
 							chapterId: 'ch0002',
-							status: 'needs_attention',
+							status: options.failCG ? 'needs_attention' : 'published',
 							published: true,
 							playable: true,
-							placeholderCount: 0,
+							placeholderCount: options.failCG ? 1 : 0,
 						},
 					],
 				})
@@ -223,16 +232,24 @@ export async function publishV8Chapter(
 			await callCreator(page, 'crew.stop', { workId })
 			throw error
 		}
-		const failedAssetId = 'cg-ch0002-dawn'
-		const { asset: failed } = await callCreator(page, 'bibleAssets.get', {
-			workId,
-			assetId: failedAssetId,
-		})
-		expect(failed).toMatchObject({
-			kind: 'cg',
-			status: 'placeholder',
-			cachePath: expect.stringMatching(/\.webp$/),
-		})
+		const assetId = 'cg-ch0002-dawn'
+		if (options.failCG) {
+			const { asset: cg } = await callCreator(page, 'bibleAssets.get', {
+				workId,
+				assetId,
+			})
+			expect(cg).toMatchObject({
+				kind: 'cg',
+				status: 'placeholder',
+				cachePath: expect.stringMatching(/\.webp$/),
+			})
+			const second = await callCreator(page, 'production.playerChapter', {
+				workId,
+				chapterId: 'ch0002',
+			})
+			expect(second.publication?.placeholderIds).toEqual([assetId])
+			expect(second.script).not.toContain(`@cg ${assetId}`)
+		}
 		const candidateAssetId = 'alice/casual/neutral'
 		const { session } = await callCreator(page, 'session.open', {
 			workId,
@@ -289,11 +306,11 @@ export async function publishV8Chapter(
 			path: asset.filePath,
 		})
 		return {
-			failedAssetId,
+			failedAssetId: options.failCG ? assetId : undefined,
 			candidateAssetId,
 			candidateId: candidate.candidateId,
 		}
-	}, options.artwork)
+	}, options)
 }
 
 // Actual export and install of the generated work. The project remains intact,

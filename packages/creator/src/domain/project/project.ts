@@ -8,6 +8,7 @@ import {
 	projectFiles,
 	type Series,
 } from '@novelive/format/model'
+import { invalidateChapterScenes } from './chapter-scenes'
 import { assertProjectPathContained } from './containment'
 import { openDomainDatabase } from './database'
 import { DomainProjectError, isFsError } from './errors'
@@ -182,6 +183,10 @@ export class DomainProject {
 			force: true,
 			recursive: options?.recursive ?? false,
 		})
+		invalidateChapterScenes(
+			this.root,
+			options?.recursive ? undefined : relative,
+		)
 		if (options?.recursive)
 			this.database
 				.prepare('DELETE FROM bible_object WHERE substr(path,1,length(?)+1)=?')
@@ -203,6 +208,7 @@ export class DomainProject {
 	close(): void {
 		if (this.closed) return
 		this.closed = true
+		invalidateChapterScenes(this.root)
 		this.database.close()
 	}
 

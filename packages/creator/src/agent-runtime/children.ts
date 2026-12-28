@@ -74,10 +74,11 @@ export function childRunner(
 						}
 					}
 					signal.throwIfAborted()
+					const text = role.material ? `${task}\n\n${role.material}` : task
 					const key = createHash('sha256')
 						.update(
 							JSON.stringify([
-								task,
+								text,
 								summary,
 								workRevision,
 								revisions,
@@ -98,7 +99,7 @@ export function childRunner(
 						const last = messages.at(-1)
 						if (last?.role === 'assistant' && last.stopReason === 'stop') {
 							const conclusion = childText(last)
-							if (conclusion)
+							if (conclusion && role.complete(messages))
 								return {
 									sessionId: savedId,
 									linkedSessionId,
@@ -122,7 +123,7 @@ export function childRunner(
 						const result = await run({
 							...role,
 							sessionId,
-							prompt: { text: task, displaySummary: summary },
+							prompt: { text, displaySummary: summary },
 							signal,
 						})
 						const conclusion = childText(result.lastAssistantMessage)

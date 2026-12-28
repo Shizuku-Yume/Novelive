@@ -35,6 +35,18 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+.failureReason {
+	font-family: var(--font-body);
+	font-size: var(--text-14);
+	color: var(--color-on-surface);
+}
+.failureReason:not(:last-child) {
+	margin-bottom: var(--space-2);
+}
+.providerReply {
+	overflow-wrap: anywhere;
+	user-select: text;
+}
 .reviewNotes {
 	display: grid;
 	gap: var(--space-3);
@@ -147,6 +159,11 @@
 	color: var(--color-outline);
 	font-size: var(--text-14);
 	cursor: pointer;
+}
+
+.ruleValue {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .scriptDraft {

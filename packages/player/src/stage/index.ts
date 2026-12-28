@@ -1,4 +1,5 @@
 import type { WorkSettings } from '@novelive/format/model'
+import { direct, emptyStage } from '@novelive/format/playback'
 import type {
 	Beat,
 	CompiledAction,
@@ -18,18 +19,13 @@ import {
 } from '../progress'
 import { mountText } from '../text'
 import { AssetWindow, lookahead } from './assets'
+import { SceneAudio } from './audio'
 import { PixiStage } from './renderer'
-import {
-	activePerformances,
-	direct,
-	emptyStage,
-	previewOpening,
-	stageAssets,
-} from './state'
+import { activePerformances, previewOpening, stageAssets } from './state'
 
 export { AssetWindow, lookahead } from './assets'
 export { PixiStage } from './renderer'
-export { direct, emptyStage, slotX, stageAssets } from './state'
+export { stageAssets } from './state'
 
 function samePosition(
 	a: StageSnapshot['position'],
@@ -49,6 +45,8 @@ export async function mountStage(
 	onAssetFailure: (error: unknown, id: string) => void,
 ) {
 	const renderer = new PixiStage()
+	// 互动故事由自己的引擎控制角色动作，不自动套用播放器的光照与说话人效果。
+	renderer.characterLighting = false
 	const assets = new AssetWindow(resources, onAssetFailure)
 	await renderer.mount(host)
 	let state = emptyStage()
@@ -116,8 +114,21 @@ export interface PlaybackParams {
 	chapterId?: string
 	restore?: StageSnapshot
 	start?: StageSnapshot['position']
+	/** 选段重播从本场紧挨起句的等待开始；读档始终直接回到原句。 */
+	includeLeadingWaits?: boolean
+	/** 样片初览时直显首句，保留剧本指定的速度、停顿和自动推进。 */
+	instantFirstLine?: boolean
+	/** 静态查看起句：直接显示最终画面，不自动推进或响应翻页。 */
+	inspect?: boolean
+	/** 样片与画面采集不播放声音。 */
+	silent?: boolean
+	/** 本章曲目 ID 到宿主本地资源地址的映射。 */
+	music?: Record<string, string>
+	signal?: AbortSignal
+	onAudioFailure?(error: unknown): void
 	onSnapshot?(snapshot: StageSnapshot): void
-	endText?: string
+	/** null keeps the final page on stage beneath the host's ending controls. */
+	endText?: string | null
 	progress?: PlaybackProgress
 	initialActions?: readonly CompiledAction[]
 	/**
@@ -145,6 +156,7 @@ export interface PlayerStage {
 	 * 渲染器、画布与未变化素材的纹理保留；资源地址变化的素材重新加载。
 	 */
 	play(params: PlaybackParams): Promise<PlayerPlayback>
+	characterAt(clientX: number, clientY: number): string | undefined
 	reloadAssets(assetIds?: readonly string[]): Promise<void>
 	thumbnail(visibleHeight?: number): Promise<Uint8Array>
 	destroy(): Promise<void>
@@ -184,7 +196,12 @@ export async function mountPlayerStage(
 	let state = emptyStage()
 	let generation = 0
 	let current:
-		| { playback: PlayerPlayback; stop(): void; upcoming(): readonly string[] }
+		| {
+				playback: PlayerPlayback
+				stop(): void
+				upcoming(): readonly string[]
+				actions(): readonly CompiledAction[]
+		  }
 		| undefined
 	let destroyed = false
 
@@ -201,7 +218,14 @@ export async function mountPlayerStage(
 			renderer.complete()
 			await assets.sync([...stageAssets(state), ...stageAssets(next)], upcoming)
 			if (destroyed || gen !== generation) return
-			const animation = renderer.commit(next, assets, actions, instant)
+			// 读档只重放可恢复的动作，人物明暗仍要避让原句的手动调度。
+			const animation = renderer.commit(
+				next,
+				assets,
+				actions,
+				instant,
+				current?.actions(),
+			)
 			state = structuredClone(next)
 			onReady?.()
 			await animation
@@ -240,8 +264,12 @@ export async function mountPlayerStage(
 			params.speakerNames ?? {},
 		)
 		const sourceBeats = params.scenes.flatMap((scene) => scene.beats)
+		const lastText = beats.findLastIndex((beat) => beat.cue.kind === 'text')
+		const instantLine = params.instantFirstLine
+			? beats.findIndex((beat) => beat.cue.kind === 'text')
+			: -1
 		const start = params.restore?.position ?? params.start
-		const startIndex = start
+		let startIndex = start
 			? beats.findIndex(
 					(beat) =>
 						beat.cue.kind === 'text' &&
@@ -253,19 +281,37 @@ export async function mountPlayerStage(
 			assetFailure = () => {}
 			throw new Error('存档中的句子已不存在')
 		}
+		if (params.includeLeadingWaits && !params.restore && !params.inspect) {
+			while (
+				startIndex > 0 &&
+				beats[startIndex - 1].sceneId === beats[startIndex].sceneId &&
+				beats[startIndex - 1].cue.kind === 'wait'
+			)
+				startIndex--
+		}
 		const initialActions =
 			params.initialActions ??
 			(startIndex > 0
 				? sourceBeats.slice(0, startIndex).flatMap((beat) => beat.actions)
 				: undefined)
 		let restoring = params.restore
+		const audio =
+			params.inspect || params.silent || !params.scenes.some((s) => s.audio)
+				? undefined
+				: new SceneAudio(
+						host,
+						params.scenes,
+						params.music,
+						params.onAudioFailure,
+					)
 		const positions = beats.flatMap((beat) =>
 			beat.cue.kind === 'text' ? [beat.cue.position] : [],
 		)
 		const order = (position: StageSnapshot['position']) =>
 			positions.findIndex((entry) => samePosition(entry, position))
 		const progress =
-			params.progress ?? new PlaybackProgress((a, b) => order(a) - order(b))
+			(!params.inspect && params.progress) ||
+			new PlaybackProgress((a, b) => order(a) - order(b))
 		progress.openChapter(chapterId)
 		let snapshot: StageSnapshot | null = null
 		let index = startIndex - 1
@@ -295,6 +341,7 @@ export async function mountPlayerStage(
 			return Number.isFinite(value) ? value : fallback
 		}
 		async function schedule(beat: (typeof beats)[number]) {
+			if (params.inspect) return
 			const id = ++scheduleId
 			clearTimeout(timer)
 			if (beat.advance.kind !== 'click' && !signal.aborted) {
@@ -314,12 +361,28 @@ export async function mountPlayerStage(
 				)
 			}
 		}
+		function parkPage(hidden: boolean) {
+			// 字符本身用 visibility 逐字显现；整个文本层淡出时仍需保留分页尺寸。
+			overlay.style.opacity = hidden ? '0' : ''
+			overlay.inert = hidden
+		}
 		function renderText(
 			text: StageState['text'],
 			auto = beats[index]?.advance.kind !== 'click',
 			skip = false,
 		) {
 			if (signal.aborted) return
+			// 尾声的等待和动作照常清屏；保留排好版的末页，结束时无需重打字。
+			if (
+				!text &&
+				index > lastText &&
+				displayedText &&
+				params.endText === null
+			) {
+				parkPage(true)
+				return
+			}
+			if (overlay.inert) parkPage(false)
 			textRenderer?.dispose()
 			textRenderer = undefined
 			displayedText = text
@@ -335,6 +398,9 @@ export async function mountPlayerStage(
 				box.className =
 					text.kind === 'caption' ? 'nl-player-caption' : 'nl-player-textbox'
 				box.dataset.kind = text.kind
+				const first = text.content[0]
+				if (first?.type === 'open' && first.name === 'form' && first.argument)
+					box.dataset.form = first.argument
 				if (text.kind === 'dialogue' || text.kind === 'inner') {
 					const name = document.createElement('div')
 					name.className = 'nl-player-name'
@@ -363,10 +429,19 @@ export async function mountPlayerStage(
 							)
 						},
 					},
-					millisecondsPerCharacter: textSpeed,
+					millisecondsPerCharacter:
+						index === instantLine &&
+						!auto &&
+						!text.content.some(
+							(part) =>
+								part.type === 'pause' ||
+								(part.type === 'open' && part.name === 'speed'),
+						)
+							? 0
+							: textSpeed,
 					auto,
 					continueImmediately: auto && text.kind !== 'caption',
-					minimumLines: text.kind === 'caption' ? 1 : 3,
+					minimumLines: text.kind === 'caption' || box.dataset.form ? 1 : 3,
 					skip,
 					get autoSpeedMultiplier() {
 						return (
@@ -391,8 +466,12 @@ export async function mountPlayerStage(
 			saved: StageSnapshot,
 			upcoming: readonly string[],
 		): Promise<void> {
+			audio?.stop()
 			await restoreSnapshot(saved, {
-				setState: (next) => commit(gen, next, upcoming, [], true),
+				setState: (next) =>
+					commit(gen, next, upcoming, [], true, () => {
+						if (!signal.aborted) audio?.enter(saved.position.sceneId)
+					}),
 				replayState: (action) =>
 					commit(gen, direct(state, action), upcoming, [action]),
 				restartText,
@@ -404,9 +483,12 @@ export async function mountPlayerStage(
 			try {
 				const beat = beats[++index]
 				if (!beat) {
-					renderText(null)
-					if (!signal.aborted) {
-						overlay.textContent = params.endText ?? '本章结束'
+					audio?.stop()
+					const endText = params.endText
+					if (endText === null) parkPage(false)
+					else {
+						renderText(null)
+						overlay.textContent = endText ?? '本章结束'
 					}
 					params.onBeat?.(undefined)
 					return
@@ -414,6 +496,8 @@ export async function mountPlayerStage(
 				const report = () => {
 					if (signal.aborted) return
 					params.onBeat?.(sourceBeats[index])
+					if (signal.aborted) return
+					audio?.enter(beat.sceneId)
 					if (beat.cue.kind === 'text') {
 						snapshot = captureSnapshot(
 							beat.cue.position,
@@ -436,8 +520,10 @@ export async function mountPlayerStage(
 					let next = structuredClone(state)
 					if (index === startIndex && initialActions?.length) {
 						for (const action of initialActions) next = direct(next, action)
-						next = previewOpening(next, beat.actions)
-						await commit(gen, next, lookahead(beats, index + 1), [], true)
+						if (!params.inspect) {
+							next = previewOpening(next, beat.actions)
+							await commit(gen, next, lookahead(beats, index + 1), [], true)
+						}
 					}
 					for (const action of beat.actions) next = direct(next, action)
 					next.text = beat.cue.kind === 'text' ? beat.cue.text : null
@@ -446,7 +532,7 @@ export async function mountPlayerStage(
 						next,
 						lookahead(beats, index + 1),
 						beat.actions,
-						false,
+						params.inspect,
 						() => {
 							renderText(next.text)
 							report()
@@ -456,12 +542,16 @@ export async function mountPlayerStage(
 				if (signal.aborted) return
 				void schedule(beat)
 			} catch (error) {
-				if (!signal.aborted) params.onError(error)
+				if (!signal.aborted) {
+					audio?.stop()
+					params.onError(error)
+				}
 			} finally {
 				setBusy(false)
 			}
 		}
 		const click = () => {
+			if (params.inspect) return
 			if (busy) {
 				rearmOnIdle = true
 				renderer.complete()
@@ -472,7 +562,11 @@ export async function mountPlayerStage(
 				void advance()
 		}
 		const settingsChanged = () => {
+			audio?.settingsChanged()
+			renderer.characterLighting = host.dataset.characterLighting !== 'false'
 			if (
+				!overlay.inert &&
+				index < beats.length &&
 				displayedText &&
 				textSpeed !==
 					setting(
@@ -486,6 +580,7 @@ export async function mountPlayerStage(
 			if (displayedText && displayedAuto && !displayedSkip)
 				renderText(displayedText, true, true)
 		}
+		settingsChanged()
 		host.addEventListener('click', click)
 		host.addEventListener('novelive:player-settings', settingsChanged)
 		host.addEventListener('novelive:player-skip', skip)
@@ -494,6 +589,7 @@ export async function mountPlayerStage(
 			() => {
 				++scheduleId
 				clearTimeout(timer)
+				audio?.stop()
 				textRenderer?.dispose()
 				host.removeEventListener('click', click)
 				host.removeEventListener('novelive:player-settings', settingsChanged)
@@ -537,15 +633,18 @@ export async function mountPlayerStage(
 				index = restoredIndex
 				try {
 					await restoreStage(saved, lookahead(beats, restoredIndex + 1))
+					if (signal.aborted) return
 					snapshot = captureSnapshot(
 						saved.position,
 						{ ...structuredClone(state), text: saved.stage.text },
 						[{ restore: 'restart-text' }],
 					)
 					params.onBeat?.(sourceBeats[index])
+					if (signal.aborted) return
 					params.onSnapshot?.(structuredClone(snapshot))
 					void schedule(beats[index])
 				} catch (error) {
+					audio?.stop()
 					index = previousIndex
 					throw error
 				} finally {
@@ -567,8 +666,13 @@ export async function mountPlayerStage(
 			playback,
 			stop: () => playback.stop(),
 			upcoming: () => lookahead(beats, (index >= 0 ? index : startIndex) + 1),
+			actions: () => beats[index]?.actions ?? [],
 		}
-		await advance()
+		if (params.signal?.aborted) playback.stop()
+		else {
+			params.signal?.addEventListener('abort', playback.stop, { signal })
+			await advance()
+		}
 		return playback
 	}
 
@@ -582,10 +686,11 @@ export async function mountPlayerStage(
 		if (destroyed || gen !== generation) return
 		if (!current || !renderer.app.canvas.isConnected) return
 		renderer.complete()
-		await renderer.commit(state, assets, [], true)
+		await renderer.commit(state, assets, [], true, current.actions())
 	}
 	return {
 		play,
+		characterAt: (x, y) => renderer.characterAt(x, y),
 		reloadAssets,
 		thumbnail: (visibleHeight = 1) => renderer.thumbnail(visibleHeight),
 		async destroy() {

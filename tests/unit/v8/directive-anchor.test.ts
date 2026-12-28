@@ -1,4 +1,8 @@
-import { parseScript } from '@novelive/format/script'
+import {
+	formatScript,
+	parseScript,
+	prepareStageEdit,
+} from '@novelive/format/script'
 import { expect, it } from 'vitest'
 import { applyDirectivesToScene } from '../../../packages/creator/src/crew/tools/art/directives'
 
@@ -19,6 +23,31 @@ it('指令写在所填那一句之前：说这句时已经是新表情', () => {
 	expect(
 		scene.lines.map((line) => (line.type === 'action' ? line.name : line.id)),
 	).toEqual(['bg', 'aaaa', 'face', 'bbbb', 'hide', 'cccc'])
+})
+
+it('拒绝猜测看清面容的时机，不让旧遮光指令留在重排场景中', () => {
+	const { scenes } = parseScript(
+		'scene 门口\nsource p0001\n@shadow guest on\n: 脚步声。 #aaaa\n@shadow guest off\n: 门开了。 #bbbb\n',
+	)
+	const cue = {
+		op: 'shadow',
+		mode: 'off',
+		target: 'guest',
+		atLineId: 'cccc',
+	} as const
+	expect(() => applyDirectivesToScene(scenes[0], [cue], false)).toThrow(
+		'不在本场',
+	)
+	const { scene } = applyDirectivesToScene(scenes[0], [], true)
+	expect(formatScript([scene])).not.toContain('@shadow')
+	const unplaced = applyDirectivesToScene(
+		scene,
+		[{ ...cue, atLineId: 'aaaa' }],
+		false,
+	)
+	expect(() => prepareStageEdit([scene], 0, unplaced.scene, [])).toThrow(
+		'找不到 guest',
+	)
 })
 
 it('同一句既放 CG 又收起时留着 CG，分开写的照常收', () => {

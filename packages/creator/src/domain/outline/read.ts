@@ -121,6 +121,26 @@ const inOutline = `NOT EXISTS (
  AND d.work_id=c.work_id AND d.kind='chapter' AND d.old_id=c.chapter_id
  AND NOT EXISTS (SELECT 1 FROM json_each(d.successor_ids) WHERE value=c.chapter_id))`
 
+export function outlineOrder(project: DomainProject, workId: string) {
+	const skipped = new Set<string>()
+	const retired = new Set<string>()
+	const inactive = project.database
+		.prepare(`SELECT c.chapter_id, ${inOutline} AS visible FROM chapter c
+ WHERE c.work_id=? AND c.participates_in_adaptation=0`)
+		.all(workId)
+	for (const row of inactive) {
+		const ids = row.visible ? skipped : retired
+		ids.add(String(row.chapter_id))
+	}
+	const chapters = project.store.listChapters(workId)
+	return {
+		chapters: retired.size
+			? chapters.filter((c) => !retired.has(c.chapterId))
+			: chapters,
+		skipped,
+	}
+}
+
 function chapterRows(
 	project: DomainProject,
 	workId: string,

@@ -17,12 +17,18 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { humanizeError } from '../../format/errors'
 import { useJob } from '../../hooks/useJob'
-import { Button, IconButton, StageSurface, TextInput } from '../../kit'
+import {
+	Button,
+	CompactSelect,
+	IconButton,
+	StageSurface,
+	TextInput,
+} from '../../kit'
 import { api, type StoryWork } from './api'
 import { Panel, Person } from './Panel'
 import { Portrait } from './Portrait'
 import { type Note, Play } from './play'
-import { onStage, type Run, staged } from './run'
+import { beatLabel, onStage, type Run, staged } from './run'
 import s from './story.module.css'
 
 type Stage = Awaited<ReturnType<typeof mountStage>>
@@ -117,6 +123,7 @@ export function PlayView({
 	const [play, setPlay] = useState<Play>()
 	const [panel, openPanel] = useState(false)
 	const [draft, setDraft] = useState('')
+	const [recipient, setRecipient] = useState('')
 	const [original, setOriginal] = useState<string>()
 	const [notes, setNotes] = useState<(Note & { id: number })[]>([])
 	const [hovered, hover] = useState<string>()
@@ -171,11 +178,13 @@ export function PlayView({
 						created.diverged,
 					)
 					setSeen(next)
+					const branch = created.run
 					last = last
 						.then(() => {
-							if (!live) return
+							if (!live || branch !== created.run) return
 							const done = controller.commit(next, [], actions)
 							return done.then(() => {
+								if (!live || branch !== created.run) return
 								for (const g of gestures)
 									controller.gesture(g.characterId, g.motion)
 							})
@@ -208,21 +217,24 @@ export function PlayView({
 	}, [work, world, run, fail])
 
 	const beat = play?.current
+	const branchId = play?.run.runId
 	const faceless = play?.faceless
 	const beats = play?.run.state.beats.length ?? 0
 	const line = play?.waiting ? '' : (beat?.text ?? '')
 	const typed = useTyped(line, `${play?.run.runId}:${beats}:${play?.waiting}`)
 	const turn = !!play?.turn && typed.done
+	const routeFinished = play?.run.state.routeFinished
+	const canFinish = turn && play?.canFinishRoute
 
 	useEffect(() => {
 		setOriginal(undefined)
-		if (!turn || !play || play.diverged || play.finished) return
+		if (!turn || !play || !branchId || play.diverged || play.finished) return
 		let live = true
 		void play.original().then((text) => live && setOriginal(text ?? ''), fail)
 		return () => {
 			live = false
 		}
-	}, [turn, play, fail])
+	}, [turn, play, branchId, fail])
 	useEffect(() => {
 		if (turn && !panel) input.current?.focus({ preventScroll: true })
 	}, [turn, panel])
@@ -236,14 +248,13 @@ export function PlayView({
 	useEffect(() => {
 		const key = (event: KeyboardEvent) => {
 			if (event.key === 'Escape') {
-				if (panel) openPanel(false)
-				else input.current?.blur()
+				if (!panel) input.current?.blur()
 				return
 			}
 			const typing =
 				event.target instanceof HTMLElement &&
-				event.target.closest('input, textarea, button')
-			if (typing || ![' ', 'Enter'].includes(event.key)) return
+				event.target.closest('input, textarea, button, select')
+			if (panel || typing || ![' ', 'Enter'].includes(event.key)) return
 			event.preventDefault()
 			forward()
 		}
@@ -252,16 +263,22 @@ export function PlayView({
 	}, [forward, panel])
 
 	const me = run.role
+	const present = play?.present ?? []
+	const absent = !!recipient && !present.includes(recipient)
 	const say = (text: string) => {
+		if (text && absent) return
 		setDraft('')
+		setRecipient('')
 		input.current?.blur()
-		play?.say(text)
+		play?.say(text, text && recipient ? recipient : undefined)
 	}
+	const refresh = () => void play?.save().then(onRuns, fail)
 	const portraitOf = (id?: string) => {
 		const asset = id && play?.portraitOf(id)
 		return world.assets.find((a) => a.id === asset)
 	}
 	const memo = play?.run.state.memo
+	const pendingRecipient = play?.run.state.pending?.recipient
 	const place = play?.run.state.cursor
 	const chapter = world.chapters.find(
 		(c) => c.chapterId === play?.run.state.chapterId,
@@ -301,7 +318,10 @@ export function PlayView({
 			className={s.play}
 			role="presentation"
 			onWheel={(event) => {
-				if (!panel && event.deltaY < 0 && beats) openPanel(true)
+				if (!panel && event.deltaY < 0 && beats) {
+					refresh()
+					openPanel(true)
+				}
 			}}
 		>
 			<StageSurface>
@@ -338,14 +358,7 @@ export function PlayView({
 					>
 						<Person
 							name={play.nameOf(hovered)}
-							known={memo.people[hovered]}
-							identity={
-								world.roles.find(
-									(r) =>
-										r.characterId === hovered &&
-										r.name === play.nameOf(hovered),
-								)?.identity
-							}
+							known={play.relationOf(hovered)}
 						/>
 					</div>
 				)}
@@ -380,7 +393,7 @@ export function PlayView({
 					label={t('回看与现状')}
 					aria-expanded={panel}
 					onClick={() => {
-						if (!panel) onRuns()
+						if (!panel) refresh()
 						openPanel(!panel)
 					}}
 				/>
@@ -388,7 +401,9 @@ export function PlayView({
 					className={s.tool}
 					icon={LogOut}
 					label={t('换个开局')}
-					onClick={onExit}
+					onClick={() =>
+						play ? void play.pause().then(onExit, fail) : onExit()
+					}
 				/>
 			</header>
 			<div className={s.notes} aria-live="polite">
@@ -415,7 +430,7 @@ export function PlayView({
 								variant={unconfigured ? 'secondary' : 'primary'}
 								onClick={() => play?.retry()}
 							>
-								{t('重试')}
+								{play?.interrupted ? t('接着写') : t('重试')}
 							</Button>
 							<Button
 								size="sm"
@@ -425,6 +440,23 @@ export function PlayView({
 								{unconfigured ? t('接入模型') : t('检查模型设置')}
 							</Button>
 						</div>
+					</div>
+				) : play?.interrupted ? (
+					<div className={s.options}>
+						<Button
+							variant="unstyled"
+							className={s.option}
+							onClick={() => play.retry()}
+						>
+							<small>
+								{t('接着写')}
+								{pendingRecipient &&
+									` · ${t('私下告诉{{name}}', { name: play.nameOf(pendingRecipient) })}`}
+							</small>
+							<span>
+								{play.run.state.pending?.input || t('先看看，让事情继续')}
+							</span>
+						</Button>
 					</div>
 				) : (
 					turn &&
@@ -450,9 +482,18 @@ export function PlayView({
 									<span>{next.title}</span>
 								</Button>
 							)}
+							{canFinish && (
+								<Button
+									variant="unstyled"
+									className={s.option}
+									onClick={() => play.finishRoute()}
+								>
+									<span>{t('在这里结束这条线')}</span>
+								</Button>
+							)}
 							{(play.diverged || play.finished) &&
 								!next &&
-								!play.run.state.choices.length && (
+								(canFinish || !play.run.state.choices.length) && (
 									<Button
 										variant="unstyled"
 										className={s.option}
@@ -466,6 +507,7 @@ export function PlayView({
 									<Button
 										variant="unstyled"
 										className={s.option}
+										disabled={absent}
 										onClick={() => say(choice)}
 									>
 										<span>{choice}</span>
@@ -496,7 +538,10 @@ export function PlayView({
 					onClick={forward}
 				>
 					<strong>
-						{!play?.waiting && beat?.name}
+						{!play?.waiting &&
+							(beat?.characterId && play
+								? play.nameOf(beat.characterId)
+								: beat && beatLabel(beat))}
 						{faceless && !play?.waiting && !play?.painting && (
 							<IconButton
 								className={`${s.tool} ${s.portray}`}
@@ -519,76 +564,118 @@ export function PlayView({
 							{typed.visible}
 							<span className={s.unseen}>{typed.rest}</span>
 
-							{typed.done && !play.turn && !error && (
-								<ChevronDown
-									className={s.more}
-									size={16}
-									strokeWidth={1.8}
-									aria-hidden="true"
-								/>
-							)}
+							{typed.done &&
+								!routeFinished &&
+								!play.turn &&
+								!play.interrupted &&
+								!error && (
+									<ChevronDown
+										className={s.more}
+										size={16}
+										strokeWidth={1.8}
+										aria-hidden="true"
+									/>
+								)}
 						</p>
 					)}
 				</div>
-				<form
-					className={s.say}
-					onSubmit={(event) => {
-						event.preventDefault()
-						const text = draft.trim()
-						if (text) say(text)
-					}}
-				>
-					{me.characterId && <Portrait asset={portraitOf(me.characterId)} />}
-					<TextInput
-						ref={input}
-						className={s.words}
-						value={draft}
-						maxLength={2000}
-						autoComplete="off"
-						aria-label={t('说话或行动')}
-						placeholder={
-							play?.finished
-								? t('原作到这里结束了，你可以接着往下')
-								: turn
-									? t('轮到你了。直接说话，动作写在（）里')
-									: t('随时可以插话或行动')
-						}
-						onChange={setDraft}
-						onKeyDown={(event) => {
-							// 还没轮到我、也没写东西时，空格和回车照样是下一句。
-							if (turn || draft || ![' ', 'Enter'].includes(event.key)) return
+				{routeFinished ? (
+					<div className={s.say}>
+						<strong role="status">{t('这条线已结束')}</strong>
+						<Button
+							size="sm"
+							onClick={() => {
+								refresh()
+								openPanel(true)
+							}}
+						>
+							{t('回看，另走一条线')}
+						</Button>
+					</div>
+				) : (
+					<form
+						className={s.say}
+						onSubmit={(event) => {
 							event.preventDefault()
-							forward()
+							const text = draft.trim()
+							if (text) say(text)
 						}}
-					/>
-					<IconButton
-						className={s.tool}
-						icon={ChevronsRight}
-						label={t('先看看，让事情继续')}
-						onClick={() => {
-							if (!play) return
-							// 最后一句还在出字时，点一下只是把它显示完，不算跳过我的回合。
-							if (!turn) forward()
-							else if (play.diverged || play.finished) say('')
-							else play.keepOriginal()
-						}}
-					/>
-					<IconButton
-						type="submit"
-						className={s.send}
-						variant="primary"
-						icon={ArrowUp}
-						label={t('发送')}
-						disabled={!draft.trim() || !play}
-					/>
-				</form>
+					>
+						{me.characterId && <Portrait asset={portraitOf(me.characterId)} />}
+						<CompactSelect
+							aria-label={t('说给谁听')}
+							value={recipient}
+							onChange={setRecipient}
+							disabled={!present.length && !recipient}
+							options={[
+								{ value: '', label: t('公开说') },
+								...present.map((id) => ({
+									value: id,
+									label: t('私下告诉{{name}}', { name: play?.nameOf(id) }),
+								})),
+								...(absent
+									? [
+											{
+												value: recipient,
+												label: t('对方已离开'),
+												disabled: true,
+											},
+										]
+									: []),
+							]}
+						/>
+						<TextInput
+							ref={input}
+							className={s.words}
+							value={draft}
+							maxLength={2000}
+							autoComplete="off"
+							aria-label={t('说话或行动')}
+							placeholder={
+								play?.finished
+									? t('原作到这里结束了，你可以接着往下')
+									: turn
+										? t('轮到你了。直接说话，动作写在（）里')
+										: t('随时可以插话或行动')
+							}
+							onChange={setDraft}
+							onKeyDown={(event) => {
+								// 还没轮到我、也没写东西时，空格和回车照样是下一句。
+								if (turn || draft || ![' ', 'Enter'].includes(event.key)) return
+								event.preventDefault()
+								forward()
+							}}
+						/>
+						<IconButton
+							className={s.tool}
+							icon={ChevronsRight}
+							label={t('先看看，让事情继续')}
+							onClick={() => {
+								if (!play) return
+								// 最后一句还在出字时，点一下只是把它显示完，不算跳过我的回合。
+								if (!turn) forward()
+								else if (play.diverged || play.finished) say('')
+								else play.keepOriginal()
+							}}
+						/>
+						<IconButton
+							type="submit"
+							className={s.send}
+							variant="primary"
+							icon={ArrowUp}
+							label={t('发送')}
+							disabled={!draft.trim() || !play || absent}
+						/>
+					</form>
+				)}
 			</div>
 			{play && (
 				<Panel
+					key={routeFinished ? 'finished' : 'playing'}
 					open={panel}
 					onClose={() => openPanel(false)}
 					play={play}
-					world={world}
+					work={work}
 					runs={runs}
 					portraitOf={portraitOf}
 					pictureOf={(id) =>
@@ -596,10 +683,14 @@ export function PlayView({
 					}
 					onBack={(index) => {
 						openPanel(false)
+						setRecipient('')
+						setDraft('')
+						setNotes([])
+						hover(undefined)
 						play.back(index)
-						onRuns()
+						refresh()
 					}}
-					onRemove={(runId) => void api.remove(work, runId).then(onRuns, fail)}
+					onRemove={(runId) => api.remove(work, runId).then(onRuns, fail)}
 					onNextChapter={() => {
 						openPanel(false)
 						play.enterNextChapter()
@@ -607,8 +698,7 @@ export function PlayView({
 					onSwitch={(runId) => {
 						openPanel(false)
 						if (runId !== play.run.runId) {
-							play.save()
-							onSwitch(runId)
+							void play.pause().then(() => onSwitch(runId), fail)
 						}
 					}}
 				/>

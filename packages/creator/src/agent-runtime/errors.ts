@@ -1,5 +1,7 @@
 import { getOverflowPatterns, type Usage } from '@earendil-works/pi-ai'
 import type { StructuredRuntimeErrorDto } from '../contract/refs'
+import { providerDiagnostics } from '../infra/provider-diagnostics'
+import { providerMessage, providerWords } from '../infra/provider-words'
 import { NO_CHANNEL } from '../models'
 
 export type RuntimeErrorCode = StructuredRuntimeErrorDto['code']
@@ -18,6 +20,37 @@ export class AgentRuntimeError extends Error {
 		this.name = 'AgentRuntimeError'
 		this.code = structured.code
 		this.structured = structured
+	}
+}
+
+export type ImageFailureInfo = Pick<
+	StructuredRuntimeErrorDto,
+	'statusCode' | 'diagnostic'
+>
+
+/** 工具结果也会写入会话。只在这里挑出服务实际返回的字段，不复制整个 details。 */
+export function imageFailureInfo({
+	details,
+	statusCode,
+}: Pick<StructuredRuntimeError, 'details' | 'statusCode'>):
+	| ImageFailureInfo
+	| undefined {
+	const diagnostic =
+		details &&
+		providerDiagnostics({
+			providerCode: details.providerCode,
+			providerType: details.providerType,
+			providerMessage: details.providerMessage,
+		})
+	const hasReply =
+		diagnostic &&
+		(diagnostic.providerCode ||
+			diagnostic.providerType ||
+			diagnostic.providerMessage)
+	if (!hasReply && !statusCode) return
+	return {
+		...(statusCode ? { statusCode } : {}),
+		...(hasReply ? { diagnostic } : {}),
 	}
 }
 
@@ -80,7 +113,6 @@ const AUTH_ERROR_PATTERNS: readonly RegExp[] = [
 
 const MODEL_MISSING_PATTERNS: readonly RegExp[] = [
 	/model[_ -]?not[_ -]?found/i,
-	/not[_ -]?found[_ -]?error/i,
 	/unknown model/i,
 	/model\s+\S+\s+(?:is\s+)?not\s+found/i,
 	/模型不存在/,
@@ -128,6 +160,8 @@ const NETWORK_ERROR_PATTERNS: readonly RegExp[] = [
 	/network[_ -]?error/i,
 	/connection (?:error|reset|refused|closed|terminated|dropped|interrupted)/i,
 	/socket hang up/i,
+	// 回复途中被对方掐断时，Node 只给这一个词。
+	/\bterminated\b/i,
 	/stream ended/i,
 	/unexpected eof/i,
 	/econnreset/i,
@@ -297,6 +331,13 @@ export function classifyLengthLimit(
 	}
 }
 
+export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+	return Boolean(
+		signal?.aborted ||
+			(error instanceof AgentRuntimeError && error.code === 'aborted'),
+	)
+}
+
 export function classifyRuntimeError(
 	error: unknown,
 	receivedText = false,
@@ -318,9 +359,33 @@ export function classifyRuntimeError(
 
 	const combined = [...info.names, ...info.codes, ...info.messages].join(' ')
 	const primaryStatus = info.statuses[0]
-	// 供应商的 code、message 和请求体均不可信。只传状态码与已知网络原因。
 	const status =
 		primaryStatus === undefined ? {} : { statusCode: primaryStatus }
+	// 不把 SDK 合成的错误文本、code/type 或日志里碰巧出现的 400 当作原话。
+	const badRequest =
+		typeof error === 'object' &&
+		error !== null &&
+		'status' in error &&
+		error.status === 400
+	const words = badRequest
+		? 'message' in error && typeof error.message === 'string'
+			? providerMessage(error.message)
+			: undefined
+		: providerWords(info.messages)
+	// 程序自己的读写或代码错误，原文对创作者没有用，只进日志。
+	const internal =
+		/\b(?:ENOENT|EACCES|EPERM|EISDIR|EEXIST|SQLITE \w+|(?:Type|Reference|Syntax|Range)Error)\b/.test(
+			words ?? '',
+		)
+	const said = internal
+		? '是程序内部的错误，详情记在日志里。'
+		: words
+			? `原话：${words}`
+			: '没有说明原因。'
+	const refusal = (kind: 'model' | 'parameter' | 'request') =>
+		badRequest
+			? { refusal: kind, ...(!internal && words ? { words } : {}) }
+			: undefined
 	const networkCode = info.codes.find((code) =>
 		Object.hasOwn(NETWORK_ERROR_CODES, code),
 	)
@@ -433,7 +498,11 @@ export function classifyRuntimeError(
 			suggestion: '请检查模型选项或更换兼容的模型后重试。',
 			actions: ['switch_model', 'open_settings'],
 			retryable: false,
-			...(parameter ? { details: { parameter } } : {}),
+			details: parameter
+				? { parameter, ...refusal('parameter') }
+				: badRequest
+					? { refusal: 'parameter' }
+					: undefined,
 			...status,
 		}
 	}
@@ -458,11 +527,13 @@ export function classifyRuntimeError(
 
 	if (
 		primaryStatus === 404 ||
+		(primaryStatus !== 400 && /not[_ -]?found[_ -]?error/i.test(combined)) ||
 		MODEL_MISSING_PATTERNS.some((pattern) => pattern.test(combined))
 	) {
 		return {
 			code: 'model_unsupported',
 			title: '找不到所选模型',
+			details: refusal('model'),
 			message:
 				'供应商那边没有这个模型，可能已下架或改名，也可能是接口地址填错。',
 			suggestion: '请在设置中重新拉取模型列表，换一个可用的模型后继续。',
@@ -476,6 +547,7 @@ export function classifyRuntimeError(
 		return {
 			code: 'model_unsupported',
 			title: '所选模型不支持当前请求',
+			details: refusal('request'),
 			message: '当前模型不支持本次任务所需的工具调用、推理或输入格式等能力。',
 			suggestion: '请在设置中更换兼容的模型后重新运行。',
 			actions: ['switch_model', 'open_settings'],
@@ -493,7 +565,7 @@ export function classifyRuntimeError(
 			title: '模型请求过于频繁',
 			message: '模型服务暂时限制了请求频率。',
 			suggestion:
-				'请等限流解除，或在设置中降低并发数。核实本次请求未交付后再重试。',
+				'已保留此前的成果。换一个模型就能接着做，也可以在设置里降低并发数。',
 			actions: ['retry', 'open_settings'],
 			retryable: true,
 			...status,
@@ -505,7 +577,7 @@ export function classifyRuntimeError(
 			code: 'request_timeout',
 			title: '模型请求超时',
 			message: '在限定时间内没有收到完整响应。',
-			suggestion: '请先核对本次请求是否已交付，再决定是否重试。',
+			suggestion: '已保留此前的成果，点重试会接着做。',
 			actions: ['retry'],
 			retryable: true,
 			...status,
@@ -531,8 +603,8 @@ export function classifyRuntimeError(
 		return {
 			code: 'service_unavailable',
 			title: '模型服务暂时不可用',
-			message: '模型服务端未能完成响应。',
-			suggestion: '请先核对本次请求是否已交付，待服务恢复后再试。',
+			message: `供应商那边出错了，${said}`,
+			suggestion: '已保留此前的成果。等服务恢复后重试，或换一个模型接着做。',
 			actions: ['switch_model', 'retry'],
 			retryable: true,
 			...status,
@@ -543,8 +615,9 @@ export function classifyRuntimeError(
 		return {
 			code: 'http_error',
 			title: '模型服务拒绝了请求',
-			message: '本次请求没有正常完成。',
-			suggestion: '请核对本次请求的参数和接口要求，修正后再试。',
+			details: refusal('request'),
+			message: `供应商拒绝了这次请求，${said}`,
+			suggestion: '请检查接口地址和模型设置，或换一个模型。',
 			actions: [],
 			retryable: false,
 			...status,
@@ -561,8 +634,8 @@ export function classifyRuntimeError(
 			title: '模型服务连接中断',
 			message: networkCode
 				? `连接模型服务时，${NETWORK_ERROR_CODES[networkCode]}。`
-				: '连接模型服务时发生网络故障。',
-			suggestion: '请检查网络连接和接口地址，核实本次请求未交付后再重试。',
+				: '还没收到完整回复，连接就断了。',
+			suggestion: '已保留此前的成果，点重试会接着做。',
 			actions: ['retry'],
 			retryable: true,
 			...status,
@@ -574,7 +647,7 @@ export function classifyRuntimeError(
 			code: 'invalid_output',
 			title: '模型输出格式不符',
 			message: '返回内容无法按当前步骤要求的格式解析。',
-			suggestion: '请核对输出格式和必填字段，再重新生成本步内容。',
+			suggestion: '已保留此前的成果，点重试会接着做。',
 			actions: ['retry'],
 			retryable: true,
 			details: { format: true },
@@ -607,9 +680,9 @@ export function classifyRuntimeError(
 
 	return {
 		code: 'unknown',
-		title: '执行过程中发生未知错误',
-		message: '模型调用或任务执行遇到未预期的异常，当前步骤未能完成。',
-		suggestion: '请核对当前步骤的输入和交付状态后再试。',
+		title: '这一步出错了',
+		message: `这一步没有做完，${said}`,
+		suggestion: '已保留此前的成果，点重试会接着做。',
 		actions: ['retry'],
 		retryable: true,
 		...status,

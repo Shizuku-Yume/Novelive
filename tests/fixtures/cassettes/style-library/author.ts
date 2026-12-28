@@ -165,7 +165,7 @@ async function main() {
 					vision,
 					render,
 					progress: () => {},
-					recordUsage: { text() {}, image() {} },
+					recordUsage: () => () => {},
 				}
 
 				if (scenario === 'runner-edited') {

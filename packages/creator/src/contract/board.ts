@@ -11,6 +11,7 @@ import {
 	str,
 } from '@earendil-works/pi-schema'
 import { entityId, workId } from '@novelive/format/model'
+import { pictureRangeSchema } from './import'
 import { crewRoleSchema, nonEmptyId } from './refs'
 export const totalsSchema = obj({
 	total: int(),
@@ -44,6 +45,7 @@ export const boardStepSchema = obj({
 	sessionId: opt(nonEmptyId),
 	action: opt(str()),
 	lastResult: opt(str()),
+	issueKind: opt(lit('placeholder')),
 	executionId: opt(nonEmptyId),
 	planRevision: opt(str()),
 	inputRevision: opt(int()),
@@ -81,7 +83,44 @@ const row = obj({
 	/** 最能代表这一章的一张：本章的事件图，其次用到的地点。 */
 	thumbnail: opt(obj({ assetId: nonEmptyId, cachePath: nonEmptyId })),
 })
+const pictureSnapshot = obj({
+	min: int({ minimum: 0 }),
+	max: int({ minimum: 0 }),
+	drawn: int({ minimum: 0 }),
+})
+const forecast = obj({
+	drawn: int({ minimum: 0 }),
+	initial: pictureRangeSchema,
+	initialDrawn: opt(int({ minimum: 0 })),
+	outline: opt(pictureSnapshot),
+	direction: opt(pictureSnapshot),
+	min: int({ minimum: 0 }),
+	max: int({ minimum: 0 }),
+	overrun: bool(),
+})
+const count = int({ minimum: 0 })
 export const boardCommands = {
+	'crew.pictureForecast': { input: obj({ workId }), output: forecast },
+	'crew.bookUsage': {
+		input: obj({ workId }),
+		output: obj({
+			pictures: forecast,
+			rejected: count,
+			steps: arr(
+				obj({
+					stepId: nullable(nonEmptyId),
+					customLabel: nullable(str()),
+					other: bool(),
+					requestCount: count,
+					unreported: count,
+					missingCacheWrites: count,
+					totalInputTokens: count,
+					outputTokens: count,
+					imageCount: count,
+				}),
+			),
+		}),
+	},
 	'crew.chapters': {
 		input: obj({
 			workId,

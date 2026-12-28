@@ -22,7 +22,12 @@ const shared = new Map<
 	{ texture: Promise<Texture>; references: number }
 >()
 
+// Pixi 的缓存以 URL 为键。卸载完成前重新 load 会拿到即将销毁的旧纹理。
+const unloading = new Map<string, Promise<void>>()
+
 async function acquire(url: string) {
+	const retiring = unloading.get(url)
+	if (retiring) await retiring
 	let entry = shared.get(url)
 	if (!entry) {
 		entry = {
@@ -44,9 +49,16 @@ async function release(url: string) {
 	const entry = shared.get(url)
 	if (!entry || --entry.references > 0) return
 	shared.delete(url)
-	const texture = await entry.texture
-	await Assets.unload(url)
-	if (!texture.destroyed) texture.destroy(true)
+	const retiring = entry.texture.then(async (texture) => {
+		await Assets.unload(url)
+		if (!texture.destroyed) texture.destroy(true)
+	})
+	unloading.set(url, retiring)
+	try {
+		await retiring
+	} finally {
+		unloading.delete(url)
+	}
 }
 
 export class AssetWindow {
@@ -139,10 +151,11 @@ export class AssetWindow {
 		}
 		const current = stage.filter((id) => !only || only.includes(id)).map(load)
 		for (const id of upcoming) if (!only || only.includes(id)) void load(id)
+		// 本轮淘汰同步完成；不能在遍历途中挂起，用旧窗口删掉下一轮重播的素材。
 		for (const [id, entry] of this.entries)
 			if (!counts.has(id)) {
 				this.entries.delete(id)
-				if (entry.url) await release(entry.url)
+				if (entry.url) current.push(release(entry.url))
 			}
 		await Promise.all(current)
 	}

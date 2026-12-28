@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { formatVersion, projectFiles } from '@novelive/format/model'
 import { compileScript } from '@novelive/format/script'
 import sharp from 'sharp'
@@ -22,8 +23,14 @@ import {
 	publishChapter,
 	snapshot,
 } from '../../../packages/creator/src/domain/publication'
-import { bindDecision, replayScenario } from '../../fixtures/crew-decisions'
+import { previewExport } from '../../../packages/creator/src/share/project'
+import {
+	bindDecision,
+	makeProject,
+	replayScenario,
+} from '../../fixtures/crew-decisions'
 import { kernelSse } from '../../fixtures/kernel-sse'
+import { tempdir } from '../../fixtures/tempdir'
 import { createTestCipher } from '../../fixtures/test-cipher'
 import {
 	adoptStyledCharacter,
@@ -93,6 +100,226 @@ function compile(result: CommandOutput<'production.playerChapter'>) {
 	})
 	expect(compiled.ok, JSON.stringify(compiled.diagnostics)).toBe(true)
 }
+
+it('绘制关闭：发布失败后只续发，待绘背景与立绘只在可玩快照占位，正式采用后逐张更新', async () => {
+	await replayScenario(async (h, p) => {
+		const place = 'bridge/day'
+		const role = 'rin/coat/neutral'
+		const scope = { level: 'work', volumeId, workId } as const
+		await p.write(projectFiles.character(scope, 'rin'), {
+			formatVersion,
+			entries: [{ id: 'rin', name: '凛', aliases: [], status: 'confirmed' }],
+		})
+		await scene(p, `@bg ${place}\n@show ${role} left\nrin: 灯下。 #1111`)
+		await scene(p, `@bg ${place}\n: 石桥。 #2222`, second.chapterId)
+		await plan(h, p, { paint: false })
+		await start(h)
+		expect(await h.call('workflow.publication', target)).toMatchObject({
+			playable: false,
+			missingRefs: [place, role],
+		})
+		const original = ([place, role] as const).map((assetId) =>
+			p.store.upsertAsset({
+				workId,
+				assetId,
+				kind: assetId === place ? 'location' : 'character',
+				scopeId: workId,
+				scopeLevel: 'work',
+				status: 'pending',
+				filePath: `volumes/${volumeId}/works/${workId}/assets/${assetId}.webp`,
+				metadata: { planned: true, chapterId },
+			}),
+		)
+		const requests = h.requests.length
+		const before = p.database.prepare(
+			"SELECT step_id,execution_id FROM workflow_step_state WHERE scope_id=? AND step_id IN ('chapter_write','chapter_direct') ORDER BY step_id",
+		)
+		const delivered = before.all(chapterId)
+		const deliveredSecond = before.all(second.chapterId)
+		await h.restart()
+		const bulletins = p.database.prepare(
+			"SELECT count(*) AS n FROM usage WHERE origin='bulletin'",
+		)
+		const initial = bulletins.get()
+		await h.call('workflow.chapter.retry', target)
+		await h.idle()
+		expect((await h.call('workflow.publication', target)).playable).toBe(true)
+		expect((await h.call('workflow.publication', second)).playable).toBe(false)
+		await h.call('crew.resume', { workId, retryFailed: true })
+		await h.idle()
+		// 制片等同一轮消息到齐后才调模型，普通流程请求列表不包含播报。
+		await delay(600)
+		expect(bulletins.get()).toEqual(initial)
+		expect(h.requests).toHaveLength(requests)
+		expect(before.all(second.chapterId)).toEqual(deliveredSecond)
+		expect(
+			h.events.flatMap((e) =>
+				e.type === 'chapter.changed' && e.payload.reason === 'republish'
+					? [e.payload.chapterId]
+					: [],
+			),
+		).toEqual([chapterId, second.chapterId])
+		expect(before.all(chapterId)).toEqual(delivered)
+		for (const asset of original) {
+			expect(p.store.getAsset(workId, asset.assetId)).toEqual(asset)
+			expect(await p.exists(asset.filePath)).toBe(false)
+		}
+		const current = await h.call('workflow.publication', target)
+		expect(current).toMatchObject({
+			playable: true,
+			placeholderIds: [place, role],
+			missingRefs: [],
+		})
+		await using viewer = await host(p)
+		const stage = await viewer.player()
+		expect(stage.publication).toEqual(current)
+		expect(stage.script).toContain('灯下。')
+		compile(stage)
+		const frozen = snapshot(p.database, workId, chapterId)
+		assert(frozen)
+		expect(frozen.assets.map((entry) => entry.id)).toEqual([place, role])
+		for (const entry of frozen.assets) {
+			expect(entry.status).toBe('placeholder')
+			expect(
+				await sharp(await p.readFile(entry.path)).metadata(),
+			).toMatchObject({ format: 'webp' })
+		}
+		const preview = () => previewExport({ projectRoot: p.root, scope })
+		expect(
+			(await preview()).volumes[0].works[0].chapters.map(
+				(c) => c.placeholderIds,
+			),
+		).toEqual([[place, role], [place]])
+		const adopted = await adoptStyledCharacter(h, p, role, 'blue', 'rin')
+		const partial = await viewer.player()
+		expect(partial.publication?.publicationId).not.toBe(current.publicationId)
+		expect(partial.publication?.placeholderIds).toEqual([place])
+		expect(partial.registry.entries.find((a) => a.id === role)?.path).toContain(
+			adopted.currentContent.contentId,
+		)
+		await upload(h, place, 'gold', original[0].revision, 'location')
+		for (const selection of [target, second]) {
+			const updated = await viewer.player(selection)
+			compile(updated)
+			expect(updated.publication?.placeholderIds).toEqual([])
+		}
+		expect(
+			(await preview()).warnings.filter((w) => w.reason === 'placeholder'),
+		).toEqual([])
+	})
+})
+
+it('后章自动采用共用插画时，已发布的前章也从占位换成正式图', async () => {
+	await replayScenario(
+		async (h, p) => {
+			const id = 'cg-bridge'
+			pending(p, id, second.chapterId)
+			await scene(p, `@cg ${id}\n: 灯下。 #1111`)
+			await scene(p, `@cg ${id}\n: 桥上。 #2222`, second.chapterId)
+			await plan(h, p)
+			await h.call('workflow.update', {
+				workId,
+				scopeKind: 'chapter',
+				scopeId: chapterId,
+				steps: [
+					{
+						stepId: 'chapter_paint',
+						role: 'painter',
+						enabled: false,
+						gate: 'auto',
+					},
+				],
+			})
+			await start(h)
+			const first = snapshot(p.database, workId, chapterId)
+			const last = snapshot(p.database, workId, second.chapterId)
+			expect(first?.scene.script).toContain(`@cg ${id}`)
+			expect(first?.publication.placeholderIds).toEqual([])
+			expect(first?.assets[0].contentId).toBe(last?.assets[0].contentId)
+			expect(
+				h.events.flatMap((e) =>
+					e.type === 'chapter.changed' && e.payload.reason === 'republish'
+						? [e.payload.chapterId]
+						: [],
+				),
+			).toEqual([chapterId, chapterId, second.chapterId])
+		},
+		(p, _b, mode) => ({
+			...artTransport(p, mode, () => 'draw'),
+			offlineTurn: assistant,
+		}),
+	)
+})
+
+it('后章出图期间前章有了新稿，采用共用插画不把新稿直接发布', async () => {
+	const id = 'cg-bridge'
+	await replayScenario(
+		async (h, p) => {
+			pending(p, id, second.chapterId)
+			await scene(p, `@cg ${id}\n: 灯下。 #1111`)
+			await scene(p, `@cg ${id}\n: 桥上。 #2222`, second.chapterId)
+			const prior = await publishChapter(p, ref, 'production')
+			assert(prior.changed)
+			await plan(h, p)
+			await start(h)
+			expect(snapshot(p.database, workId, second.chapterId)?.assets[0].id).toBe(
+				id,
+			)
+			expect(p.store.getChapter(workId, chapterId)?.revision).toBe(2)
+			expect(snapshot(p.database, workId, chapterId)?.publication).toEqual(
+				prior.publication,
+			)
+		},
+		(p, _b, mode) => ({
+			...artTransport(
+				p,
+				mode,
+				() => 'draw',
+				async () => {
+					await scene(p, `@cg ${id}\n: 尚未审过的新稿。 #1111`)
+					p.store.updateChapterStatus(workId, chapterId, 'needs_attention', {
+						bumpRevision: true,
+					})
+				},
+			),
+			offlineTurn: assistant,
+		}),
+	)
+})
+
+it('待绘插画不盖住舞台；补图后恢复插画指令', async () => {
+	await replayScenario(async (h, p) => {
+		const id = 'cg-bridge'
+		const asset = pending(p, id)
+		await scene(p, `@cg ${id}\n: 看桥。 #1111`)
+		const result = await publishChapter(p, ref, 'production')
+		expect(result.publication).toMatchObject({
+			playable: true,
+			placeholderIds: [id],
+		})
+		expect(snapshot(p.database, workId, chapterId)?.scene.script).not.toContain(
+			'@cg',
+		)
+		await upload(h, id, 'teal', asset.revision)
+		const updated = snapshot(p.database, workId, chapterId)
+		expect(updated?.publication.placeholderIds).toEqual([])
+		expect(updated?.scene.script).toContain(`@cg ${id}`)
+	})
+})
+
+it('audio alone neither hides lost visual staging nor requires replacement visuals', async () => {
+	using p = await makeProject(join(await tempdir('scene-staging-'), 'book'))
+	await scene(p, '@sound rain\n@shake\n: 灯下。 #cafe')
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(true)
+	await scene(p, '@sound wind\n: 灯下。 #cafe')
+	expect(await publishChapter(p, ref, 'draft')).toMatchObject({
+		changed: false,
+		problem: expect.stringContaining('重排演出'),
+	})
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(true)
+	await scene(p, ': 灯下。 #cafe')
+	expect((await publishChapter(p, ref, 'draft')).changed).toBe(true)
+})
 
 it('C24 / B15 / S40：跳过前景删除可选指令，跳过必需插图仍明确返回缺件；R:596 可指定可玩章', async () => {
 	await replayScenario(
@@ -759,16 +986,12 @@ it('S36 / B11：两次实际改稿期间旧链保持冻结输入；落后的交�
 			await expect
 				.poll(() => p.store.getChapter(workId, chapterId)?.revision)
 				.toBe(4)
-			// 这一章还有中断的制作没续完：改稿等它一起交付，不先换掉当前可玩的版本。
-			expect((await viewer.player()).publication?.publicationId).toBe(latest)
-			const switched = await publishChapter(p, ref, 'production', 4)
-			expect(switched.changed).toBe(true)
-			expect(switched.publication.publicationId).not.toBe(latest)
-			expect(switched.publication.chapterRevision).toBe(4)
+			// 旧稿的绘制已经作废，这一章没有别的活在等：改稿马上能玩到。
+			await expect
+				.poll(async () => (await viewer.player()).publication?.chapterRevision)
+				.toBe(4)
 			const afterSwitch = await viewer.player()
-			expect(afterSwitch.publication?.publicationId).toBe(
-				switched.publication.publicationId,
-			)
+			expect(afterSwitch.publication?.publicationId).not.toBe(latest)
 			expect(afterSwitch.script).toContain('桥下水声渐缓。')
 			compile(afterSwitch)
 		},

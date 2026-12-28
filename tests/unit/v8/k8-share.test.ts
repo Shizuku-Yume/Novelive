@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import { readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { buffer } from 'node:stream/consumers'
-import { projectFiles } from '@novelive/format/model'
-import { openPackage } from '@novelive/format/package/codec'
+import { type MusicTrack, projectFiles } from '@novelive/format/model'
+import { exportPackage, openPackage } from '@novelive/format/package/codec'
+import { emptyStage } from '@novelive/format/playback'
 import { expect, it } from 'vitest'
 import { FileProgressStore } from '../../../apps/desktop/src/save-data'
 import { packageProgressId } from '../../../apps/desktop/src/save-data/package-writes'
@@ -11,9 +12,18 @@ import { workProgress } from '../../../packages/creator/src/contract/player-prog
 import { DomainProject } from '../../../packages/creator/src/domain'
 import { replaceAssetWithLocalUpload } from '../../../packages/creator/src/domain/assets'
 import {
+	musicCatalogueFile,
+	readMusicCatalogue,
+	workMusicPath,
+} from '../../../packages/creator/src/domain/music'
+import {
 	publishChapter,
 	snapshot,
 } from '../../../packages/creator/src/domain/publication'
+import {
+	installationsDirectory,
+	readInstallations,
+} from '../../../packages/creator/src/project/installations'
 import {
 	loadPlayerChapter,
 	loadPlayerStatus,
@@ -28,7 +38,6 @@ import type {
 	SentenceRef,
 	StageSnapshot,
 } from '../../../packages/player/src/contract'
-import { emptyStage } from '../../../packages/player/src/stage/state'
 import { makeProject, replayScenario } from '../../fixtures/crew-decisions'
 import { tempdir } from '../../fixtures/tempdir'
 import {
@@ -60,6 +69,228 @@ const noTrash = async (path: string) => {
 	throw new Error(`不应清理仍有作品持有的归档：${path}`)
 }
 const second = { ...ref, chapterId: 'ch-2' }
+
+function silence(samples: number) {
+	const bytes = Buffer.alloc(44 + samples * 2)
+	bytes.write('RIFF')
+	bytes.writeUInt32LE(bytes.length - 8, 4)
+	bytes.write('WAVEfmt ', 8)
+	bytes.writeUInt32LE(16, 16)
+	bytes.writeUInt16LE(1, 20)
+	bytes.writeUInt16LE(1, 22)
+	bytes.writeUInt32LE(8000, 24)
+	bytes.writeUInt32LE(16000, 28)
+	bytes.writeUInt16LE(2, 32)
+	bytes.writeUInt16LE(16, 34)
+	bytes.write('data', 36)
+	bytes.writeUInt32LE(samples * 2, 40)
+	return bytes
+}
+
+it('freezes only referenced tracks across catalogue removal, installation and editable import', async () => {
+	const root = await tempdir('scene-music-')
+	using p = await makeProject(join(root, 'book'))
+	const file = musicCatalogueFile(volumeId, workId)
+	const bytes = silence(800)
+	const track: MusicTrack = {
+		id: 'quiet',
+		title: '静',
+		mood: '安静',
+		extension: 'wav',
+		bytes: bytes.length,
+		contentId: sha(bytes),
+	}
+	const unused = {
+		...track,
+		id: 'unused',
+		contentId: sha(silence(128)),
+		bytes: 300,
+	}
+	await p.write(file, { music: [track, unused] })
+	const path = workMusicPath(volumeId, workId, track)
+	await p.writeFile(workMusicPath(volumeId, workId, unused), silence(128))
+	await scene(p, '@music unknown\n: 灯下。 #cafe')
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(false)
+	await scene(p, '@sound rain\n@music quiet\n: 灯下。 #cafe')
+	await p.writeFile(path, Buffer.alloc(bytes.length))
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(false)
+	await p.writeFile(path, bytes)
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(true)
+	await scene(p, '@music quiet\n: 月下。 #ca11', second.chapterId)
+	expect((await publishChapter(p, second, 'production')).changed).toBe(true)
+	await p.write(file, { music: [] })
+	expect(snapshot(p.database, workId, chapterId)?.scene.music).toEqual([track])
+	const key = `player/${track.contentId}.wav`
+	const cache = join(root, 'cache')
+	expect((await loadPlayerChapter(p.root, workId, cache)).music).toEqual({
+		quiet: key,
+	})
+	expect(await readFile(join(cache, key))).toEqual(bytes)
+	await p.writeFile(path, Buffer.alloc(bytes.length))
+	const damaged = await loadPlayerChapter(p.root, workId, cache)
+	expect(damaged.script).toContain('灯下')
+	expect(damaged.music?.quiet).toBeUndefined()
+	await expect(
+		previewExport({ projectRoot: p.root, scope }),
+	).rejects.toMatchObject({ code: 'invalid_selection' })
+	await p.writeFile(path, bytes)
+	const preview = await previewExport({ projectRoot: p.root, scope })
+	expect(preview.volumes[0].works[0].assetStats.music).toEqual({
+		count: 1,
+		bytes: bytes.length,
+	})
+	expect(
+		preview.entries
+			.filter((e) => e.path.includes('/music/'))
+			.map((e) => e.path),
+	).toEqual([path])
+	const destination = join(root, 'sound.novelive')
+	await exportProject({ manifestId: preview.manifestId, destination })
+	using archive = await openPackage(destination)
+	expect(archive.works[0].work).toMatchObject({
+		formatVersion: 1,
+		minReaderVersion: 3,
+		music: [track],
+	})
+	const library = await InstalledPackages.open(root, root)
+	const inspection = await library.inspectPackage(destination)
+	await library.install(destination, [], inspection.packageId, direct, noTrash)
+	const installed = await library.chapter(workId, 1, second.chapterId)
+	expect(installed.music).toEqual({ quiet: key })
+	expect(installed.registry.entries).toEqual([])
+	const copy = await importProject(archive, root, root)
+	const id = copy.workIds[0]
+	using fork = await DomainProject.open(copy.projectRoot)
+	expect(
+		(await fork.read(projectFiles.work(volumeId, id))).music,
+	).toBeUndefined()
+	expect(await readMusicCatalogue(fork, volumeId, id)).toEqual([track])
+	expect((await loadPlayerChapter(fork.root, id, cache)).music).toEqual({
+		quiet: key,
+	})
+	const corrupt = join(root, 'damaged.novelive')
+	const entries = []
+	for (const name of archive.entries()) {
+		if (name === 'mimetype') continue
+		const data =
+			name === path
+				? Buffer.alloc(bytes.length)
+				: await buffer(await archive.openEntry(name))
+		entries.push({ path: name, data })
+	}
+	await exportPackage({ destination: corrupt, works: archive.works, entries })
+	using broken = await openPackage(corrupt)
+	await expect(importProject(broken, root, root)).rejects.toMatchObject({
+		code: 'corrupt_package',
+	})
+})
+
+it('导入卡取首个可玩章的开篇，忽略剧透摘要、演出标记和 150 字后的正文', async () => {
+	const root = await tempdir('installed-excerpt-')
+	using p = await makeProject(join(root, 'book'))
+	const digest = projectFiles.digest(volumeId)
+	await p.write(digest, {
+		formatVersion: 1,
+		volumeId,
+		summary: '结局：信没寄到。',
+	})
+	const opening = '雪'.repeat(146)
+	await scene(
+		p,
+		`@sound rain\n: {em}平安夜{/em} #ca11\n: ${opening}𠮷后文 #cafe`,
+		second.chapterId,
+	)
+	expect((await publishChapter(p, second, 'production')).changed).toBe(true)
+	const preview = await previewExport({ projectRoot: p.root, scope })
+	expect(preview.entries.some((e) => e.path === digest.path)).toBe(true)
+	const destination = join(root, 'opening.novelive')
+	await exportProject({ manifestId: preview.manifestId, destination })
+	const library = await InstalledPackages.open(root, root)
+	const { packageId } = await library.inspectPackage(destination)
+	await library.install(destination, [], packageId, direct, noTrash)
+	expect((await library.outline(workId, 1)).excerpt).toBe(`平安夜${opening}…`)
+})
+
+it.each([
+	['平安夜。', '「雪が降る。」', '平安夜。「雪が降る。」'],
+	['It snowed.', '“Stay here!”', 'It snowed. “Stay here!”'],
+])('导入卡在最后一个完整句末收尾：%s', async (first, next, expected) => {
+	const root = await tempdir('installed-sentences-')
+	using p = await makeProject(join(root, 'book'))
+	await scene(
+		p,
+		`: ${first} #ca11\n: ${next} #ca12\n: ${'a'.repeat(150)} #ca13`,
+	)
+	expect((await publishChapter(p, ref, 'production')).changed).toBe(true)
+	const preview = await previewExport({ projectRoot: p.root, scope })
+	const destination = join(root, 'sentences.novelive')
+	await exportProject({ manifestId: preview.manifestId, destination })
+	const library = await InstalledPackages.open(root, root)
+	const { packageId } = await library.inspectPackage(destination)
+	await library.install(destination, [], packageId, direct, noTrash)
+	expect((await library.outline(workId, 1)).excerpt).toBe(expected)
+})
+
+it('does not repackage a music file as a visual through an edited registry', async () => {
+	using p = await makeProject(join(await tempdir('scene-visual-'), 'book'))
+	const data = silence(128)
+	const path = `volumes/${volumeId}/works/${workId}/assets/music/${sha(data)}.wav`
+	await p.writeFile(path, data)
+	await p.write(
+		projectFiles.assetRegistry({ level: 'work', volumeId, workId }),
+		{
+			formatVersion: 1,
+			entries: [
+				{
+					id: 'bridge/day',
+					type: 'location',
+					status: 'drawn',
+					aliases: [],
+					path,
+				},
+			],
+		},
+	)
+	await scene(p, '@bg bridge/day\n: 石桥。 #cafe')
+	expect(await publishChapter(p, ref, 'production')).toMatchObject({
+		changed: false,
+		publication: { missingRefs: ['bridge/day'] },
+	})
+	expect(snapshot(p.database, workId, chapterId)).toBeUndefined()
+})
+
+it('raises the reader floor for explicit silence, not dialogue, unused tracks or removed cues', async () => {
+	const root = await tempdir('scene-reader-')
+	using p = await makeProject(join(root, 'book'))
+	await p.write(musicCatalogueFile(volumeId, workId), {
+		music: [
+			{
+				id: 'unused',
+				title: '静',
+				mood: '',
+				contentId: sha(silence(128)),
+				bytes: 300,
+				extension: 'wav',
+			},
+		],
+	})
+	for (const [lines, reader] of [
+		[': 文字 @sound rain 和 @music unused #cafe', 1],
+		['@sound none\n: 灯下。 #cafe', 3],
+		['@music none\n: 月下。 #cafe', 3],
+		[': 月下。 #cafe', 1],
+	] as const) {
+		await scene(p, lines)
+		expect((await publishChapter(p, ref, 'production')).changed).toBe(true)
+		const preview = await previewExport({ projectRoot: p.root, scope })
+		const destination = join(root, `${preview.manifestId}.novelive`)
+		await exportProject({ manifestId: preview.manifestId, destination })
+		using archive = await openPackage(destination)
+		expect(archive.works[0].work.minReaderVersion).toBe(reader)
+		expect(archive.works[0].work.music).toBeUndefined()
+		expect(preview.volumes[0].works[0].assetStats.music).toBeUndefined()
+	}
+})
 it('C03 C40 C44 B12 S25 S46 S47 R:595–596,622 · 仅第二章有发布，冻结条目逐字节、来源、目录及另存身份一致', async () => {
 	await replayScenario(async (h, p) => {
 		const projectRoot = p.root
@@ -212,7 +443,10 @@ it('C03 C40 C44 B12 S25 S46 S47 R:595–596,622 · 仅第二章有发布，冻�
 			direct,
 			noTrash,
 		)
-		expect(await library.outline(workId, 1)).toEqual(release)
+		expect(await library.outline(workId, 1)).toEqual({
+			...release,
+			excerpt: '明月。',
+		})
 		expect(await library.list()).toMatchObject([
 			{ workId, version: 1, chapters: 2, published: 1, playableCount: 1 },
 		])
@@ -265,7 +499,10 @@ it('C03 C40 C44 B12 S25 S46 S47 R:595–596,622 · 仅第二章有发布，冻�
 				'utf8',
 			),
 		).toBe('第二章可分享')
-		expect(await library.outline(workId, 1)).toEqual(release)
+		expect(await library.outline(workId, 1)).toEqual({
+			...release,
+			excerpt: '明月。',
+		})
 	})
 })
 it('C39 C42 · 真实回放占位图，按实际引用去重、统计字节，查验和另存保持封面与占位来源', async () => {
@@ -416,6 +653,7 @@ it('C41 C43 C45 S47 S48 R:623–626 · A、B 更新仅批准 A，新作 C，同�
 			(await library.inspectPackage(one)).works.map((e) => e.relation),
 		).toEqual(['current', 'current'])
 		const only = await library.outline(workB, 1)
+		expect(only.excerpt).toBeUndefined()
 		expect(only).toMatchObject({
 			playableCount: 0,
 			chapterCount: 1,
@@ -538,6 +776,51 @@ it('C41 C43 C45 S47 S48 R:623–626 · A、B 更新仅批准 A，新作 C，同�
 			before,
 		)
 		using archive = await openPackage(two)
+		const mixed = join(root, 'mixed.novelive')
+		const data = silence(128)
+		const track: MusicTrack = {
+			id: 'unused',
+			title: '静',
+			mood: '',
+			extension: 'wav',
+			bytes: data.length,
+			contentId: sha(data),
+		}
+		const path = workMusicPath(volumeId, workB, track)
+		const entries = [{ path, data }]
+		for (const name of archive.entries()) {
+			if (name === 'mimetype') continue
+			let bytes = await buffer(await archive.openEntry(name))
+			if (name === projectFiles.work(volumeId, workB).path) {
+				const work = JSON.parse(bytes.toString())
+				bytes = Buffer.from(
+					JSON.stringify({ ...work, minReaderVersion: 3, music: [track] }),
+				)
+			}
+			entries.push({ path: name, data: bytes })
+		}
+		await exportPackage({ destination: mixed, works: archive.works, entries })
+		const otherRoot = join(root, 'mixed')
+		const otherLibrary = await InstalledPackages.open(otherRoot, otherRoot)
+		const firstPackage = await otherLibrary.inspectPackage(one)
+		await otherLibrary.install(one, [], firstPackage.packageId, direct, noTrash)
+		const selection = await otherLibrary.inspectPackage(mixed)
+		expect(
+			await otherLibrary.install(
+				mixed,
+				[],
+				selection.packageId,
+				direct,
+				noTrash,
+			),
+		).toMatchObject({ installed: [{ workId: workC }] })
+		const added = (await readInstallations(otherRoot)).find(
+			(w) => w.workId === workC,
+		)
+		if (!added) throw new Error('新作没有安装。')
+		await expect(
+			stat(join(installationsDirectory(otherRoot), added.installation, path)),
+		).rejects.toMatchObject({ code: 'ENOENT' })
 		const fork = await importProject(archive, root, root)
 		expect(fork.workIds).toHaveLength(3)
 		const status = await loadPlayerStatus(fork.projectRoot, fork.workIds[1])

@@ -587,6 +587,47 @@ it('S18/S19 · C29 单章跳步及两个同职务检查依次读取真实成果�
 		}),
 	))
 
+it('一章的分镜出错不拖住后面的章，重试只补这一章', () => {
+	const broken = true
+	return replayScenario(
+		async (h, p) => {
+			await configure(h, p, [...off])
+			const direct = (
+				await h.call('workflow.get', { workId, chapterId })
+			).steps.find((s) => s.stepId === 'chapter_direct')
+			assert(direct)
+			await h.call('workflow.update', {
+				workId,
+				scopeKind: 'chapter',
+				scopeId: chapterId,
+				steps: [
+					{
+						stepId: direct.stepId,
+						role: direct.role,
+						enabled: true,
+						gate: direct.gate,
+					},
+				],
+			})
+			const published = (id: string) =>
+				p.store.getChapter(workId, id)?.published
+			const queue = await start(h)
+			expect(queue.entries[0].state).toBe('needs_attention')
+			expect(p.store.getWork(workId)?.status).toBe('needs_attention')
+			expect([published(chapterId), published('ch-2')]).toEqual([false, true])
+		},
+		() => ({
+			offlineTurn(_n, raw) {
+				if (broken && lastText(raw).includes('舞台分镜调度'))
+					return new Response('{"error":{"message":"odd request"}}', {
+						status: 400,
+						headers: { 'content-type': 'application/json' },
+					})
+			},
+		}),
+	)
+})
+
 it('S19 自定义检查未明确给出结论则按本步重试，上限后不发布', () =>
 	replayScenario(async (h, p) => {
 		await configure(h, p, [...off, { ...first, maxRetries: 1 }])
@@ -724,7 +765,7 @@ for (const failurePolicy of ['stop_and_wait', 'use_placeholder'] as const)
 					.filter((s) => /\.(?:png|webp|jpe?g)$/i.test(s))
 					.sort()
 			const before = await files()
-			await start(h)
+			const queue = await start(h)
 			expect(
 				h.requests.some((raw) => lastText(raw).includes('art_paint')),
 			).toBe(true)
@@ -736,6 +777,20 @@ for (const failurePolicy of ['stop_and_wait', 'use_placeholder'] as const)
 				)
 				.get(workId, assetId)?.placeholder_ref
 			expect(status(p, 'chapter_paint')).toBe('failed')
+			const { items } = await h.call('crew.items', { workId, status: 'open' })
+			const issue = items.find((item) => item.target.id === assetId)
+			const { steps } = await h.call('workflow.chapter.chain', {
+				workId,
+				chapterId,
+			})
+			const step = steps.find((item) => item.stepId === 'chapter_paint')
+			const kind =
+				failurePolicy === 'use_placeholder' ? 'placeholder' : undefined
+			expect(issue?.issueKind).toBe(kind)
+			expect(step?.issueKind).toBe(kind)
+			expect(
+				queue.entries.find((entry) => entry.workId === workId)?.issueKind,
+			).toBe(kind)
 			if (failurePolicy === 'stop_and_wait') {
 				expect(asset.currentContent).toBeNull()
 				expect(receipt).toBeNull()
